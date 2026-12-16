@@ -4,6 +4,7 @@ import com.google.protobuf.util.JsonFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.startupme.orbits.db.Tables.APPS
+import me.startupme.orbits.db.Tables.APP_REGISTRATIONS
 import me.startupme.orbits.db.Tables.INSTALLATIONS
 import me.startupme.orbits.db.tables.records.AppsRecord
 import me.startupme.orbits.proto.v1.AddManifestApp
@@ -118,13 +119,21 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
     suspend fun register(r: RegisterApp, ip: String): RegisteredApp {
         if (!registrations.hit(ip)) throw rateLimited()
         val m = fetchManifest(r.manifestUrl)
-        verifySignature(r, m)
+        val requestHash = verifySignature(r, m)
         val verified = verifiedIds()
         val secret = Tokens.new()
         val app = db.tx { dsl ->
             val known = dsl.selectFrom(APPS).where(APPS.MANIFEST_ID.eq(m.id)).fetchOne()
             val allowed = known != null || policy == Policy.OPEN || (policy == Policy.VERIFIED && m.id in verified)
             if (!allowed) throw forbidden("this server does not offer ${m.id}; a server admin can add it (Server > Apps)")
+            val at = now()
+            checkRegistrationTimestamp(r.timestamp, at)
+            dsl.deleteFrom(APP_REGISTRATIONS).where(APP_REGISTRATIONS.EXPIRES_AT.lt(at)).execute()
+            val accepted = dsl.insertInto(APP_REGISTRATIONS)
+                .set(APP_REGISTRATIONS.REQUEST_HASH, requestHash)
+                .set(APP_REGISTRATIONS.EXPIRES_AT, r.timestamp + REGISTRATION_WINDOW)
+                .onConflictDoNothing().execute()
+            if (accepted == 0) throw forbidden("this registration request was already used; sign a fresh timestamp")
             upsert(dsl, r.manifestUrl, m, known?.level?.toInt() ?: AppLevel.GLOBAL_VALUE, known?.workspaceId).apply {
                 clientSecretHash = Tokens.hash(secret)
                 store()
@@ -134,15 +143,22 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
         return RegisteredApp.newBuilder().setClientId(app.clientId).setClientSecret(secret).setAppId(app.id).build()
     }
 
-    private fun verifySignature(r: RegisterApp, m: AppManifest) {
+    private fun checkRegistrationTimestamp(timestamp: Long, at: Long) {
+        if (timestamp !in (at - REGISTRATION_WINDOW)..(at + REGISTRATION_WINDOW)) {
+            throw invalid("timestamp must be within 5 minutes of the server's clock")
+        }
+    }
+
+    private fun verifySignature(r: RegisterApp, m: AppManifest): String {
         if (m.registrationKey.isEmpty()) throw invalid("the manifest has no registration_key, so the app cannot register itself")
-        if (Math.abs(now() - r.timestamp) > 5 * 60_000) throw invalid("timestamp must be within 5 minutes of the server's clock")
-        val message = "orbits-app-registration\n${r.manifestUrl}\n${settings.publicUrl}\n${r.timestamp}".toByteArray()
+        checkRegistrationTimestamp(r.timestamp, now())
+        val message = "orbits-app-registration\n${r.manifestUrl}\n${settings.publicUrl}\n${r.timestamp}"
         val ok = runCatching {
             val key = KeyFactory.getInstance("Ed25519").generatePublic(X509EncodedKeySpec(ED25519_X509_PREFIX + Base64.getDecoder().decode(m.registrationKey)))
-            Signature.getInstance("Ed25519").run { initVerify(key); update(message); verify(Base64.getDecoder().decode(r.signature)) }
+            Signature.getInstance("Ed25519").run { initVerify(key); update(message.toByteArray()); verify(Base64.getDecoder().decode(r.signature)) }
         }.getOrDefault(false)
         if (!ok) throw forbidden("the signature does not match the manifest's registration_key")
+        return Tokens.hash(message)
     }
 
     /** One row per manifest id; a later manifest updates it. The id stays bound to the origin that first used it. */
@@ -309,6 +325,7 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
         const val NOT_OFFERED = "this app is not offered here: a server admin can offer it (Server > Apps), or a workspace admin add it to the workspace"
         private const val MAX_MANIFEST = 64 * 1024
         private const val INDEX_TTL = 3_600_000L
+        private const val REGISTRATION_WINDOW = 5 * 60_000L
         private val ID = Regex("[a-z0-9]+(\\.[a-z0-9-]+)+")
         // DER prefix that turns a raw 32-byte Ed25519 public key into an X.509 SubjectPublicKeyInfo.
         private val ED25519_X509_PREFIX = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00)

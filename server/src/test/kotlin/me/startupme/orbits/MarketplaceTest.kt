@@ -92,10 +92,12 @@ class MarketplaceTest {
             val other = FakeApp()
             assertEquals(403, register(other.sign(url)).status.value) // signed by someone else's key
             other.close()
-            val creds = register(app.sign(url)).parse(RegisteredApp.newBuilder()).build()
+            val request = app.sign(url, at = now() - 1)
+            val creds = register(request).parse(RegisteredApp.newBuilder()).build()
             assertEquals(offered.app.clientId, creds.clientId)
+            assertEquals(403, register(request).status.value)
 
-            // carol installs it: consent → code → token, with the self-registered credentials
+            // carol installs it with the original credentials: the rejected registration did not rotate the secret.
             val code = authorize(carol, creds.clientId, "${app.base}/callback", t.workspace.id).parse(AuthorizeResult.newBuilder())
                 .redirectUrl.substringAfter("code=").substringBefore("&").let { java.net.URLDecoder.decode(it, Charsets.UTF_8) }
             val token = client.submitForm("/oauth/token", parameters {
@@ -112,7 +114,7 @@ class MarketplaceTest {
             assertEquals("Summary", entry.manifest.name)
 
             // registering again rotates the secret; another origin cannot take the id
-            val again = register(app.sign(url)).parse(RegisteredApp.newBuilder()).build()
+            val again = register(app.sign(url, at = request.timestamp + 1)).parse(RegisteredApp.newBuilder()).build()
             assertEquals(creds.clientId, again.clientId)
             assertTrue(again.clientSecret != creds.clientSecret)
             val thief = FakeApp()

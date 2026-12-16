@@ -61,14 +61,16 @@ Like Mastodon apps, and following OAuth 2.0 Dynamic Client Registration:
 ```
 admin presses Install (console or the app's own page)
   → browser goes to the app's install_url?server=https://chat.example.com&workspace_id=42
-  → app: POST https://chat.example.com/oauth/register {"manifest_url": "https://apps.example.com/summary/manifest.json"}
-  → orbits fetches the manifest, checks the origin rule and this server's policy (section 4)
-  → 201 {"client_id", "client_secret", "app_id"}          (once per app per server; later calls return the same app
-                                                            with a new secret only if the app proves the old one)
+  → app: signed POST https://chat.example.com/oauth/register (manifest_url, timestamp, signature)
+  → orbits fetches the manifest and checks the signature, the origin rule and this server's policy (section 4)
+  → server returns client_id, client_secret, app_id
   → app redirects the admin to /oauth/authorize (the consent screen) → code → /oauth/token, as today
 ```
 
-- One registration per (server, manifest `id`). The app stores client credentials **per server** it talks to.
+- One app record per (server, manifest `id`). A new signed registration returns the same app and rotates the
+  client secret. The app stores client credentials **per server** it talks to.
+- The signed timestamp must be within five minutes of the server's clock. An accepted request cannot be used
+  again; to retry, sign a fresh timestamp.
 - A manifest change (new scopes, name) is picked up when the app registers again; new scopes still need a new
   install approval (D8 rule: approved scopes never grow silently).
 - Hand-registered apps (`POST /v1/apps`, the developer section) keep working and are the way to develop an app.

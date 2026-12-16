@@ -115,8 +115,8 @@ The server fetches your manifest, checks the signature with its `registration_ke
 of its clock) and its policy (the app must be offered on the server, verified in its index, or the server must be
 open). It answers with a client id and a **new** client secret.
 
-- Keep credentials **per server**. Registering again returns the same client id with a new secret, so a lost secret
-  is recovered by registering again (the old secret stops working).
+- Keep credentials **per server**. Registering again with a freshly signed timestamp returns the same client id
+  with a new secret (the old secret stops working). The server will not accept a previously used request.
 - Check `?server=` before contacting it: https only, and refuse private addresses unless you mean to (it comes from
   the browser, so treat it like any user input).
 
