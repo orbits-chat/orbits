@@ -5,6 +5,10 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+The first public release of orbits.
+
 ### Marketplace
 - App manifests, apps registering themselves on any server with a signed `POST /oauth/register`, catalogs at three
   levels (global index, server, workspace) and `ORBITS_APP_POLICY`; console: Server › Apps › Marketplace and a
@@ -16,10 +20,6 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 ### Examples
 - `examples/llm-bridge`: an OAuth app that adds any OpenAI-compatible model (OpenAI, Claude, OpenRouter, Ollama,
   vLLM) to workspaces as a streaming agent with Stop, thread replies and conversation context.
-
-## [0.1.0] - 2026-12-15
-
-The first release: everything below is new.
 
 ### Messaging
 - Timeline with per-conversation `seq`, idempotent sends, sync after reconnect, history, jump to a message, threads.

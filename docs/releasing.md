@@ -30,7 +30,8 @@ To run a release instead of building: put `ORBITS_IMAGE=ghcr.io/orbits-chat/orbi
 
 ## Making a release
 
-1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.1.0] - 2026-12-15` and start a new empty `[Unreleased]`.
+1. In `CHANGELOG.md`, move the unreleased entries under a version heading dated on the release day
+   (for example, `## [0.1.0] - 2026-12-16`) and leave an empty `[Unreleased]` above it.
 2. Commit, then tag and push: `git tag v0.1.0 && git push origin main v0.1.0`.
 3. CI (`.github/workflows/ci.yml`) tests, builds and pushes the images, and creates the GitHub release with that
    CHANGELOG section as its notes. It fails if the section is missing.
