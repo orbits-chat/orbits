@@ -1,0 +1,5 @@
+Confirm that this is your address by opening:
+
+{{{link}}}
+
+The link works for {{hours}} hours. If you did not sign up, ignore this email.

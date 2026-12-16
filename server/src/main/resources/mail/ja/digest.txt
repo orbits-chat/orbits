@@ -1,0 +1,7 @@
+不在の間に:
+
+{{#items}}
+• {{.}}
+{{/items}}
+
+{{product_name}} を開く: {{{public_url}}}

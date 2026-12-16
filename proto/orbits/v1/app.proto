@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Third-party apps installed with OAuth 2.0 (authorization code, optional PKCE S256). Installing an app into a
+// workspace creates a bot user there (D8); the access token is that bot's token, scoped to that workspace.
+//
+//   POST   /v1/apps                        any account   CreateApp -> AppCreated   (the caller owns the app)
+//   GET    /v1/apps                                      -> Apps (the caller's)
+//   PUT    /v1/apps/{id}                   owner         UpdateApp -> AppCreated (webhook_secret set if a webhook was added)
+//   POST   /v1/apps/{id}/secret            owner         -> AppCreated (new client and webhook secrets)
+//   GET    /v1/apps/{id}/webhook-deliveries owner        -> WebhookDeliveries (bot.proto)
+//   GET    /v1/apps/{id}/installations     owner         -> Installations (every workspace it is installed in)
+//   POST   /v1/apps/{id}/webhook-test      owner         -> WebhookDelivery (one signed POST of {"pong":{}}, now; not logged)
+//   DELETE /v1/apps/{id}                   owner         -> Ok (uninstalls it everywhere)
+//   GET    /v1/oauth/app?client_id=&redirect_uri=        -> App (public info for the consent screen; checks redirect_uri)
+//   POST   /v1/oauth/authorize             workspace:admin AuthorizeRequest -> AuthorizeResult
+//   POST   /oauth/token                    client auth   standard form body -> OAuthToken | OAuthError (JSON)
+//   GET    /v1/workspaces/{id}/apps        member        -> Installations
+//   DELETE /v1/workspaces/{id}/apps/{app}  workspace:admin -> Ok
+//
+// Browser flow: send the admin to /oauth/authorize?client_id=..&redirect_uri=..&scope=a%20b&state=..
+// [&code_challenge=..&code_challenge_method=S256]. On approval they land on redirect_uri?code=..&state=..;
+// on refusal on redirect_uri?error=access_denied&state=... Exchange the code within 10 minutes at /oauth/token
+// (grant_type=authorization_code, code, redirect_uri, client_id, client_secret or HTTP Basic, [code_verifier]).
+
+message CreateApp {
+  string name = 1;                   // 1..60 chars; also the bot's display name
+  string description = 2;            // at most 500 chars
+  repeated string redirect_uris = 3; // exact match; https, or http on localhost/127.0.0.1 for development
+  repeated string scopes = 4;        // workspace scopes the app may ask for
+  string webhook_url = 5;            // optional; events for every installation, signed with webhook_secret
+}
+
+message App {
+  int64 id = 1;
+  string client_id = 2;
+  string name = 3;
+  string description = 4;
+  repeated string redirect_uris = 5;
+  repeated string scopes = 6;
+  string webhook_url = 7;
+  int64 owner_id = 8;        // 0 for manifest apps: they belong to their origin, not to an account
+  int64 created_at = 9;
+  AppLevel level = 10;
+  string manifest_url = 11;  // manifest apps
+  int64 workspace_id = 12;   // WORKSPACE apps: the only workspace that may install it
+  string icon_url = 13;
+}
+
+message Apps {
+  repeated App apps = 1;
+}
+
+// Secrets are shown once.
+message AppCreated {
+  App app = 1;
+  string client_secret = 2;
+  string webhook_secret = 3;
+}
+
+message AuthorizeRequest {
+  string client_id = 1;
+  string redirect_uri = 2;
+  repeated string scopes = 3;        // empty = all the app's scopes
+  int64 workspace_id = 4;
+  string state = 5;
+  string code_challenge = 6;
+  string code_challenge_method = 7;  // "S256" when code_challenge is set
+}
+
+message AuthorizeResult {
+  string redirect_url = 1; // redirect_uri with code and state
+}
+
+// /oauth/token responses use the RFC 6749 field names (snake_case JSON).
+message OAuthToken {
+  string access_token = 1;
+  string token_type = 2;   // "bearer"
+  string scope = 3;        // space separated
+  int64 workspace_id = 4;
+  int64 bot_user_id = 5;
+  int64 installer_user_id = 6;
+  int64 app_id = 7;
+}
+
+message OAuthError {
+  string error = 1;        // invalid_request, invalid_client, invalid_grant, unsupported_grant_type
+  string error_description = 2;
+}
+
+message Installation {
+  App app = 1;
+  int64 workspace_id = 2;
+  User bot = 3;
+  repeated string scopes = 4;
+  int64 installed_by = 5;
+  int64 created_at = 6;
+}
+
+message Installations {
+  repeated Installation installations = 1;
+}
+
+// Unset fields do not change. New scopes apply to new installs; existing installations keep what was approved.
+message UpdateApp {
+  optional string name = 1;
+  optional string description = 2;
+  RedirectUris redirect_uris = 3;   // replaces the list when set
+  ScopeList scopes = 4;             // replaces the list when set
+  optional string webhook_url = 5;  // "" removes the webhook
+}
+
+message RedirectUris {
+  repeated string uris = 1;
+}
+
+message ScopeList {
+  repeated string scopes = 1;
+}
+
+// ---- Marketplace (docs/marketplace.md)
+//
+//   POST   /oauth/register                no auth        RegisterApp -> RegisteredApp (errors: Error, as everywhere else)
+//   GET    /v1/workspaces/{id}/catalog    member         -> Catalog (what can be installed there, and what is)
+//   POST   /v1/workspaces/{id}/catalog    workspace:admin AddManifestApp -> CatalogEntry (adds a WORKSPACE app)
+//   GET    /v1/admin/marketplace          server:admin   -> Catalog (the global index, marked with what this server offers)
+//   POST   /v1/admin/catalog              server:admin   AddManifestApp -> CatalogEntry (offer an app on this server)
+//   DELETE /v1/admin/catalog/{app_id}     server:admin   -> Ok (no longer offered; installations stay)
+//
+// Who may install an app in a workspace (a workspace admin, on the consent screen), by the server's
+// ORBITS_APP_POLICY: always SERVER apps, that workspace's WORKSPACE apps, and DEVELOPER apps whose owner is an admin
+// there; with "verified" also verified global apps; with "open" everything. Server admins may install anything.
+
+enum AppLevel {
+  APP_LEVEL_UNSPECIFIED = 0;
+  DEVELOPER = 1;  // registered by hand by an account (POST /v1/apps)
+  SERVER = 2;     // offered on this server by a server admin
+  WORKSPACE = 3;  // added by one workspace for itself
+  GLOBAL = 4;     // from the global index, registered here by the app itself
+}
+
+// Served by the app on its own origin. install_url, redirect_uris and webhook_url must share the manifest's origin.
+message AppManifest {
+  int32 manifest_version = 1;    // 1
+  string id = 2;                 // reverse-DNS, e.g. "me.startupme.summary"; one app per id on a server
+  string name = 3;               // 1..60 chars
+  string description = 4;        // at most 500 chars
+  string icon_url = 5;
+  Publisher publisher = 6;
+  string homepage_url = 7;
+  string privacy_url = 8;
+  string install_url = 9;        // where an admin is sent to install: ?server=<orbits URL>&workspace_id=<id> is added
+  repeated string redirect_uris = 10;
+  repeated string scopes = 11;   // workspace scopes the app may ask for
+  string webhook_url = 12;       // optional
+  repeated string categories = 13;
+  string version = 14;
+  string registration_key = 15;  // base64 Ed25519 public key (32 bytes) that signs RegisterApp
+
+  message Publisher {
+    string name = 1;
+    string url = 2;
+    string contact = 3;
+  }
+}
+
+// The app registers itself on a server it is being installed on (RFC 7591 in spirit). signature is the base64
+// Ed25519 signature, by the manifest's registration_key, of "orbits-app-registration\n<manifest_url>\n<server url>\n
+// <timestamp>", where the server URL is ORBITS_PUBLIC_URL and timestamp is unix ms within 5 minutes. Registering
+// again (same manifest id) returns the same client_id with a new secret and applies the manifest's changes.
+message RegisterApp {
+  string manifest_url = 1;
+  int64 timestamp = 2;
+  string signature = 3;
+}
+
+message RegisteredApp {
+  string client_id = 1;
+  string client_secret = 2;
+  int64 app_id = 3;
+}
+
+// Either a manifest to fetch, or (server admins) a hand-registered app to offer on the whole server.
+message AddManifestApp {
+  string manifest_url = 1;
+  int64 app_id = 2;
+}
+
+message CatalogEntry {
+  AppLevel level = 1;
+  string manifest_url = 2;
+  AppManifest manifest = 3;      // for manifest apps
+  App app = 4;                   // set when the app is known on this server
+  bool verified = 5;             // reviewed in the global index
+  bool featured = 6;
+  bool offered = 7;              // server admin view: offered on this server
+  bool installed = 8;            // installed in the workspace asked about
+  bool installable = 9;          // the caller may install it there
+  string install_url = 10;       // where to send the admin to install it there
+}
+
+message Catalog {
+  repeated CatalogEntry entries = 1;
+}

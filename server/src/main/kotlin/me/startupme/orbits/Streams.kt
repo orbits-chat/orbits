@@ -1,0 +1,93 @@
+package me.startupme.orbits
+
+import me.startupme.orbits.proto.v1.SendResult
+import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.StreamCancel
+import me.startupme.orbits.proto.v1.StreamDelta
+import me.startupme.orbits.proto.v1.StreamEnd
+import me.startupme.orbits.proto.v1.StreamStart
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Agent reply streaming (D8). Streams live in memory and belong to the WebSocket that started them; deltas are
+ * relayed and never stored. StreamEnd turns the final text into an ordinary message.
+ */
+class Streams(private val db: Db, private val hub: Hub, private val timeline: Timeline) {
+    private class Live(val owner: Session, val members: List<Long>, val e2ee: Boolean) {
+        @Volatile var lastActivity = now()
+        @Volatile var cancelled = false
+    }
+
+    private val live = ConcurrentHashMap<Pair<Long, Long>, Live>() // (conversation, stream) -> stream
+
+    suspend fun start(s: Session, r: StreamStart) {
+        if (r.streamId == 0L) throw invalid("stream_id is required")
+        if (live.values.count { it.owner === s } >= MAX_PER_CONNECTION) throw invalid("too many open streams")
+        val (members, e2ee) = db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, s.principal.userId)
+            memberIds(dsl, c.id) to c.e2ee
+        }
+        if (live.putIfAbsent(r.conversationId to r.streamId, Live(s, members, e2ee)) != null) throw invalid("stream_id is in use")
+        hub.publish(members - s.principal.userId, ServerFrame.newBuilder()
+            .setStreamStart(r.toBuilder().setSenderId(s.principal.userId)).build())
+    }
+
+    fun delta(s: Session, r: StreamDelta) {
+        val stream = owned(s, r.conversationId, r.streamId)
+        if (stream.cancelled) throw invalid("stream was cancelled")
+        // E2EE conversations relay each delta as its own MLS ciphertext.
+        if (stream.e2ee != r.hasCiphertext() || (!r.hasText() && !r.hasCiphertext())) throw invalid(if (stream.e2ee) "ciphertext is required" else "text is required")
+        val size = if (r.hasText()) r.textBytes.size() else r.ciphertext.mlsMessage.size()
+        if (size > MAX_DELTA_BYTES) throw invalid("delta is too long")
+        stream.lastActivity = now()
+        hub.publish(stream.members - s.principal.userId, ServerFrame.newBuilder()
+            .setStreamDelta(r.toBuilder().setSenderId(s.principal.userId)).build())
+    }
+
+    suspend fun end(s: Session, r: StreamEnd): SendResult {
+        val final = r.final
+        owned(s, final.conversationId, r.streamId)
+        // The server can tag plain answers; inside ciphertext the agent sets stream_id itself.
+        val tagged = when {
+            final.hasCiphertext() -> final
+            final.hasPlain() && final.plain.hasMessage() -> final.toBuilder().setPlain(final.plain.toBuilder()
+                .setMessage(final.plain.message.toBuilder().setStreamId(r.streamId))).build()
+            else -> throw invalid("final must be a message")
+        }
+        val result = timeline.send(s.principal, tagged)
+        live.remove(final.conversationId to r.streamId)
+        return result
+    }
+
+    /** Any member may stop a stream. Everyone, the agent included, is told. */
+    suspend fun cancel(p: Principal, r: StreamCancel) {
+        db.tx { dsl -> requireMember(dsl, r.conversationId, p.userId) }
+        val stream = live[r.conversationId to r.streamId] ?: throw notFound("stream not found")
+        stream.cancelled = true
+        hub.publish(stream.members, ServerFrame.newBuilder().setStreamCancel(r.toBuilder().setUserId(p.userId)).build())
+    }
+
+    /** The connection closed: its unfinished streams die. */
+    fun closed(s: Session) = live.entries.filter { it.value.owner === s }.forEach { died(it.key) }
+
+    /** Called periodically. */
+    fun expireIdle() = live.entries.filter { now() - it.value.lastActivity > IDLE_MILLIS }.forEach { died(it.key) }
+
+    private fun died(key: Pair<Long, Long>) {
+        val stream = live.remove(key) ?: return
+        hub.publish(stream.members, ServerFrame.newBuilder().setStreamCancel(
+            StreamCancel.newBuilder().setConversationId(key.first).setStreamId(key.second)).build())
+    }
+
+    private fun owned(s: Session, conversationId: Long, streamId: Long): Live {
+        val stream = live[conversationId to streamId]
+        if (stream == null || stream.owner !== s) throw notFound("stream not found")
+        return stream
+    }
+
+    private companion object {
+        const val MAX_PER_CONNECTION = 16
+        const val MAX_DELTA_BYTES = 8 * 1024 // ciphertext deltas carry MLS framing
+        const val IDLE_MILLIS = 5 * 60_000L
+    }
+}

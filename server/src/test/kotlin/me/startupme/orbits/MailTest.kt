@@ -1,0 +1,145 @@
+package me.startupme.orbits
+
+import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.GreenMailUtil
+import com.icegreen.greenmail.util.ServerSetupTest
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpMethod
+import io.ktor.server.testing.ApplicationTestBuilder
+import jakarta.mail.internet.MimeMessage
+import me.startupme.orbits.proto.v1.AuthResult
+import me.startupme.orbits.proto.v1.ChangePassword
+import me.startupme.orbits.proto.v1.ClientFrame
+import me.startupme.orbits.proto.v1.Content
+import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.CreateConversation
+import me.startupme.orbits.proto.v1.LoginRequest
+import me.startupme.orbits.proto.v1.Me
+import me.startupme.orbits.proto.v1.MessagePosted
+import me.startupme.orbits.proto.v1.NotificationSettings
+import me.startupme.orbits.proto.v1.Ok
+import me.startupme.orbits.proto.v1.PasswordResetConfirm
+import me.startupme.orbits.proto.v1.PasswordResetRequest
+import me.startupme.orbits.proto.v1.Plain
+import me.startupme.orbits.proto.v1.Send
+import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.UpdateNotificationSettings
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** P1 step 4: verification, password reset, security notices and the digest over SMTP (GreenMail). */
+class MailTest {
+    private fun withMail(digestDelayMinutes: Long = 60, block: suspend ApplicationTestBuilder.(GreenMail) -> Unit) {
+        val green = GreenMail(ServerSetupTest.SMTP.dynamicPort()).apply { start() }
+        try {
+            val mail = MailSettings(from = "orbits <orbits@example.com>",
+                primary = TransportConfig("smtp", smtp = SmtpConfig(host = "127.0.0.1", port = green.smtp.port, security = "none")))
+            orbitsTest(Settings(mail = mail, publicUrl = "http://orbits.test", digestDelayMinutes = digestDelayMinutes)) { block(green) }
+        } finally {
+            green.stop()
+        }
+    }
+
+    /** Mails to [to] received so far, after queued sends finished. */
+    private suspend fun mails(green: GreenMail, to: String): List<MimeMessage> {
+        currentServices!!.mailer.drain()
+        return green.receivedMessages.filter { m -> m.allRecipients.any { it.toString() == to } }
+    }
+
+    /** The text/plain alternative (the HTML one is quoted-printable and harder to read). */
+    private fun text(m: MimeMessage) = ((m.content as jakarta.mail.internet.MimeMultipart).getBodyPart(0).content as String)
+    private fun html(m: MimeMessage) = ((m.content as jakarta.mail.internet.MimeMultipart).getBodyPart(1).content as String)
+
+    private fun token(m: MimeMessage) = Regex("token=([A-Za-z0-9_-]+)").find(text(m))!!.groupValues[1]
+
+    private suspend fun ApplicationTestBuilder.verify(green: GreenMail, who: AuthResult, email: String) {
+        val link = mails(green, email).single { it.subject.contains("Verify") }
+        assertTrue(text(link).contains("http://orbits.test/v1/auth/verify-email?token="))
+        assertEquals(200, client.get("/v1/auth/verify-email?token=${token(link)}").status.value)
+        assertTrue(rest(HttpMethod.Get, "/v1/me", who.token).parse(Me.newBuilder()).emailVerified)
+    }
+
+    @Test
+    fun `signup mails a verification link that works once`() = withMail { green ->
+        val alice = signup("alice")
+        assertFalse(rest(HttpMethod.Get, "/v1/me", alice.token).parse(Me.newBuilder()).emailVerified)
+        val link = mails(green, "alice@example.com").single()
+        assertEquals("Verify your email for orbits", link.subject)
+        assertTrue(html(link).contains(">Verify email</a>")) // the HTML alternative uses the default template
+        val t = token(link)
+        assertTrue(client.get("/v1/auth/verify-email?token=$t").bodyAsText().contains("verified"))
+        assertTrue(rest(HttpMethod.Get, "/v1/me", alice.token).parse(Me.newBuilder()).emailVerified)
+        assertEquals(400, client.get("/v1/auth/verify-email?token=$t").status.value) // single use
+        assertEquals(400, rest(HttpMethod.Post, "/v1/me/email/verification", alice.token).status.value) // nothing left to verify
+    }
+
+    @Test
+    fun `password reset by mail signs every device out and reveals no accounts`() = withMail { green ->
+        val alice = signup("alice")
+        rest(HttpMethod.Post, "/v1/auth/password-reset", body = PasswordResetRequest.newBuilder().setEmail("nobody@example.com").build()).parse(Ok.newBuilder())
+        assertTrue(mails(green, "nobody@example.com").isEmpty())
+
+        rest(HttpMethod.Post, "/v1/auth/password-reset", body = PasswordResetRequest.newBuilder().setEmail("ALICE@example.com").build()).parse(Ok.newBuilder())
+        val mail = mails(green, "alice@example.com").single { it.subject.contains("Reset") }
+        assertTrue(text(mail).contains("http://orbits.test/reset-password?token="))
+        assertEquals(200, client.get("/reset-password?token=x").status.value)
+
+        val t = token(mail)
+        rest(HttpMethod.Post, "/v1/auth/password-reset/confirm", body = PasswordResetConfirm.newBuilder().setToken(t).setNewPassword("brand-new-pass").build()).parse(Ok.newBuilder())
+        assertEquals(401, rest(HttpMethod.Get, "/v1/me", alice.token).status.value)
+        assertEquals(400, rest(HttpMethod.Post, "/v1/auth/password-reset/confirm", body = PasswordResetConfirm.newBuilder().setToken(t).setNewPassword("another-pass").build()).status.value)
+        val again = rest(HttpMethod.Post, "/v1/auth/login", body = LoginRequest.newBuilder().setHandle("alice").setPassword("brand-new-pass").build()).parse(AuthResult.newBuilder()).build()
+        assertTrue(rest(HttpMethod.Get, "/v1/me", again.token).parse(Me.newBuilder()).emailVerified) // the link proved the address
+    }
+
+    @Test
+    fun `security notices go to verified addresses`() = withMail { green ->
+        val alice = signup("alice")
+        rest(HttpMethod.Post, "/v1/auth/login", body = LoginRequest.newBuilder().setHandle("alice").setPassword(PASSWORD).setDeviceName("phone").build()).parse(AuthResult.newBuilder())
+        assertTrue(mails(green, "alice@example.com").none { it.subject.contains("sign-in") }) // not verified yet
+        verify(green, alice, "alice@example.com")
+
+        rest(HttpMethod.Post, "/v1/auth/login", body = LoginRequest.newBuilder().setHandle("alice").setPassword(PASSWORD).setDeviceName("laptop").build()).parse(AuthResult.newBuilder())
+        val signIn = mails(green, "alice@example.com").single { it.subject.contains("sign-in") }
+        assertTrue(text(signIn).contains("laptop"))
+        assertTrue(html(signIn).contains("<b>laptop</b>"))
+
+        rest(HttpMethod.Put, "/v1/me/password", alice.token, ChangePassword.newBuilder().setCurrentPassword(PASSWORD).setNewPassword("changed-pass-1").build()).parse(Ok.newBuilder())
+        assertEquals(1, mails(green, "alice@example.com").count { it.subject.contains("password was changed") })
+    }
+
+    @Test
+    fun `the digest lists unread DMs and mentions once, without content`() = withMail(digestDelayMinutes = 0) { green ->
+        val t = team("alice", "bob")
+        val (alice, bob) = t["alice"] to t["bob"]
+        verify(green, bob, "bob@example.com")
+        rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setEmailDigest(true).build()).parse(NotificationSettings.newBuilder())
+
+        val dm = rest(HttpMethod.Post, "/v1/rpc", alice.token, ClientFrame.newBuilder().setReqId(1).setCreateConversation(CreateConversation.newBuilder()
+            .setWorkspaceId(t.workspace.id).setKind(Conversation.Kind.DM).addMemberIds(bob.user.id)).build()).parse(ServerFrame.newBuilder()).conversations.getConversations(0).id
+        for (text in listOf("the secret is 42", "and another")) {
+            rest(HttpMethod.Post, "/v1/rpc", alice.token, ClientFrame.newBuilder().setReqId(2).setSend(Send.newBuilder().setConversationId(dm)
+                .setClientMsgId(System.nanoTime()).setPlain(Plain.newBuilder().setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText(text))))).build())
+                .parse(ServerFrame.newBuilder())
+        }
+        Thread.sleep(5)
+        currentServices!!.mail.digest()
+        val digest = mails(green, "bob@example.com").single { it.subject.contains("unread") }
+        val body = text(digest)
+        assertTrue(body.contains("2 new messages in a direct message"), body)
+        assertFalse(body.contains("secret"))
+
+        currentServices!!.mail.digest()
+        assertEquals(1, mails(green, "bob@example.com").count { it.subject.contains("unread") }) // nothing new since
+    }
+
+    @Test
+    fun `without SMTP mail features are off`() = orbitsTest {
+        val alice = signup("alice")
+        assertEquals(400, rest(HttpMethod.Post, "/v1/auth/password-reset", body = PasswordResetRequest.newBuilder().setEmail("alice@example.com").build()).status.value)
+        assertEquals(400, rest(HttpMethod.Post, "/v1/me/email/verification", alice.token).status.value)
+    }
+}

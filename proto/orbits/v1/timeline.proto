@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Persistent, ordered entry of a conversation timeline (D4).
+message Event {
+  int64 conversation_id = 1;
+  int64 seq = 2;          // assigned by server, strictly increasing per conversation
+  int64 sender_id = 3;
+  int64 sender_device_id = 4;
+  int64 created_at = 5;   // unix ms, server clock
+  uint64 client_msg_id = 6;
+
+  oneof body {
+    Plain plain = 10;          // non-E2EE conversations
+    Ciphertext ciphertext = 11; // E2EE conversations; decrypts to a serialized Plain (D7)
+    MlsCommit mls_commit = 12;  // E2EE group state change, ordered like any event
+    Redacted redacted = 13;     // content wiped by the server (delete in E2EE, moderation)
+    Membership membership = 14; // always visible to the server
+  }
+}
+
+// The meaning of an event. Same schema in clear and inside MLS ciphertext.
+message Plain {
+  oneof kind {
+    MessagePosted message = 1;
+    MessageEdited edit = 2;
+    MessageDeleted delete = 3;
+    Reaction reaction = 4;
+    ActionInvoked action = 5;
+  }
+}
+
+message Ciphertext {
+  uint64 epoch = 1;
+  bytes mls_message = 2; // MLS PrivateMessage
+}
+
+message MlsCommit {
+  uint64 epoch = 1;      // epoch this commit applies to; server accepts one per epoch
+  bytes commit = 2;      // MLS PublicMessage/PrivateMessage carrying a Commit
+}
+
+message Redacted {}
+
+// Who joined or left, written by the server. actor_id is who did it (the user themselves for JOINED/LEFT).
+message Membership {
+  enum Change {
+    CHANGE_UNSPECIFIED = 0;
+    JOINED = 1;
+    LEFT = 2;
+    REMOVED = 3;
+  }
+  Change change = 1;
+  int64 user_id = 2;
+  int64 actor_id = 3;
+}
+
+message MessagePosted {
+  Content content = 1;
+  int64 thread_root_seq = 2; // 0 = top level; must be a top-level message (no nesting)
+  int64 reply_to_seq = 3;    // inline quote, 0 = none
+  uint64 stream_id = 4;      // set by the server when this message ends an agent stream (D8)
+}
+
+// Only by the original sender. Text and mentions only; attachments cannot be edited.
+message MessageEdited {
+  int64 target_seq = 1;      // the MessagePosted, not an earlier edit
+  Content content = 2;       // full replacement
+}
+
+// By the sender, or by holders of messages:moderate. In plain conversations the server also wipes the
+// target and its edits (they become Redacted) and deletes their attachments.
+message MessageDeleted {
+  int64 target_seq = 1;
+}
+
+// Clients fold reactions per (sender, emoji); the latest event wins.
+message Reaction {
+  int64 target_seq = 1;
+  string emoji = 2;          // unicode emoji, or ":name:" for custom emoji
+  bool removed = 3;
+}
+
+// User clicked a Block element (D8). The server checks that action_id exists on the target message and that the
+// value is the button's value or one of the select's options.
+message ActionInvoked {
+  int64 target_seq = 1;      // message holding the block
+  string action_id = 2;
+  string value = 3;
+}
+
+message Content {
+  string text = 1;                       // UTF-8, emoji inline; lightweight markdown
+  repeated Mention mentions = 2;
+  repeated Attachment attachments = 3;
+  repeated Block blocks = 4;             // interactive elements; bots only, at most 25
+}
+
+// A mention is pinned to a user id, so renames and duplicate names do not break it. Clients find the user with
+// the member search (handle, workspace profile name or display name) and insert the name they show.
+// The server checks that the user is a member of the conversation's workspace.
+message Mention {
+  oneof target {
+    int64 user_id = 1;
+    bool channel = 2; // @channel: every member gets a mention notification
+    bool here = 5;    // @here: members who are online; shown by connected clients, never pushed
+  }
+  uint32 offset = 3; // UTF-8 byte range in text
+  uint32 length = 4;
+}
+
+// name, mime and size are overwritten by the server from the upload record.
+message Attachment {
+  int64 upload_id = 1;
+  string name = 2;
+  string mime = 3;
+  uint64 size = 4;
+  bytes sha256 = 5;          // of the bytes as uploaded (ciphertext in E2EE)
+  uint32 width = 6;
+  uint32 height = 7;
+  uint32 duration_ms = 8;
+  string blurhash = 9;
+  int64 thumbnail_upload_id = 10;
+  FileKey key = 11;          // set only in E2EE conversations (D7)
+}
+
+message FileKey {
+  bytes key = 1;             // AES-256-GCM
+  bytes nonce = 2;
+  bytes thumbnail_key = 3;
+  bytes thumbnail_nonce = 4;
+}
+
+message Block {
+  oneof kind {
+    Button button = 1;
+    Select select = 2;
+  }
+}
+
+message Button {
+  string action_id = 1;
+  string label = 2;
+  string value = 3;
+  enum Style {
+    STYLE_UNSPECIFIED = 0;
+    PRIMARY = 1;
+    DANGER = 2;
+  }
+  Style style = 4;
+}
+
+message Select {
+  string action_id = 1;
+  string placeholder = 2;
+  repeated Option options = 3;
+  message Option {
+    string label = 1;
+    string value = 2;
+  }
+}
+
+message Conversation {
+  int64 id = 1;
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    DM = 1;
+    GROUP = 2;
+    CHANNEL = 3;
+  }
+  Kind kind = 2;
+  string name = 3;
+  string topic = 4;
+  bool e2ee = 5;             // immutable after creation (D7)
+  int64 last_seq = 6;
+  int64 last_read_seq = 7;   // of the requesting user
+  repeated int64 member_ids = 8;  // only for conversations of up to 50 members; see member_count and ListConversationMembers
+  int64 created_at = 9;
+  int64 workspace_id = 10;
+  map<int64, int64> member_last_read_seq = 11; // user id -> last read seq; only in conversations of up to 50 members
+  uint64 mls_epoch = 12;                         // E2EE: current MLS epoch (0 until the first commit)
+  uint32 member_count = 13;
+  bool archived = 14;
+  int64 last_activity_at = 15; // unix ms of the latest event (creation time before that)
+  // ListConversations only, for the caller:
+  uint32 unread_count = 16;    // others' top-level messages after last_read_seq (E2EE: as hinted by Send.counts_as_unread)
+  Event last_message = 17;     // the latest such message (any sender), for previews; ciphertext in E2EE conversations
+  uint32 mention_count = 18;   // unread messages mentioning the caller (plain conversations)
+}
+
+message User {
+  int64 id = 1;
+  string handle = 2;
+  string display_name = 3;
+  int64 avatar_upload_id = 4;
+  bool is_bot = 5;
+}

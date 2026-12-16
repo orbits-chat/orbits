@@ -1,0 +1,43 @@
+# Configuration
+
+Everything is an environment variable, normally in `.env` (written by `scripts/setup.sh`; `docker compose` reads it).
+The server refuses to start with the old development passwords unless `ORBITS_INSECURE_DEFAULTS=true`.
+
+| Env | Default | |
+|---|---|---|
+| `ORBITS_DB_URL` / `_USER` / `_PASSWORD` | `jdbc:postgresql://localhost:5432/orbits`, `orbits`, `orbits` | |
+| `ORBITS_PORT` | `8080` | |
+| `ORBITS_OPEN_SIGNUP` | `false` | allow signup without invite |
+| `ORBITS_OPEN_WORKSPACE_CREATION` | `false` | allow every account to create workspaces |
+| `ORBITS_SESSION_IDLE_DAYS` | `30` | unused sessions stop working after this |
+| `ORBITS_S3_ACCESS_KEY` / `_SECRET_KEY` | required | object storage credentials |
+| `ORBITS_S3_BUCKET` / `_REGION` | `orbits`, `us-east-1` | created on start if missing |
+| `ORBITS_S3_ENDPOINT` | AWS S3 | e.g. `http://seaweedfs:8333` |
+| `ORBITS_S3_PUBLIC_ENDPOINT` | `ORBITS_S3_ENDPOINT` | the storage host as clients reach it (presigned URLs) |
+| `ORBITS_MAX_UPLOAD_MB` | `100` | |
+| `ORBITS_TRUST_PROXY` | `false` | take client IPs from `X-Forwarded-For`; only behind your own proxy |
+| `ORBITS_DEMO` | `false` | serve the protocol demo page at `/demo/` |
+| `ORBITS_DEFAULT_LOCALE` | `en` | language of mail and notifications for accounts without one: `en`, `ko`, `ja`, `de` ([docs/i18n.md](docs/i18n.md)) |
+| `ORBITS_SOURCE_URL` | this repository | where `/source` (linked from the console) sends people: the AGPL asks a server to offer its source to its users, so point it at your fork if you run modified code |
+| `ORBITS_APP_POLICY` | `approved` | who may install which app: `approved` (offered by a server admin, a workspace's own, a developer's own), `verified` (also verified apps from the global index), `open` (anything); see [marketplace.md](marketplace.md) |
+| `ORBITS_MARKETPLACE_URL` | `https://orbits-apps.startupme.me/catalog.json` | the global app index; empty = none (air-gapped) |
+| `ORBITS_SERVER_APPS` | none | manifest URLs offered on this server at start (self-hosted apps), comma-separated |
+| `ORBITS_SEARCH` | `true` | message search ([docs/search.md](docs/search.md)); `false` stops indexing, and turning it on again backfills |
+| `ORBITS_APPS_IMAGE`, `ORBITS_APPS_LLM_BASE_URL`, `ORBITS_APPS_LLM_API_KEY`, `ORBITS_APPS_LLM_MODEL`, `ORBITS_APPS_ALLOW_PRIVATE` | edge image, none, false | the compose `apps` profile (first-party apps); see [marketplace.md](marketplace.md) |
+| `ORBITS_WEBHOOK_ALLOW_PRIVATE` | `false` | allow bot webhooks to private/loopback addresses |
+| `ORBITS_DB_POOL` | `20` | |
+| `ORBITS_METRICS_TOKEN` | off | enables `/metrics` (Prometheus, Bearer token) |
+| `ORBITS_INSECURE_DEFAULTS` | `false` | allow the old development passwords (throwaway setups only) |
+| `ORBITS_PUBLIC_URL` | `http://localhost:8080` | how people reach the server (links in mails) |
+| `ORBITS_MAIL_PROVIDER`, `ORBITS_MAIL_FROM`, ... | off | mail via SMTP or 11 mail APIs, fallback provider, custom templates: see [docs/mail.md](docs/mail.md) |
+| `ORBITS_DIGEST_DELAY_MINUTES` | `60` | |
+| `ORBITS_PUSH_PREVIEWS` | `true` | previews in pushes for plain conversations |
+| `ORBITS_PUSH_DELAY_SECONDS` | `10` | message pushes wait this long and are dropped if read meanwhile |
+| `ORBITS_VAPID_SUBJECT` | `mailto:admin@localhost` | contact sent to Web Push services |
+| `ORBITS_ROLES` | `core` | `core`, `push-gateway`, or `core,push-gateway` (one image, see docs/notifications.md) |
+| `ORBITS_PUSH_GATEWAYS` | none | gateways core may use for APNs/FCM: `https://push.example.org=<this server's key>,...`; first is the default |
+| `ORBITS_GATEWAY_KEYS` | none | push-gateway role: keys of the servers it accepts, comma-separated |
+| `ORBITS_GATEWAY_APPS` | none | push-gateway role: JSON file with APNs/FCM app credentials (`GatewayApps` in proto/orbits/v1/gateway.proto) |
+
+Mail settings in detail: [mail.md](mail.md). Push gateway roles: [notifications.md](notifications.md) section 4.
+Languages: [i18n.md](i18n.md). Search: [search.md](search.md). Running in production: [operations.md](operations.md).

@@ -1,0 +1,5 @@
+Bestätige, dass dies deine Adresse ist, indem du diesen Link öffnest:
+
+{{{link}}}
+
+Der Link gilt {{hours}} Stunden. Hast du dich nicht registriert, ignoriere diese E-Mail.

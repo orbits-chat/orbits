@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Message search (docs/search.md). REST, Bearer token:
+//
+//   GET /v1/search?query=&workspace_id=&conversation_id=&sender_id=&after=&before=&cursor=&limit=  -> SearchResults
+//
+// Searches the messages (top level and thread replies, by their current text and attachment names) of the plain
+// conversations the caller is a member of now, newest first. E2EE conversations are never indexed: clients search
+// their own decrypted history there. Every word must match: Latin-script words by prefix ("depl" finds "deploy"),
+// CJK text anywhere inside a word ("회의" finds "회의록을"). after/before are unix ms; limit defaults to 20, at most
+// 100. A server can switch search off (ORBITS_SEARCH=false): then this answers INVALID.
+
+message SearchResults {
+  repeated SearchHit hits = 1;
+  string next_cursor = 2;   // empty when there is nothing more
+}
+
+message SearchHit {
+  Event event = 1;          // the MessagePosted as sent
+  Content content = 2;      // its current content, after the latest edit
+  bool edited = 3;
+  int64 workspace_id = 4;
+}

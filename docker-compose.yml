@@ -1,0 +1,73 @@
+# Self-hosting entry point. Run scripts/setup.sh once (it writes .env with random secrets), then `docker compose up -d`.
+# Every setting lives in .env; see docs/configuration.md for the list.
+services:
+  orbits:
+    build: .
+    # A release instead of building: ORBITS_IMAGE=ghcr.io/startup-meme-lab/orbits:0.1.0, then `docker compose pull orbits`.
+    image: ${ORBITS_IMAGE:-orbits:local}
+    ports: ["8080:8080"]
+    env_file: [.env]
+    environment:
+      ORBITS_DB_URL: jdbc:postgresql://postgres:5432/orbits
+      ORBITS_DB_USER: orbits
+      ORBITS_DB_PASSWORD: ${ORBITS_DB_PASSWORD:?run scripts/setup.sh first}
+      ORBITS_S3_ENDPOINT: http://seaweedfs:8333
+      ORBITS_S3_PUBLIC_ENDPOINT: ${ORBITS_S3_PUBLIC_ENDPOINT:-http://localhost:8333} # must be reachable by clients: presigned URLs point here
+      ORBITS_S3_ACCESS_KEY: ${ORBITS_S3_ACCESS_KEY:?run scripts/setup.sh first}
+      ORBITS_S3_SECRET_KEY: ${ORBITS_S3_SECRET_KEY:?run scripts/setup.sh first}
+    depends_on:
+      postgres: { condition: service_healthy }
+      seaweedfs: { condition: service_started }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 } # one descriptor per WebSocket
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: orbits
+      POSTGRES_PASSWORD: ${ORBITS_DB_PASSWORD:?run scripts/setup.sh first}
+      POSTGRES_DB: orbits
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "orbits", "-d", "orbits"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # S3-compatible object storage for attachments (D2, D6). Its credentials come from .env, written at start.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.57
+    environment:
+      S3_ACCESS_KEY: ${ORBITS_S3_ACCESS_KEY:?run scripts/setup.sh first}
+      S3_SECRET_KEY: ${ORBITS_S3_SECRET_KEY:?run scripts/setup.sh first}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        printf '{"identities":[{"name":"orbits","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}'
+        "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json &&
+        exec weed server -dir=/data -s3 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=1024
+    ports: ["8333:8333"]
+    volumes: [s3data:/data]
+    restart: unless-stopped
+
+  # First-party apps (Summary, Check-in, Kindness, Ask, Poll), off unless `docker compose --profile apps up -d`.
+  # Proxy ${ORBITS_PUBLIC_URL}/apps to this service and offer them with ORBITS_SERVER_APPS in .env (docs/marketplace.md).
+  apps:
+    profiles: [apps]
+    image: ${ORBITS_APPS_IMAGE:-ghcr.io/startup-meme-lab/orbits-apps:edge}
+    environment:
+      PUBLIC_URL: ${ORBITS_PUBLIC_URL:-http://localhost:8080}/apps
+      ORBITS_SERVERS: ${ORBITS_PUBLIC_URL:-http://localhost:8080}                       # only this server may install
+      ORBITS_SERVER_API: ${ORBITS_PUBLIC_URL:-http://localhost:8080}=http://orbits:8080 # API calls stay inside compose
+      ALLOW_PRIVATE_SERVERS: ${ORBITS_APPS_ALLOW_PRIVATE:-false}                      # true for an http:// ORBITS_PUBLIC_URL
+      LLM_BASE_URL: ${ORBITS_APPS_LLM_BASE_URL:-}                                     # optional default model
+      LLM_API_KEY: ${ORBITS_APPS_LLM_API_KEY:-}
+      LLM_MODEL: ${ORBITS_APPS_LLM_MODEL:-}
+    volumes: [apps:/data]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  s3data:
+  apps: # the apps' signing and sealing keys and installations: back it up with the database

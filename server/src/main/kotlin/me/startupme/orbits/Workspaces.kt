@@ -1,0 +1,221 @@
+package me.startupme.orbits
+
+import io.ktor.websocket.CloseReason
+import me.startupme.orbits.db.Tables.BOTS
+import me.startupme.orbits.db.Tables.CONVERSATIONS
+import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
+import me.startupme.orbits.db.Tables.OAUTH_CODES
+import me.startupme.orbits.db.Tables.INVITES
+import me.startupme.orbits.db.Tables.MEMBERS
+import me.startupme.orbits.db.Tables.USERS
+import me.startupme.orbits.db.Tables.WORKSPACES
+import me.startupme.orbits.db.Tables.WORKSPACE_GRANTS
+import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
+import me.startupme.orbits.db.tables.records.WorkspacesRecord
+import me.startupme.orbits.proto.v1.CreateInvite
+import me.startupme.orbits.proto.v1.CreateWorkspace
+import me.startupme.orbits.proto.v1.DeleteWorkspace
+import me.startupme.orbits.proto.v1.Invite
+import me.startupme.orbits.proto.v1.InviteInfo
+import me.startupme.orbits.proto.v1.Invites
+import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.UpdateWorkspace
+import me.startupme.orbits.proto.v1.WorkspaceRemoved
+import me.startupme.orbits.proto.v1.WorkspaceUpdated
+import me.startupme.orbits.proto.v1.SetScopes
+import me.startupme.orbits.proto.v1.Workspace
+import me.startupme.orbits.proto.v1.Workspaces
+import org.jooq.DSLContext
+
+/** Workspaces, their members, scopes and invites (D10). */
+class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService) {
+
+    suspend fun create(p: Principal, r: CreateWorkspace): Workspace {
+        val name = r.name.trim()
+        if (name.isEmpty() || name.length > 80) throw invalid("name must be 1 to 80 characters")
+        return db.tx { dsl ->
+            if (!settings.openWorkspaceCreation) requireServerAdmin(dsl, p.userId)
+            val ws = dsl.insertInto(WORKSPACES)
+                .set(WORKSPACES.NAME, name)
+                .set(WORKSPACES.CREATED_BY, p.userId)
+                .set(WORKSPACES.CREATED_AT, now())
+                .returning().fetchOne()!!
+            joinWorkspace(dsl, ws.id, p.userId, Scopes.ADMIN_PRESET)
+            ws.toProto(Scopes.ADMIN_PRESET)
+        }
+    }
+
+    suspend fun list(p: Principal): Workspaces = db.tx { dsl ->
+        val rows = dsl.select(WORKSPACES.asterisk()).from(WORKSPACES)
+            .join(WORKSPACE_MEMBERS).on(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(WORKSPACES.ID), WORKSPACE_MEMBERS.USER_ID.eq(p.userId))
+            .orderBy(WORKSPACES.ID)
+            .fetchInto(WORKSPACES)
+        val grants = dsl.select(WORKSPACE_GRANTS.WORKSPACE_ID, WORKSPACE_GRANTS.SCOPE).from(WORKSPACE_GRANTS)
+            .where(WORKSPACE_GRANTS.USER_ID.eq(p.userId))
+            .fetchGroups(WORKSPACE_GRANTS.WORKSPACE_ID, WORKSPACE_GRANTS.SCOPE)
+        Workspaces.newBuilder().addAllWorkspaces(rows.map { it.toProto(grants[it.id].orEmpty()) }).build()
+    }
+
+    suspend fun createInvite(p: Principal, workspaceId: Long, r: CreateInvite): Invite {
+        if (r.maxUses !in 0..MAX_INVITE_USES) throw invalid("max_uses must be 0 to $MAX_INVITE_USES")
+        val expiresIn = if (r.expiresInSeconds == 0) DEFAULT_INVITE_SECONDS else r.expiresInSeconds.toLong()
+        if (expiresIn !in 1..MAX_INVITE_SECONDS) throw invalid("expires_in_seconds is out of range")
+        val code = Tokens.new()
+        val now = now()
+        val expiresAt = now + expiresIn * 1000
+        db.tx { dsl ->
+            requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_INVITE)
+            dsl.insertInto(INVITES)
+                .set(INVITES.CODE_HASH, Tokens.hash(code))
+                .set(INVITES.WORKSPACE_ID, workspaceId)
+                .set(INVITES.CREATED_BY, p.userId)
+                .set(INVITES.MAX_USES, r.maxUses)
+                .set(INVITES.EXPIRES_AT, expiresAt)
+                .set(INVITES.CREATED_AT, now)
+                .execute()
+        }
+        return Invite.newBuilder().setCode(code).setWorkspaceId(workspaceId).setMaxUses(r.maxUses).setExpiresAt(expiresAt).build()
+    }
+
+    /** Joins the invite's workspace. Accepting while already a member changes nothing and uses nothing. */
+    suspend fun accept(p: Principal, code: String): Workspace {
+        var joined = false
+        val ws = db.tx { dsl ->
+            val workspaceId = dsl.select(INVITES.WORKSPACE_ID).from(INVITES)
+                .where(INVITES.CODE_HASH.eq(Tokens.hash(code))).fetchOne(INVITES.WORKSPACE_ID)
+                ?: throw notFound("invite not found")
+            val scopes = workspaceScopes(dsl, workspaceId, p.userId) ?: run {
+                consumeInvite(dsl, code)
+                joinWorkspace(dsl, workspaceId, p.userId, Scopes.MEMBER_PRESET)
+                joined = true
+                Scopes.MEMBER_PRESET
+            }
+            dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!.toProto(scopes)
+        }
+        if (joined) announceJoined(db, hub, ws.id, p.userId)
+        return ws
+    }
+
+    suspend fun update(p: Principal, workspaceId: Long, r: UpdateWorkspace): Workspace {
+        val name = if (r.hasName()) r.name.trim().also { if (it.isEmpty() || it.length > 80) throw invalid("name must be 1 to 80 characters") } else null
+        val (ws, everyone) = db.tx { dsl ->
+            requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+            if (name != null) dsl.update(WORKSPACES).set(WORKSPACES.NAME, name).where(WORKSPACES.ID.eq(workspaceId)).execute()
+            dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!.toProto(workspaceScopes(dsl, workspaceId, p.userId).orEmpty()) to workspaceAudience(dsl, workspaceId)
+        }
+        if (name != null) hub.publish(everyone, ServerFrame.newBuilder().setWorkspaceUpdated(WorkspaceUpdated.newBuilder().setWorkspaceId(workspaceId).setName(ws.name)).build())
+        return ws
+    }
+
+    /** Deletes the workspace with its conversations, files, bots, app installations and invites. */
+    suspend fun delete(p: Principal, workspaceId: Long, r: DeleteWorkspace) {
+        val removedBots = mutableListOf<Long>()
+        val (everyone, keys) = db.tx { dsl ->
+            requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+            val ws = dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!
+            if (r.confirmName != ws.name) throw invalid("confirm_name must be the workspace's name")
+            val everyone = workspaceAudience(dsl, workspaceId)
+            val keys = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.WORKSPACE_ID.eq(workspaceId)).fetch(CONVERSATIONS.ID)
+                .flatMap { deleteConversationData(dsl, it) }
+            dsl.select(BOTS.USER_ID).from(BOTS).where(BOTS.WORKSPACE_ID.eq(workspaceId)).fetch(BOTS.USER_ID).forEach {
+                removeBot(dsl, workspaceId, it); removedBots += it
+            }
+            dsl.deleteFrom(OAUTH_CODES).where(OAUTH_CODES.WORKSPACE_ID.eq(workspaceId)).execute()
+            dsl.deleteFrom(INVITES).where(INVITES.WORKSPACE_ID.eq(workspaceId)).execute()
+            dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.SCOPE.eq(1.toShort()), NOTIFICATION_LEVELS.SCOPE_ID.eq(workspaceId)).execute()
+            dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId)).execute() // profiles and grants cascade
+            ws.delete()
+            everyone to keys
+        }
+        uploads.deleteObjects(keys)
+        removedBots.forEach { hub.kick(it, CloseReason(CloseReason.Codes.VIOLATED_POLICY, "workspace deleted")) { true } }
+        hub.publish(everyone, ServerFrame.newBuilder().setWorkspaceRemoved(WorkspaceRemoved.newBuilder().setWorkspaceId(workspaceId)).build())
+    }
+
+    /** Invites still usable. Their codes cannot be shown again (only hashes are stored). */
+    suspend fun invites(p: Principal, workspaceId: Long): Invites = db.tx { dsl ->
+        requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_INVITE)
+        val rows = dsl.selectFrom(INVITES).where(INVITES.WORKSPACE_ID.eq(workspaceId), INVITES.EXPIRES_AT.gt(now()),
+            INVITES.MAX_USES.eq(0).or(INVITES.USES.lt(INVITES.MAX_USES))).orderBy(INVITES.CREATED_AT.desc()).fetch()
+        Invites.newBuilder().addAllInvites(rows.map {
+            InviteInfo.newBuilder().setId(it.codeHash).setCreatedBy(it.createdBy).setMaxUses(it.maxUses).setUses(it.uses)
+                .setExpiresAt(it.expiresAt).setCreatedAt(it.createdAt).build()
+        }).build()
+    }
+
+    suspend fun revokeInvite(p: Principal, workspaceId: Long, inviteId: String) = db.tx { dsl ->
+        requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_INVITE)
+        if (dsl.deleteFrom(INVITES).where(INVITES.WORKSPACE_ID.eq(workspaceId), INVITES.CODE_HASH.eq(inviteId)).execute() == 0) throw notFound("invite not found")
+    }
+
+    /** Removes a member (members:remove), or lets the caller leave. They also leave the workspace's conversations. */
+    suspend fun removeMember(p: Principal, workspaceId: Long, userId: Long) {
+        val audience = db.tx { dsl -> workspaceAudience(dsl, workspaceId) }
+        removeMemberTx(p, workspaceId, userId)
+        announceLeft(hub, audience, workspaceId, userId)
+    }
+
+    private suspend fun removeMemberTx(p: Principal, workspaceId: Long, userId: Long) = db.tx { dsl ->
+        if (userId == p.userId) requireWorkspaceMember(dsl, workspaceId, p.userId)
+        else requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_REMOVE)
+        if (soleAdminOf(dsl, userId, workspaceId).isNotEmpty()) throw invalid(SOLE_ADMIN)
+        dsl.deleteFrom(MEMBERS).where(
+            MEMBERS.USER_ID.eq(userId),
+            MEMBERS.CONVERSATION_ID.`in`(dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.WORKSPACE_ID.eq(workspaceId))),
+        ).execute()
+        val removed = dsl.deleteFrom(WORKSPACE_MEMBERS)
+            .where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId), WORKSPACE_MEMBERS.USER_ID.eq(userId)).execute()
+        if (removed == 0) throw notFound("member not found")
+    }
+
+    suspend fun setScopes(p: Principal, workspaceId: Long, userId: Long, r: SetScopes) {
+        val scopes = r.scopesList.toSet()
+        if (!Scopes.WORKSPACE.containsAll(scopes)) throw invalid("unknown workspace scope")
+        db.tx { dsl ->
+            requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+            if (userId == p.userId && Scopes.WORKSPACE_ADMIN !in scopes && !isServerAdmin(dsl, p.userId)) {
+                throw invalid("you cannot drop your own ${Scopes.WORKSPACE_ADMIN}")
+            }
+            if (workspaceScopes(dsl, workspaceId, userId) == null) throw notFound("member not found")
+            if (Scopes.WORKSPACE_ADMIN !in scopes && soleAdminOf(dsl, userId, workspaceId).isNotEmpty()) throw invalid(SOLE_ADMIN)
+            dsl.deleteFrom(WORKSPACE_GRANTS)
+                .where(WORKSPACE_GRANTS.WORKSPACE_ID.eq(workspaceId), WORKSPACE_GRANTS.USER_ID.eq(userId)).execute()
+            grantWorkspaceScopes(dsl, workspaceId, userId, scopes)
+            notifier.queueScopesChanged(dsl, userId, workspaceId)
+        }
+    }
+
+    private companion object {
+        const val MAX_INVITE_USES = 10_000
+        const val DEFAULT_INVITE_SECONDS = 7L * 24 * 3600
+        const val MAX_INVITE_SECONDS = 30L * 24 * 3600
+    }
+}
+
+/** Uses one invite and returns its workspace. Locks the invite row so concurrent uses respect max_uses. */
+fun consumeInvite(dsl: DSLContext, code: String): Long {
+    val invite = dsl.selectFrom(INVITES).where(INVITES.CODE_HASH.eq(Tokens.hash(code))).forUpdate().fetchOne()
+        ?: throw notFound("invite not found")
+    if (invite.expiresAt <= now() || (invite.maxUses > 0 && invite.uses >= invite.maxUses)) throw notFound("invite expired")
+    dsl.update(INVITES).set(INVITES.USES, INVITES.USES.plus(1)).where(INVITES.CODE_HASH.eq(invite.codeHash)).execute()
+    return invite.workspaceId
+}
+
+fun joinWorkspace(dsl: DSLContext, workspaceId: Long, userId: Long, scopes: Set<String>) {
+    dsl.insertInto(WORKSPACE_MEMBERS)
+        .set(WORKSPACE_MEMBERS.WORKSPACE_ID, workspaceId)
+        .set(WORKSPACE_MEMBERS.USER_ID, userId)
+        .set(WORKSPACE_MEMBERS.JOINED_AT, now())
+        .execute()
+    grantWorkspaceScopes(dsl, workspaceId, userId, scopes)
+}
+
+fun grantWorkspaceScopes(dsl: DSLContext, workspaceId: Long, userId: Long, scopes: Set<String>) {
+    if (scopes.isEmpty()) return
+    val insert = dsl.insertInto(WORKSPACE_GRANTS, WORKSPACE_GRANTS.WORKSPACE_ID, WORKSPACE_GRANTS.USER_ID, WORKSPACE_GRANTS.SCOPE)
+    scopes.forEach { insert.values(workspaceId, userId, it) }
+    insert.execute()
+}
+
+private fun WorkspacesRecord.toProto(scopes: Collection<String>): Workspace =
+    Workspace.newBuilder().setId(id).setName(name).setCreatedAt(createdAt).addAllScopes(scopes.sorted()).build()

@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes. Versions follow [Semantic Versioning](https://semver.org); how releases are made and what an
+upgrade may change: [docs/releasing.md](docs/releasing.md).
+
+## [Unreleased]
+
+### Marketplace
+- App manifests, apps registering themselves on any server with a signed `POST /oauth/register`, catalogs at three
+  levels (global index, server, workspace) and `ORBITS_APP_POLICY`; console: Server › Apps › Marketplace and a
+  workspace's available apps.
+- Compose profile `apps`: the first-party apps ([orbits-apps](https://github.com/startup-meme-lab/orbits-apps)) next to
+  the server, offered with `ORBITS_SERVER_APPS`.
+
+### Examples
+- `examples/llm-bridge`: an OAuth app that adds any OpenAI-compatible model (OpenAI, Claude, OpenRouter, Ollama,
+  vLLM) to workspaces as a streaming agent with Stop, thread replies and conversation context.
+
+## [0.1.0] - 2026-12-15
+
+The first release: everything below is new.
+
+### Messaging
+- Timeline with per-conversation `seq`, idempotent sends, sync after reconnect, history, jump to a message, threads.
+- DMs (one per pair), groups, public channels (browse, join), rename, topic, archive, delete, membership events.
+- Edits, deletes, reactions, mentions pinned to user ids, typing, subscription-based presence, read state and read
+  receipts (up to 50 members), unread and mention counts, sidebar list.
+- Attachments through presigned S3 URLs (SeaweedFS bundled), server-owned metadata.
+- Search in core: Korean, Japanese and Chinese by bigrams; English, German and other scripts by word prefix with
+  accent folding, compound tails and dropped endings. Switchable, backfills.
+
+### Encryption
+- Per-conversation end-to-end encryption with MLS (RFC 9420): the server is the delivery service (KeyPackages, one
+  commit per epoch, Welcome mailbox, ciphertext, redaction, encrypted attachments and agent streams).
+- E2EE devices: identity keys, `ListUserDevices`, `DeviceAdded` / `DeviceRemoved` pushes, join requests.
+
+### Bots, agents, apps
+- Bot accounts, streaming replies with Stop, THINKING/TOOL_USE, buttons and selects, signed webhooks.
+- OAuth 2.0 app installation with PKCE and a consent screen; app updates, installations, webhook test and log.
+
+### Accounts and administration
+- Global accounts, many workspaces per server, server and workspace scopes, invites, per-workspace profiles.
+- Email verification, password reset, security notices, digest; SMTP or 11 mail APIs with a fallback provider.
+- Admin console at `/admin/` for server and workspace admins, with a developer section and API reference.
+- Server administration: users (suspend, delete), workspaces, apps (suspend, delete), stats; account deletion.
+
+### Notifications
+- Web Push and UnifiedPush with RFC 8291 encryption and VAPID; APNs and FCM through the `push-gateway` role.
+- Per-user settings (levels, do-not-disturb, pause, badge mode, previews); message pushes wait and are dropped if
+  read meanwhile.
+- Outbox: pushes, mail, webhooks and notification decisions are written in the transaction that causes them and
+  delivered at least once with retries.
+
+### Licensing
+- The server is AGPL-3.0-only; the protocol (`proto/`) and the examples are Apache-2.0. Contributions need the
+  [CLA](CLA.md). `/source` points users at the running code (`ORBITS_SOURCE_URL`).
+
+### Operations
+- One image + PostgreSQL + S3-compatible store; `scripts/setup.sh` generates secrets; refuses default passwords.
+- `/metrics` for Prometheus, backup and restore scripts, load test (10,000 connections on one node).
+- Languages: English, Korean, Japanese, German for the console, pages, pushes and mail.

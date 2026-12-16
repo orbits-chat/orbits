@@ -1,0 +1,7 @@
+While you were away:
+
+{{#items}}
+• {{.}}
+{{/items}}
+
+Open {{product_name}}: {{{public_url}}}

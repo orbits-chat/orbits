@@ -1,0 +1,696 @@
+<!doctype html>
+<!-- Protocol demo: plain JS over the orbits.v1.json subprotocol (D3). Not a product client. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orbits demo</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; height: 100vh; display: flex; color: #1d1c1d; }
+  button { cursor: pointer; }
+  input, button, select { font: inherit; padding: 6px 8px; }
+  #auth { margin: auto; width: 320px; display: flex; flex-direction: column; gap: 8px; }
+  #app { display: none; flex: 1; min-width: 0; }
+  #side { width: 260px; background: #3f0e40; color: #fff; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+  #side h3 { margin: 8px 0 2px; font-size: 12px; text-transform: uppercase; opacity: .7; }
+  #side .item { padding: 4px 8px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  #side .item:hover, #side .item.active { background: #1164a3; }
+  .badge { background: #e01e5a; border-radius: 9px; padding: 0 6px; font-size: 12px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; border: 1px solid #fff8; flex: none; }
+  .dot.ONLINE { background: #2bac76; } .dot.AWAY { background: #e8a723; } .dot.OFFLINE { background: transparent; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #title { padding: 12px 16px; border-bottom: 1px solid #ddd; font-weight: 600; }
+  #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { position: relative; padding: 2px 4px; border-radius: 4px; }
+  .msg:hover { background: #f8f8f8; }
+  .msg.reply { margin-left: 28px; border-left: 3px solid #ddd; padding-left: 8px; }
+  .msg .meta { font-size: 12px; color: #616061; }
+  .msg .meta b { color: #1d1c1d; }
+  .msg .text { white-space: pre-wrap; word-break: break-word; }
+  .msg .deleted { color: #999; font-style: italic; }
+  .msg .actions { display: none; position: absolute; right: 4px; top: 0; gap: 2px; }
+  .msg:hover .actions { display: flex; }
+  .actions button, .chip { border: 1px solid #ddd; background: #fff; border-radius: 12px; padding: 0 7px; font-size: 13px; }
+  .chip.mine { background: #e8f5fa; border-color: #1d9bd1; }
+  .chips { display: flex; gap: 4px; margin-top: 3px; flex-wrap: wrap; }
+  .att img { max-width: 260px; max-height: 200px; border-radius: 6px; margin-top: 4px; display: block; }
+  .att a { display: inline-block; margin-top: 4px; }
+  .read, .edited { color: #2bac76; font-size: 11px; margin-left: 6px; }
+  .edited { color: #999; }
+  #typing { height: 20px; padding: 0 16px; font-size: 12px; color: #616061; font-style: italic; }
+  #replying { display: none; padding: 4px 16px; font-size: 12px; background: #f4ede4; }
+  #compose { display: flex; gap: 8px; padding: 8px 16px 12px; }
+  #compose input[type=text] { flex: 1; }
+  #status { font-size: 12px; opacity: .7; }
+  #err { color: #e01e5a; min-height: 1.4em; }
+  .blocks { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .blocks button { border-radius: 4px; border: 1px solid #bbb; background: #fff; padding: 4px 10px; }
+  .blocks button.PRIMARY { background: #007a5a; color: #fff; border-color: #007a5a; }
+  .blocks button.DANGER { background: #e01e5a; color: #fff; border-color: #e01e5a; }
+  .msg.streaming .text::after { content: '▍'; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .bot { background: #ddd; color: #555; font-size: 10px; border-radius: 3px; padding: 0 3px; margin-left: 4px; font-weight: 600; }
+  .mention { background: #e8f5fa; color: #1264a3; border-radius: 3px; padding: 0 2px; font-weight: 500; }
+  #suggest { display: none; position: absolute; bottom: 56px; left: 316px; background: #fff; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 4px 12px #0002; min-width: 260px; z-index: 5; }
+  #suggest div { padding: 6px 10px; cursor: pointer; } #suggest div:hover, #suggest div.sel { background: #1164a3; color: #fff; }
+  #suggest small { opacity: .7; margin-left: 6px; }
+  code { background: #fff3; padding: 2px 4px; border-radius: 3px; word-break: break-all; user-select: all; }
+</style>
+</head>
+<body>
+<form id="auth">
+  <h2>orbits demo</h2>
+  <input id="handle" placeholder="handle" autocomplete="username" required>
+  <input id="password" type="password" placeholder="password (8+)" autocomplete="current-password" required>
+  <input id="email" placeholder="email (signup only)">
+  <input id="invite" placeholder="invite code (signup only)">
+  <button id="login">Login</button>
+  <button id="signup" type="button">Sign up</button>
+  <div id="err"></div>
+</form>
+
+<div id="app">
+  <div id="side">
+    <div><b id="me"></b> <span id="status"></span></div>
+    <select id="presence"><option value="ONLINE">🟢 Online</option><option value="AWAY">🟡 Away</option></select>
+    <select id="workspace"></select>
+    <button id="newWorkspace" type="button">+ Workspace</button>
+    <button id="newInvite" type="button">Create invite</button>
+    <button id="newBot" type="button">+ Bot</button>
+    <button id="editProfile" type="button">Edit my profile here</button>
+    <button id="browse" type="button">Browse channels</button>
+    <div id="inviteOut"></div>
+    <h3>Conversations</h3>
+    <div id="convs"></div>
+    <h3>Members (click to DM)</h3>
+    <div id="members"></div>
+    <button id="logout" type="button">Logout</button>
+  </div>
+  <div id="main">
+    <div id="title"><span id="convTitle">Select a conversation</span></div>
+    <div id="messages"></div>
+    <div id="typing"></div>
+    <div id="replying"><span id="replyingText"></span> <button id="cancelReply" type="button">×</button></div>
+    <div id="suggest"></div>
+    <form id="compose">
+      <input id="file" type="file" multiple hidden>
+      <button id="attach" type="button" title="Attach" disabled>📎</button>
+      <input id="text" type="text" placeholder="Message" autocomplete="off" disabled>
+      <button id="sendBtn" disabled>Send</button>
+    </form>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const QUICK = ['👍', '❤️', '😂', '🎉'];
+const state = {
+  token: localStorage.getItem('token'), me: null, ws: null, reqId: 0, pending: new Map(),
+  workspaces: [], workspace: null, members: new Map(), presence: new Map(),
+  convs: new Map(),   // id -> Conversation
+  events: new Map(),  // conversation id -> Map(seq -> Event)
+  reads: new Map(),   // conversation id -> Map(user id -> last read seq)
+  typing: new Map(),  // conversation id -> Map(user id -> {kind, until})
+  urls: new Map(),    // upload id -> download URL
+  streams: new Map(), // "conversation:stream" -> {conversationId, streamId, senderId, text}
+  current: null, thread: null, lastTypingSent: 0,
+  mentions: [], // {userId, name} picked from the autocomplete for the message being written
+};
+
+async function api(method, path, body) {
+  const headers = { accept: 'application/json' };
+  if (body) headers['content-type'] = 'application/json';
+  if (state.token) headers.authorization = 'Bearer ' + state.token;
+  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.message || r.status);
+  return j;
+}
+
+// ---- WebSocket: JSON frames, requests matched by reqId, everything else is a push.
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/v1/ws`, 'orbits.v1.json');
+  state.ws = ws;
+  ws.onopen = async () => {
+    const r = await request({ auth: { token: state.token, protocolVersion: 1 } });
+    if (r.error) return logout();
+    state.me = r.ready.user;
+    $('#me').textContent = state.me.displayName + ' (@' + state.me.handle + ')';
+    status('online');
+    await loadAll();
+  };
+  ws.onmessage = e => {
+    const f = JSON.parse(e.data);
+    const done = f.reqId && state.pending.get(f.reqId);
+    if (done) { state.pending.delete(f.reqId); done(f); } else onPush(f);
+  };
+  ws.onclose = () => {
+    status('reconnecting…');
+    state.pending.clear();
+    if (state.token && state.ws === ws) setTimeout(connect, 1000);
+  };
+}
+
+function request(op) {
+  const reqId = String(++state.reqId);
+  state.ws.send(JSON.stringify({ reqId, ...op }));
+  return new Promise(resolve => state.pending.set(reqId, resolve));
+}
+
+function onPush(f) {
+  if (f.events) f.events.events.forEach(addEvent);
+  if (f.conversationUpdated) { addConv(f.conversationUpdated.conversation); renderConvs(); }
+  if (f.readState) {
+    const r = f.readState;
+    setRead(r.conversationId, r.userId, r.lastReadSeq);
+    if (r.userId === state.me.id && state.convs.has(r.conversationId)) {
+      const c = state.convs.get(r.conversationId);
+      c.lastReadSeq = r.lastReadSeq;
+      c.unreadCount = r.unreadCount || 0; // read on another device: the server says what is left
+    }
+    renderConvs();
+    if (r.conversationId === state.current) renderMessages();
+  }
+  if (f.typing) {
+    const t = f.typing;
+    if (!state.typing.has(t.conversationId)) state.typing.set(t.conversationId, new Map());
+    if (t.kind === 'STOPPED') state.typing.get(t.conversationId).delete(t.userId);
+    else state.typing.get(t.conversationId).set(t.userId, { kind: t.kind, until: Date.now() + 6000 });
+    renderTyping();
+  }
+  if (f.presence) { state.presence.set(f.presence.userId, f.presence.status); renderMembers(); }
+  if (f.profileUpdated && f.profileUpdated.workspaceId === state.workspace) {
+    const m = state.members.get(f.profileUpdated.userId);
+    if (!m) loadMembers(); // someone who joined after we loaded the list
+    else { m.profileName = f.profileUpdated.profile?.displayName || ''; renderMembers(); renderConvs(); renderMessages(); }
+  }
+  if (f.conversationRemoved) {
+    const id = f.conversationRemoved.conversationId;
+    state.convs.delete(id); state.events.delete(id);
+    if (state.current === id) { state.current = null; $('#messages').replaceChildren(); $('#convTitle').textContent = 'Select a conversation'; }
+    renderConvs();
+  }
+  if (f.streamStart) {
+    const x = f.streamStart;
+    state.streams.set(`${x.conversationId}:${x.streamId}`, { conversationId: x.conversationId, streamId: x.streamId, senderId: x.senderId, text: '' });
+    state.typing.get(x.conversationId)?.delete(x.senderId);
+    renderTyping();
+    if (x.conversationId === state.current) renderMessages();
+  }
+  if (f.streamDelta) {
+    const live = state.streams.get(`${f.streamDelta.conversationId}:${f.streamDelta.streamId}`);
+    if (live) { live.text += f.streamDelta.text || ''; if (live.conversationId === state.current) renderMessages(); }
+  }
+  if (f.streamCancel) {
+    // The agent may still store the partial answer; until then keep showing what arrived, without the Stop button.
+    const key = `${f.streamCancel.conversationId}:${f.streamCancel.streamId}`;
+    const live = state.streams.get(key);
+    if (live) { live.cancelled = true; if (!f.streamCancel.userId) state.streams.delete(key); renderMessages(); }
+  }
+}
+
+function setRead(convId, userId, seq) {
+  if (!state.reads.has(convId)) state.reads.set(convId, new Map());
+  state.reads.get(convId).set(userId, Number(seq || 0));
+}
+
+// ---- data
+async function loadAll() {
+  state.workspaces = (await api('GET', '/v1/workspaces')).workspaces || [];
+  if (!state.workspaces.some(w => w.id === state.workspace)) state.workspace = state.workspaces[0]?.id ?? null;
+  renderWorkspaces();
+  const list = await request({ listConversations: {} });
+  (list.conversations.conversations || []).forEach(addConv);
+  // Catch up on anything missed while disconnected (D4).
+  const cursors = [...state.convs.values()].map(c => ({ conversationId: c.id, lastSeq: String(lastSeq(c.id)) }));
+  while (cursors.length) {
+    const r = await request({ sync: { cursors } });
+    (r.events.events || []).forEach(addEvent);
+    if (!r.events.hasMore) break;
+    cursors.forEach(c => c.lastSeq = String(lastSeq(c.conversationId)));
+  }
+  await loadMembers();
+  renderConvs();
+  if (state.current) openConv(state.current);
+}
+
+async function loadMembers() {
+  state.members.clear();
+  if (state.workspace) {
+    const r = await api('GET', `/v1/workspaces/${state.workspace}/members`);
+    (r.members || []).forEach(m => state.members.set(m.user.id, { ...m.user, profileName: m.profile?.displayName || '' }));
+    const ids = [...state.members.keys()].filter(id => id !== state.me.id);
+    const p = await request({ subscribePresence: { userIds: ids } });
+    (p.presences.presences || []).forEach(x => state.presence.set(x.userId, x.status || 'OFFLINE'));
+  }
+  renderMembers();
+}
+
+function addConv(c) {
+  state.convs.set(c.id, { ...state.convs.get(c.id), ...c });
+  for (const [uid, seq] of Object.entries(c.memberLastReadSeq || {})) setRead(c.id, uid, seq);
+}
+
+function addEvent(ev) {
+  if (!state.events.has(ev.conversationId)) state.events.set(ev.conversationId, new Map());
+  state.events.get(ev.conversationId).set(Number(ev.seq), ev);
+  const c = state.convs.get(ev.conversationId);
+  if (c && Number(ev.seq) > Number(c.lastSeq || 0)) {
+    c.lastSeq = ev.seq;
+    c.lastActivityAt = ev.createdAt;
+    // Same rule as the server's unread_count: others' top-level messages (any ciphertext in E2EE).
+    const counts = ev.senderId !== state.me.id && (ev.ciphertext || (ev.plain?.message && !Number(ev.plain.message.threadRootSeq || 0)));
+    if (counts && ev.conversationId !== state.current) c.unreadCount = (c.unreadCount || 0) + 1;
+  }
+  state.typing.get(ev.conversationId)?.delete(ev.senderId);
+  if (ev.plain?.message?.streamId) state.streams.delete(`${ev.conversationId}:${ev.plain.message.streamId}`);
+  if (ev.conversationId === state.current) { renderMessages(); renderTyping(); markRead(); }
+  renderConvs();
+}
+
+const lastSeq = id => Math.max(0, ...(state.events.get(id)?.keys() || []));
+const userName = id => { const m = state.members.get(id); return m?.profileName || m?.displayName || (id === state.me?.id ? state.me.displayName : 'user ' + id); };
+const isBot = id => !!state.members.get(id)?.isBot;
+
+function convName(c) {
+  if (c.name) return '# ' + c.name;
+  return (c.memberIds || []).filter(id => id !== state.me.id).map(userName).join(', ') || 'me';
+}
+
+/** Folds the event log into messages: edits, deletes, reactions and thread replies applied to their targets. */
+function fold(convId) {
+  const msgs = new Map();
+  const evs = [...(state.events.get(convId)?.values() || [])].sort((a, b) => a.seq - b.seq);
+  for (const e of evs) {
+    const seq = Number(e.seq), p = e.plain;
+    if (p?.message) {
+      msgs.set(seq, { e, seq, text: p.message.content.text || '', mentions: p.message.content.mentions || [], atts: p.message.content.attachments || [], blocks: p.message.content.blocks || [],
+        thread: Number(p.message.threadRootSeq || 0), reactions: new Map(), replies: 0, edited: false, deleted: false });
+    } else if (e.redacted && !msgs.has(seq)) {
+      msgs.set(seq, { e, seq, deleted: true, thread: 0, reactions: new Map(), replies: 0, atts: [] }); // a wiped message or edit
+    }
+    const target = msgs.get(Number(p?.edit?.targetSeq ?? p?.delete?.targetSeq ?? p?.reaction?.targetSeq ?? -1));
+    if (!target) continue;
+    if (p.edit) { target.text = p.edit.content.text || ''; target.mentions = p.edit.content.mentions || []; target.blocks = p.edit.content.blocks || []; target.edited = true; }
+    if (p.delete) target.deleted = true;
+    if (p.reaction) {
+      const who = target.reactions.get(p.reaction.emoji) || new Set();
+      p.reaction.removed ? who.delete(e.senderId) : who.add(e.senderId);
+      target.reactions.set(p.reaction.emoji, who);
+    }
+  }
+  // A wiped event is a deleted message only if a delete targets it; otherwise it was one of its edits.
+  const deleted = new Set(evs.map(x => Number(x.plain?.delete?.targetSeq)));
+  for (const m of [...msgs.values()]) if (m.e.redacted && !deleted.has(m.seq)) msgs.delete(m.seq);
+  for (const m of msgs.values()) if (m.thread) { const root = msgs.get(m.thread); if (root) root.replies++; }
+  return msgs;
+}
+
+async function openConv(id) {
+  state.current = id;
+  if (!state.events.has(id) || state.events.get(id).size === 0) {
+    const r = await request({ getHistory: { conversationId: id, limit: 100 } });
+    (r.events.events || []).forEach(addEvent);
+  }
+  $('#convTitle').textContent = convName(state.convs.get(id));
+  for (const b of ['#text', '#sendBtn', '#attach']) $(b).disabled = false;
+  $('#text').focus();
+  setThread(null);
+  renderConvs(); renderMessages(); renderTyping(); markRead();
+}
+
+function markRead() {
+  const c = state.convs.get(state.current);
+  const seq = lastSeq(state.current);
+  if (!c || seq <= Number(c.lastReadSeq || 0) || document.hidden) return;
+  c.lastReadSeq = String(seq);
+  c.unreadCount = 0;
+  request({ markRead: { conversationId: c.id, seq: String(seq) } });
+}
+
+function randomU64() {
+  return crypto.getRandomValues(new BigUint64Array(1))[0].toString();
+}
+
+async function sendPlain(plain) {
+  const r = await request({ send: { conversationId: state.current, clientMsgId: randomU64(), plain } });
+  if (r.error) alert(r.error.message);
+  return r;
+}
+
+/** Mentions picked from the autocomplete that are still in the text, as UTF-8 byte ranges pinned to user ids. */
+function mentionsIn(text) {
+  const out = [];
+  for (const m of state.mentions) {
+    const token = '@' + m.name, i = text.indexOf(token);
+    if (i < 0) continue;
+    const enc = s => new TextEncoder().encode(s).length;
+    out.push({ userId: m.userId, offset: enc(text.slice(0, i)), length: enc(token) });
+  }
+  return out;
+}
+
+const post = (text, attachments = []) => {
+  const mentions = mentionsIn(text);
+  state.mentions = [];
+  return sendPlain({ message: { content: { text, attachments, mentions }, threadRootSeq: state.thread ? String(state.thread) : '0' } });
+};
+
+// ---- @mention autocomplete: searches handles, workspace profile names and display names (server side).
+let suggestTimer;
+async function suggest() {
+  const input = $('#text'), box = $('#suggest');
+  const before = input.value.slice(0, input.selectionStart);
+  const at = before.lastIndexOf('@');
+  const query = at >= 0 ? before.slice(at + 1) : null;
+  if (query === null || query.length > 30 || /\n/.test(query) || (at > 0 && !/\s/.test(before[at - 1]))) { box.style.display = 'none'; return; }
+  const r = await api('GET', `/v1/workspaces/${state.workspace}/members?limit=8&query=${encodeURIComponent(query)}`);
+  const list = (r.members || []).filter(m => m.user.id !== state.me.id);
+  if (!list.length) { box.style.display = 'none'; return; }
+  box.replaceChildren(...list.map((m, i) => {
+    const name = m.profile?.displayName || m.user.displayName;
+    const row = el('div', i === 0 ? 'sel' : '', name);
+    row.append(el('small', null, '@' + m.user.handle));
+    row.onmousedown = e => { e.preventDefault(); pick(at, input.selectionStart, m.user.id, name); };
+    return row;
+  }));
+  box.style.display = 'block';
+  box.firstPick = () => { const m = list[0]; pick(at, input.selectionStart, m.user.id, m.profile?.displayName || m.user.displayName); };
+}
+function pick(at, end, userId, name) {
+  const input = $('#text');
+  input.value = input.value.slice(0, at) + '@' + name + ' ' + input.value.slice(end);
+  state.mentions.push({ userId, name });
+  $('#suggest').style.display = 'none';
+  input.focus();
+}
+
+async function uploadAndSend(files) {
+  const attachments = [];
+  for (const file of files) {
+    try {
+      const t = await api('POST', '/v1/uploads', { name: file.name, mime: file.type, size: String(file.size) });
+      const put = await fetch(t.url, { method: 'PUT', headers: t.headers || {}, body: file });
+      if (!put.ok) throw new Error('upload failed: ' + put.status);
+      const a = { uploadId: t.uploadId };
+      if (file.type.startsWith('image/')) {
+        const img = await createImageBitmap(file).catch(() => null);
+        if (img) { a.width = img.width; a.height = img.height; }
+      }
+      attachments.push(a);
+    } catch (e) { alert(e.message); }
+  }
+  if (attachments.length) await post($('#text').value.trim(), attachments);
+  $('#text').value = '';
+}
+
+async function fileUrl(uploadId) {
+  if (!state.urls.has(uploadId)) state.urls.set(uploadId, api('GET', `/v1/uploads/${uploadId}`).then(r => r.url));
+  return state.urls.get(uploadId);
+}
+
+// ---- rendering (textContent only: message text is untrusted)
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function button(label, onclick, cls) { const b = el('button', cls, label); b.type = 'button'; b.onclick = onclick; return b; }
+
+function renderWorkspaces() {
+  const sel = $('#workspace');
+  sel.replaceChildren(...state.workspaces.map(w => { const o = el('option', null, w.name); o.value = w.id; return o; }));
+  if (state.workspace) sel.value = state.workspace;
+  const scopes = state.workspaces.find(w => w.id === state.workspace)?.scopes || [];
+  $('#newInvite').style.display = scopes.includes('members:invite') || scopes.includes('workspace:admin') ? '' : 'none';
+  $('#newBot').style.display = scopes.includes('workspace:admin') ? '' : 'none';
+}
+
+function renderConvs() {
+  const items = [...state.convs.values()].filter(c => c.workspaceId === state.workspace)
+    .sort((x, y) => Number(y.lastActivityAt || 0) - Number(x.lastActivityAt || 0)).map(c => {
+    const d = el('div', 'item' + (c.id === state.current ? ' active' : ''));
+    d.append(el('span', null, convName(c)));
+    const unread = c.unreadCount || 0;
+    if (unread > 0 && c.id !== state.current) d.append(el('span', 'badge', unread));
+    d.onclick = () => openConv(c.id);
+    return d;
+  });
+  $('#convs').replaceChildren(...items);
+}
+
+function renderMembers() {
+  $('#members').replaceChildren(...[...state.members.values()].filter(u => u.id !== state.me.id).map(u => {
+    const d = el('div', 'item');
+    const label = el('span', null, (u.profileName || u.displayName) + ' @' + u.handle);
+    if (u.isBot) label.append(el('span', 'bot', 'BOT'));
+    d.append(label, el('span', 'dot ' + (state.presence.get(u.id) || 'OFFLINE')));
+    d.title = state.presence.get(u.id) || 'OFFLINE';
+    d.onclick = () => openDm(u.id);
+    return d;
+  }));
+}
+
+function renderMessage(m, reads) {
+  const d = el('div', 'msg' + (m.thread ? ' reply' : ''));
+  d.dataset.seq = m.seq;
+  const meta = el('div', 'meta');
+  meta.append(el('b', null, userName(m.e.senderId)));
+  if (isBot(m.e.senderId)) meta.append(el('span', 'bot', 'BOT'));
+  meta.append(' ' + new Date(Number(m.e.createdAt)).toLocaleTimeString() + ' · #' + m.seq);
+  if (m.edited && !m.deleted) meta.append(el('span', 'edited', '(edited)'));
+  const readBy = [...reads].filter(([uid, s]) => uid !== state.me.id && s >= m.seq).map(([uid]) => userName(uid));
+  if (m.e.senderId === state.me.id && readBy.length) meta.append(el('span', 'read', '✓ 읽음 ' + readBy.join(', ')));
+  d.append(meta);
+  if (m.deleted) { d.append(el('div', 'deleted', '(삭제된 메시지)')); return d; }
+  if (m.text) d.append(renderText(m.text, m.mentions));
+  for (const a of m.atts) d.append(renderAttachment(a));
+  if (m.blocks?.length) d.append(renderBlocks(m));
+
+  const chips = el('div', 'chips');
+  for (const [emoji, who] of m.reactions) {
+    if (!who.size) continue;
+    const mine = who.has(state.me.id);
+    const chip = button(`${emoji} ${who.size}`, () => react(m.seq, emoji, mine), 'chip' + (mine ? ' mine' : ''));
+    chip.title = [...who].map(userName).join(', ');
+    chips.append(chip);
+  }
+  if (!m.thread && m.replies) chips.append(button(`💬 ${m.replies} replies`, () => setThread(m.seq), 'chip'));
+  if (chips.childElementCount) d.append(chips);
+
+  const actions = el('div', 'actions');
+  QUICK.forEach(q => actions.append(button(q, () => react(m.seq, q, m.reactions.get(q)?.has(state.me.id)))));
+  if (!m.thread) actions.append(button('💬', () => setThread(m.seq)));
+  if (m.e.senderId === state.me.id) {
+    actions.append(button('✏️', () => { const t = prompt('Edit message', m.text); if (t != null && t.trim()) sendPlain({ edit: { targetSeq: String(m.seq), content: { text: t } } }); }));
+    actions.append(button('🗑', () => { if (confirm('Delete this message?')) sendPlain({ delete: { targetSeq: String(m.seq) } }); }));
+  }
+  d.append(actions);
+  return d;
+}
+
+/** Message text with mentions highlighted. Mention offsets are UTF-8 byte ranges. */
+function renderText(text, mentions) {
+  const box = el('div', 'text');
+  const bytes = new TextEncoder().encode(text);
+  const dec = b => new TextDecoder().decode(b);
+  let at = 0;
+  for (const m of [...(mentions || [])].sort((a, b) => (a.offset || 0) - (b.offset || 0))) {
+    const off = m.offset || 0, len = m.length || 0;
+    if (off < at || off + len > bytes.length) continue;
+    box.append(dec(bytes.subarray(at, off)));
+    const span = el('span', 'mention', dec(bytes.subarray(off, off + len)));
+    if (m.userId) span.title = '@' + (state.members.get(m.userId)?.handle || m.userId);
+    box.append(span);
+    at = off + len;
+  }
+  box.append(dec(bytes.subarray(at)));
+  return box;
+}
+
+/** Bot buttons and selects; a choice is sent as an ActionInvoked event. */
+function renderBlocks(m) {
+  const box = el('div', 'blocks');
+  const act = (actionId, value) => sendPlain({ action: { targetSeq: String(m.seq), actionId, value } });
+  for (const b of m.blocks) {
+    if (b.button) box.append(button(b.button.label, () => act(b.button.actionId, b.button.value || ''), b.button.style || ''));
+    if (b.select) {
+      const sel = el('select');
+      sel.append(el('option', null, b.select.placeholder || 'Choose…'), ...b.select.options.map(o => { const op = el('option', null, o.label); op.value = o.value || ''; return op; }));
+      sel.onchange = () => act(b.select.actionId, sel.value);
+      box.append(sel);
+    }
+  }
+  return box;
+}
+
+function renderStream(live) {
+  const d = el('div', 'msg' + (live.cancelled ? '' : ' streaming'));
+  const meta = el('div', 'meta');
+  meta.append(el('b', null, userName(live.senderId)));
+  if (isBot(live.senderId)) meta.append(el('span', 'bot', 'BOT'));
+  meta.append(live.cancelled ? ' · stopped' : ' · streaming…');
+  d.append(meta, el('div', 'text', live.text));
+  if (!live.cancelled) {
+    const stop = button('■ Stop', () => request({ streamCancel: { conversationId: live.conversationId, streamId: live.streamId } }), 'chip');
+    stop.className = 'chip stop';
+    d.append(stop);
+  }
+  return d;
+}
+
+function renderAttachment(a) {
+  const box = el('div', 'att');
+  if ((a.mime || '').startsWith('image/')) {
+    const img = el('img'); img.alt = a.name;
+    fileUrl(a.uploadId).then(u => img.src = u).catch(() => img.alt = a.name + ' (unavailable)');
+    box.append(img);
+  } else {
+    const link = el('a', null, `📄 ${a.name} (${Math.ceil(Number(a.size) / 1024)} KB)`);
+    link.href = '#';
+    link.onclick = async e => { e.preventDefault(); window.open(await fileUrl(a.uploadId), '_blank', 'noopener'); };
+    box.append(link);
+  }
+  return box;
+}
+
+function renderMessages() {
+  const box = $('#messages');
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const reads = state.reads.get(state.current) || new Map();
+  const msgs = fold(state.current);
+  // Thread replies render right under their root.
+  const top = [...msgs.values()].filter(m => !m.thread);
+  const out = [];
+  for (const m of top) {
+    out.push(renderMessage(m, reads));
+    for (const r of msgs.values()) if (r.thread === m.seq) out.push(renderMessage(r, reads));
+  }
+  for (const live of state.streams.values()) if (live.conversationId === state.current) out.push(renderStream(live));
+  box.replaceChildren(...out);
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+function renderTyping() {
+  const now = Date.now();
+  const who = [...(state.typing.get(state.current) || new Map())].filter(([, t]) => t.until > now);
+  const verb = { THINKING: ' is thinking…', TOOL_USE: ' is using a tool…', UPLOADING: ' is uploading…' };
+  $('#typing').textContent = who.map(([uid, t]) => userName(uid) + (verb[t.kind] || ' is typing…')).join(', ');
+}
+setInterval(renderTyping, 1000);
+
+function setThread(seq) {
+  state.thread = seq;
+  $('#replying').style.display = seq ? 'block' : 'none';
+  $('#replyingText').textContent = seq ? `Replying in thread #${seq}` : '';
+  if (seq) $('#text').focus();
+}
+
+function react(seq, emoji, removed) {
+  sendPlain({ reaction: { targetSeq: String(seq), emoji, removed: !!removed } });
+}
+
+async function openDm(userId) {
+  const existing = [...state.convs.values()].find(c => c.workspaceId === state.workspace && c.kind === 'DM' && c.memberIds?.includes(userId));
+  if (existing) return openConv(existing.id);
+  const r = await request({ createConversation: { workspaceId: state.workspace, kind: 'DM', memberIds: [userId] } });
+  if (r.error) return alert(r.error.message);
+  const c = r.conversations.conversations[0];
+  addConv(c);
+  openConv(c.id);
+}
+
+function status(s) { $('#status').textContent = s; }
+
+// ---- auth
+function enter(result) {
+  state.token = result.token;
+  localStorage.setItem('token', state.token);
+  $('#auth').style.display = 'none';
+  $('#app').style.display = 'flex';
+  connect();
+}
+
+async function logout() {
+  try { await api('POST', '/v1/auth/logout'); } catch {}
+  localStorage.removeItem('token');
+  location.reload();
+}
+
+async function auth(path, body) {
+  try { enter(await api('POST', path, body)); } catch (e) { $('#err').textContent = e.message; }
+}
+
+$('#auth').onsubmit = e => {
+  e.preventDefault();
+  auth('/v1/auth/login', { handle: $('#handle').value, password: $('#password').value, deviceName: navigator.userAgent.slice(0, 60) });
+};
+$('#signup').onclick = () => auth('/v1/auth/signup', {
+  handle: $('#handle').value, password: $('#password').value, email: $('#email').value,
+  inviteCode: $('#invite').value, deviceName: navigator.userAgent.slice(0, 60),
+});
+$('#logout').onclick = logout;
+$('#presence').onchange = e => request({ setPresence: { status: e.target.value } });
+$('#workspace').onchange = async e => { state.workspace = e.target.value; state.current = null; renderWorkspaces(); renderConvs(); await loadMembers(); };
+$('#newWorkspace').onclick = async () => {
+  const name = prompt('Workspace name');
+  if (!name) return;
+  try { const w = await api('POST', '/v1/workspaces', { name }); state.workspace = w.id; await loadAll(); } catch (e) { alert(e.message); }
+};
+$('#newInvite').onclick = async () => {
+  try {
+    const i = await api('POST', `/v1/workspaces/${state.workspace}/invites`, {});
+    $('#inviteOut').replaceChildren('Invite code: ', el('code', null, i.code));
+  } catch (e) { alert(e.message); }
+};
+$('#newBot').onclick = async () => {
+  const handle = prompt('Bot handle (e.g. agent)');
+  if (!handle) return;
+  try {
+    const b = await api('POST', `/v1/workspaces/${state.workspace}/bots`, { handle, displayName: handle });
+    $('#inviteOut').replaceChildren('Bot token (shown once): ', el('code', null, b.token));
+    await loadMembers();
+  } catch (e) { alert(e.message); }
+};
+$('#editProfile').onclick = async () => {
+  const name = prompt('Your display name in this workspace (empty = your global name)', state.members.get(state.me.id)?.profileName || '');
+  if (name === null) return;
+  try { await api('PUT', `/v1/workspaces/${state.workspace}/profile`, { displayName: name }); await loadMembers(); } catch (e) { alert(e.message); }
+};
+$('#browse').onclick = async () => {
+  const r = await request({ listChannels: { workspaceId: state.workspace } });
+  const list = r.conversations.conversations || [];
+  if (!list.length) return alert('No channels yet');
+  const n = prompt(list.map((c, i) => `${i + 1}. #${c.name} (${c.memberCount || 0} members)`).join('\n') + '\n\nJoin which number?');
+  const c = list[Number(n) - 1];
+  if (!c) return;
+  const j = await request({ joinChannel: { conversationId: c.id } });
+  if (j.error) return alert(j.error.message);
+  addConv(j.conversations.conversations[0]);
+  openConv(c.id);
+};
+$('#cancelReply').onclick = () => setThread(null);
+$('#attach').onclick = () => $('#file').click();
+$('#file').onchange = e => { uploadAndSend([...e.target.files]); e.target.value = ''; };
+$('#text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && $('#suggest').style.display === 'block') { e.preventDefault(); $('#suggest').firstPick(); }
+  if (e.key === 'Escape') $('#suggest').style.display = 'none';
+});
+$('#text').oninput = () => {
+  clearTimeout(suggestTimer); suggestTimer = setTimeout(suggest, 120);
+  // The server drops repeats within 2.5s anyway; sending every 3s keeps the indicator alive.
+  if (!state.current || Date.now() - state.lastTypingSent < 3000) return;
+  state.lastTypingSent = Date.now();
+  request({ typing: { conversationId: state.current, kind: 'TYPING', threadRootSeq: String(state.thread || 0) } });
+};
+$('#compose').onsubmit = e => {
+  e.preventDefault();
+  const text = $('#text').value;
+  if (!text.trim()) return;
+  $('#text').value = '';
+  state.lastTypingSent = 0;
+  post(text);
+};
+document.addEventListener('visibilitychange', markRead);
+
+if (state.token) enter({ token: state.token });
+</script>
+</body>
+</html>

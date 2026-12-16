@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Bots and AI agents are users with is_bot = true that belong to one workspace (D8). They authenticate with their
+// token exactly like a user: the WebSocket (Auth.token), REST (Bearer), or POST /v1/rpc. Bot sessions never idle out.
+//
+// Webhooks: if webhook_url is set, every event in the bot's conversations (except its own) is POSTed there as a
+// ServerFrame in JSON, the same shape as a WebSocket push, with headers
+//   X-Orbits-Timestamp: unix ms
+//   X-Orbits-Signature: sha256=<hex HMAC-SHA256(webhook_secret, timestamp + "." + body)>
+// Delivery is at least once (deduplicate by the event's conversation_id and seq): queued with the event, retried with
+// backoff for up to 8 attempts over about 2 hours, then dropped and logged in the webhook deliveries.
+
+message CreateBot {
+  string handle = 1;          // same rules as user handles, unique per server
+  string display_name = 2;
+  repeated string scopes = 3; // workspace scopes; defaults to the member preset
+  string webhook_url = 4;     // optional, http(s); private addresses need ORBITS_WEBHOOK_ALLOW_PRIVATE
+}
+
+message Bot {
+  User user = 1;
+  repeated string scopes = 2;
+  string webhook_url = 3;
+  int64 created_by = 4;
+  int64 created_at = 5;
+  int64 app_id = 6;     // set when the bot is an OAuth app installation (app.proto)
+}
+
+message Bots {
+  repeated Bot bots = 1;
+  int64 next_after_id = 2; // GET .../bots?after_id=&limit= paging; 0 = no more
+}
+
+// GET /v1/workspaces/{id}/bots/{uid}/webhook-deliveries (workspace:admin) and GET /v1/apps/{id}/webhook-deliveries
+// (owner): the outcome of each event pushed to a webhook in the last 7 days, newest first. Bodies are not stored.
+message WebhookDelivery {
+  int64 id = 1;
+  int64 bot_user_id = 2;
+  string url = 3;
+  bool delivered = 4;
+  int32 http_status = 5;     // the last attempt's status, 0 = no response
+  uint32 attempts = 6;
+  string error = 7;          // e.g. "connect timed out"
+  int64 created_at = 8;
+}
+
+message WebhookDeliveries {
+  repeated WebhookDelivery deliveries = 1;
+  int64 next_before_id = 2;  // ?before_id= for the next page; 0 = no more
+}
+
+// Token and secret are shown once.
+message BotCreated {
+  Bot bot = 1;
+  string token = 2;
+  string webhook_secret = 3;
+}

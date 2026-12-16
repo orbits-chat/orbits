@@ -1,0 +1,79 @@
+# Operations
+
+Running an orbits server with docker compose: install, expose, monitor, back up, upgrade.
+
+## Install
+
+```sh
+scripts/setup.sh          # writes .env with random secrets (never overwrites an existing one)
+$EDITOR .env              # ORBITS_PUBLIC_URL, ORBITS_S3_PUBLIC_ENDPOINT, mail (docs/mail.md), ...
+docker compose up -d
+```
+
+The first account to sign up becomes the server admin; sign it up right away. The server refuses to start with the
+development passwords of older setups (`ORBITS_INSECURE_DEFAULTS=true` overrides that, for throwaway machines only).
+Every variable is listed in [configuration.md](configuration.md).
+
+## Exposing it
+
+- Put a TLS reverse proxy in front (Caddy, nginx, Traefik). Proxy `/` including WebSocket upgrades on `/v1/ws` to
+  port 8080, and set `ORBITS_TRUST_PROXY=true` so rate limits see client IPs from `X-Forwarded-For`.
+- Clients upload and download files directly from the object storage with presigned URLs. Proxy a second host name
+  to SeaweedFS port 8333 and set `ORBITS_S3_PUBLIC_ENDPOINT` to it. Presigned URLs are signed for that host, so the
+  proxy must pass the `Host` header through unchanged.
+- Only those two entry points need to be public. Keep PostgreSQL closed, and keep 8333 closed except through the proxy.
+- `ORBITS_PUBLIC_URL` must be the public URL: links in mails point there.
+
+## Monitoring
+
+`/metrics` serves Prometheus metrics when `ORBITS_METRICS_TOKEN` is set (setup.sh sets one); scrape it with
+`Authorization: Bearer <token>`. Besides JVM metrics (`jvm_memory_*`, `jvm_gc_pause_*`, threads) and HTTP timings
+(`http_server_requests_*`):
+
+| Metric | Meaning |
+|---|---|
+| `orbits_connections` | Open WebSockets |
+| `orbits_events_total{kind}` | Timeline events appended (plain, ciphertext, mls_commit, membership, ...) |
+| `orbits_push_total{channel,result}` | Push deliveries: OK, GONE (unregistered), FAILED |
+| `orbits_mail_total{kind,result}` | Mails sent or failed after retries and fallback |
+| `orbits_webhook_total{result}` | Bot webhook deliveries: delivered, dropped |
+
+Worth alerting on: rising `FAILED` pushes or failed mails (credentials or provider trouble), GC pauses above ~200 ms.
+`/health` answers `ok` for load balancers.
+
+Outgoing pushes, mail and webhooks wait in the `outbox` table, so a restart loses none of them. A growing backlog
+(`select kind, count(*), min(created_at) from outbox group by kind`) means a provider or endpoint is failing; jobs are
+dropped after their last attempt and counted in `orbits_outbox_dropped_total`.
+
+## Backup and restore
+
+```sh
+scripts/backup.sh                     # -> backups/<UTC timestamp>/{postgres.dump, s3/, env}
+scripts/restore.sh backups/<stamp>    # replaces the running deployment's data
+```
+
+A backup holds the database (messages, accounts, sessions, the VAPID key), every uploaded file, and `.env` with all
+secrets. Store it encrypted and off the machine. To restore on a new machine: copy `backups/<stamp>/env` to `.env`,
+`docker compose up -d`, then `scripts/restore.sh backups/<stamp>`. Restores were tested by wiping the volumes and
+restoring, including file downloads.
+
+E2EE conversations are backed up as ciphertext; only the members' devices hold the keys.
+
+## Upgrades
+
+Back up, then either `git pull && docker compose up -d --build`, or with released images (`ORBITS_IMAGE` in `.env`,
+[releasing.md](releasing.md)) change the tag and run `docker compose pull orbits && docker compose up -d`. Database migrations run on start and only move forward;
+to go back, restore the backup taken before the upgrade.
+
+## Before going live
+
+- [ ] `.env` from `scripts/setup.sh`, not copied from anywhere public; file mode 600.
+- [ ] TLS on both public hosts; `ORBITS_PUBLIC_URL` and `ORBITS_S3_PUBLIC_ENDPOINT` are the https URLs.
+- [ ] Mail: send one real verification mail with your provider (formats are tested against fakes only, docs/mail.md).
+- [ ] Push: if you use APNs/FCM through a gateway, deliver one real push per platform; set `ORBITS_VAPID_SUBJECT` to
+      a real `mailto:` or `https:` contact (Apple's Web Push rejects placeholders).
+- [ ] Decide `ORBITS_OPEN_SIGNUP` and `ORBITS_OPEN_WORKSPACE_CREATION`.
+- [ ] Scheduled `scripts/backup.sh` with off-site copies, and one test restore.
+- [ ] `/metrics` scraped and alerts set.
+- [ ] Sign in to the admin console (`/admin/`) as the first account and check the server stats. To keep it off the
+      internet, block `/admin` at the proxy and reach it over a VPN; the API it uses stays reachable either way.

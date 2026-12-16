@@ -1,0 +1,994 @@
+import { load as loadI18n, t, picker, lang, translateDocument } from '/i18n/i18n.js';
+
+// Admin console (docs/admin-console.md). Uses only the public REST API with JSON bodies; the server checks every
+// scope, the console only hides what the signed-in account cannot do. All server data is rendered as text nodes.
+
+const $ = s => document.querySelector(s);
+// The session of this browser on this origin, shared with the web client and the consent screen: one browser is one
+// device, so opening the console again does not sign in (and announce) a new device every time.
+const TOKEN_KEY = 'token';
+let token = localStorage.getItem(TOKEN_KEY);
+let me = null;          // Me
+let myWorkspaces = [];  // the caller's Workspace list, with their scopes
+const workspaceNames = new Map();
+
+const WORKSPACE_SCOPES = ['workspace:admin', 'members:invite', 'members:remove', 'channels:create', 'channels:manage', 'messages:moderate'];
+const MANAGING_SCOPES = ['workspace:admin', 'members:invite', 'members:remove'];
+
+// ---- elements
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k in el) el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  for (const c of children.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+
+const ICONS = {
+  overview: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.5 3 5.2"/>',
+  building: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h1M14 7h1M9 11h1M14 11h1M9 15h1M14 15h1M10 21v-3h4v3"/>',
+  apps: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14v7M14 17.5h7"/>',
+  code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/>',
+  book: '<path d="M4 18.5V5.5A2.5 2.5 0 0 1 6.5 3H20v14H6.5A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z"/>',
+  logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13v1M15 13v1M9.5 17h5"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14.5 8.5l2 2"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
+  events: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  plug: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>',
+  file: '<path d="M14 3H6v18h12V7zM14 3v4h4"/>',
+  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  store: '<path d="M4 9 5.5 4h13L20 9M5 12v8h14v-8M4 9a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0"/>',
+  shield: '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/>',
+  activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+};
+
+function icon(name, extra = '') {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '1.75'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
+  s.setAttribute('aria-hidden', 'true'); if (extra) s.setAttribute('class', extra);
+  s.innerHTML = ICONS[name]; // our own constants, never server data
+  return s;
+}
+
+/** The big orbit behind the sign-in form: the only decoration in the console. */
+function orbitArt() {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 560 560'); s.setAttribute('class', 'orbit'); s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = `<g fill="none" stroke="currentColor" stroke-width="1.2">
+      <circle cx="280" cy="280" r="90"/><circle cx="280" cy="280" r="170"/><circle cx="280" cy="280" r="250" stroke-dasharray="2 7"/></g>
+    <circle cx="280" cy="280" r="34" fill="#3b5fd6"/>
+    <g class="sat"><circle cx="280" cy="110" r="10" fill="#8fb0ff"/><circle cx="450" cy="280" r="6" fill="#5c7fe6"/></g>
+    <g class="sat b"><circle cx="370" cy="280" r="7" fill="#c3d3ff"/><circle cx="103" cy="190" r="8" fill="#5c7fe6"/><circle cx="280" cy="530" r="5" fill="#8fb0ff"/></g>`;
+  return s;
+}
+
+async function api(method, path, body) {
+  const headers = { Accept: 'application/json' };
+  if (body) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && token) { forget(); throw new Error(t('Signed out: {reason}', { reason: data.message || t('session ended') })); }
+  if (!r.ok) throw new Error(data.message || `${r.status} ${r.statusText}`);
+  return data;
+}
+
+// ---- formatting
+
+const date = ms => ms && ms !== '0' ? new Date(Number(ms)) : null;
+const when = ms => date(ms)?.toLocaleString(lang) ?? '—';
+const day = ms => date(ms) ? h('span', { title: when(ms) }, date(ms).toLocaleDateString(lang, { year: 'numeric', month: 'short', day: 'numeric' })) : '—';
+function ago(ms) {
+  const d = date(ms);
+  if (!d) return h('span', { class: 'muted' }, t('never'));
+  const s = (d.getTime() - Date.now()) / 1000, rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto' });
+  const [n, unit] = Math.abs(s) < 60 ? [s, 'second'] : Math.abs(s) < 3600 ? [s / 60, 'minute'] : Math.abs(s) < 86400 ? [s / 3600, 'hour']
+    : Math.abs(s) < 2592000 ? [s / 86400, 'day'] : Math.abs(s) < 31536000 ? [s / 2592000, 'month'] : [s / 31536000, 'year'];
+  return h('span', { title: when(ms) }, rtf.format(Math.round(n), unit));
+}
+const bytes = n => { n = Number(n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return `${n.toFixed(i ? 1 : 0)} ${u[i]}`; };
+const count = n => Number(n || 0).toLocaleString(lang);
+const hue = s => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 8;
+const initial = s => ([...String(s || '?').trim()][0] || '?').toUpperCase();
+const avatar = (name, key, cls = '') => h('span', { class: `avatar av-${hue(key ?? name)} ${cls}`, 'aria-hidden': 'true' }, initial(name));
+const badge = (text, kind = '') => h('span', { class: 'badge ' + kind }, text);
+const scopeBadges = list => (list || []).length ? h('span', { class: 'badges' }, list.map(s => badge(s, 'mono'))) : h('span', { class: 'muted' }, '—');
+const isServerAdmin = () => (me?.scopes || []).includes('server:admin');
+const myScopes = wsId => myWorkspaces.find(w => w.id === wsId)?.scopes || [];
+const can = (wsId, scope) => isServerAdmin() || myScopes(wsId).includes('workspace:admin') || myScopes(wsId).includes(scope);
+/** Text with `code` spans: translations keep the backticks. */
+const rich = text => text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h('code', {}, part) : part));
+
+function who(u, extra) {
+  const name = u.displayName || u.handle;
+  return h('div', { class: 'who' }, avatar(name, u.id),
+    h('div', { class: 'names' }, h('b', {}, name, u.isBot ? ' ' : '', u.isBot ? badge(t('bot')) : null), h('span', {}, '@' + u.handle, extra ? ' · ' : '', extra || '')));
+}
+
+// ---- feedback: toasts, dialogs, menus
+
+function toast(text, kind = 'ok') {
+  const el = h('div', { class: 'toast ' + kind, role: kind === 'error' ? 'alert' : 'status' }, icon(kind === 'error' ? 'alert' : 'check'), h('div', {}, text),
+    h('button', { 'aria-label': t('Dismiss'), onclick: () => el.remove() }, '×'));
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), kind === 'error' ? 9000 : 3500);
+}
+const fail = e => toast(e?.message || String(e), 'error');
+
+/** Runs a user action, shows its error, and redraws the current view. */
+const act = (fn, done) => async ev => {
+  ev?.preventDefault?.();
+  try { const r = await fn(ev); if (r === false) return; if (done) toast(done); await route(); } catch (e) { fail(e); }
+};
+
+/**
+ * A modal. [onSubmit] runs with the dialog open (its error is shown inside); resolves with its result, or null when
+ * cancelled. Without [submit] it is an information dialog with one Done button.
+ */
+function openDialog({ title, text, body = [], submit, danger, wide, onSubmit, ready }) {
+  return new Promise(resolve => {
+    const error = h('div', { class: 'form-error', role: 'alert' });
+    const ok = submit ? h('button', { class: 'btn ' + (danger ? 'danger solid' : 'primary'), type: 'submit' }, submit) : null;
+    const dialog = h('dialog', { class: wide ? 'wide' : '' });
+    const close = value => { dialog.close(); dialog.remove(); resolve(value); };
+    const form = h('form', { novalidate: false },
+      h('div', { class: 'dialog-head' }, h('h2', {}, title), text && h('p', {}, text)),
+      h('div', { class: 'dialog-main' }, body, error),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, submit ? t('Cancel') : t('Done')), ok));
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!onSubmit) return close(true);
+      ok.disabled = true; error.textContent = '';
+      try { close((await onSubmit()) ?? true); } catch (x) { error.textContent = x.message; ok.disabled = false; }
+    });
+    dialog.addEventListener('cancel', e => { e.preventDefault(); close(null); });
+    dialog.append(form);
+    document.body.append(dialog);
+    dialog.showModal();
+    ready?.(ok);
+  });
+}
+
+/** A destructive action confirmed by typing [name]. */
+function confirmByName({ title, text, name, submit, onSubmit }) {
+  const input = h('input', { autocomplete: 'off', spellcheck: false });
+  return openDialog({ title, text, submit, danger: true, onSubmit,
+    body: h('div', { class: 'field' }, h('label', {}, t('Type {name} to confirm', { name })), input),
+    ready: ok => { ok.disabled = true; input.addEventListener('input', () => { ok.disabled = input.value !== name; }); input.focus(); } });
+}
+const confirmAction = ({ title, text, submit, danger = true, onSubmit }) => openDialog({ title, text, submit, danger, onSubmit });
+
+function copyButton(text, cls = 'btn ghost icon sm') {
+  const b = h('button', { class: cls, type: 'button', title: t('Copy'), 'aria-label': t('Copy') }, icon('copy'));
+  b.onclick = async () => {
+    await navigator.clipboard.writeText(text).catch(() => {});
+    b.replaceChildren(icon('check')); setTimeout(() => b.replaceChildren(icon('copy')), 1400);
+  };
+  return b;
+}
+const copyable = text => h('div', { class: 'copyable' }, h('code', {}, text), copyButton(text));
+const codeBlock = text => h('div', { class: 'code' }, h('pre', {}, text), copyButton(text, 'btn sm copy'));
+
+function showSecret(title, entries) {
+  return openDialog({ title, body: [
+    h('div', { class: 'secret-note' }, icon('key'), t('Shown only once. Copy it now.')),
+    entries.filter(([, v]) => v).map(([label, v]) => h('div', { class: 'field' }, h('div', { class: 'label' }, label), copyable(v))),
+  ] });
+}
+
+let openMenu = null;
+document.addEventListener('click', () => { openMenu?.remove(); openMenu = null; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && openMenu) { openMenu.remove(); openMenu = null; } });
+
+/** A "more" button with a menu of [label, onclick, {danger, icon, href}] items; falsy items are skipped. */
+function menu(items, { up = false, label = t('More actions') } = {}) {
+  items = items.filter(Boolean);
+  if (!items.length) return null;
+  const wrap = h('span', { class: 'menu-wrap' });
+  const button = h('button', { class: 'btn ghost icon', type: 'button', 'aria-label': label, 'aria-haspopup': 'menu', title: label }, icon('more'));
+  button.onclick = e => {
+    e.stopPropagation();
+    const wasMine = openMenu?.parentNode === wrap;
+    openMenu?.remove(); openMenu = null;
+    if (wasMine) return;
+    openMenu = h('div', { class: 'menu' + (up ? ' up' : ''), role: 'menu' }, items.map(item => {
+      if (item === '-') return h('hr');
+      const [text, fn, o = {}] = item;
+      const content = [o.icon && icon(o.icon), text];
+      return o.href ? h('a', { href: o.href, role: 'menuitem', target: o.target, rel: o.target ? 'noopener' : null }, content)
+        : h('button', { type: 'button', role: 'menuitem', class: o.danger ? 'danger' : '', onclick: () => { openMenu?.remove(); openMenu = null; fn(); } }, content);
+    }));
+    wrap.append(openMenu);
+    openMenu.querySelector('button, a')?.focus();
+  };
+  wrap.append(button);
+  return wrap;
+}
+
+// ---- layout pieces
+
+const pageHead = (title, sub, actions, lead) => h('div', { class: 'page-head' },
+  h('div', { class: 'titles' }, lead, h('div', {}, h('h1', {}, title), sub && h('p', {}, sub))), actions && h('div', { class: 'actions-row' }, actions));
+const section = (title, sub, actions, ...body) => h('section', { class: 'section' },
+  h('div', { class: 'section-head' }, h('div', {}, h('h2', {}, title), sub && h('p', {}, sub)), actions), ...body);
+const empty = (iconName, title, text, action) => h('div', { class: 'empty-state' }, icon(iconName), h('h3', {}, title), text && h('p', {}, text), action);
+const thead = cols => h('thead', {}, h('tr', {}, cols.map(c => h('th', { class: c.class || '' }, c.label ?? c))));
+const table = (cols, rows, emptyState) => rows.length || !emptyState
+  ? h('div', { class: 'table-wrap' }, h('table', {}, thead(cols), h('tbody', {}, rows))) : h('div', { class: 'table-wrap' }, emptyState);
+const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint && h('div', { class: 'hint' }, hint));
+const searchBox = (value, placeholder, onSearch) => {
+  const input = h('input', { type: 'search', value: value || '', placeholder, 'aria-label': placeholder });
+  return h('form', { class: 'search', role: 'search', onsubmit: act(() => onSearch(input.value.trim())) }, icon('search'), input);
+};
+
+/** A table that loads pages of [fetchPage](cursor) → {items, next} and appends their rows. */
+async function paged(cols, fetchPage, rowOf, emptyState) {
+  const body = h('tbody');
+  const more = h('button', { class: 'btn sm', type: 'button' }, t('Load more'));
+  const foot = h('div', { class: 'table-foot', hidden: true }, more);
+  let cursor = '0', total = 0;
+  const load = async () => {
+    const { items, next } = await fetchPage(cursor);
+    items.forEach(x => body.append(rowOf(x)));
+    total += items.length; cursor = next || '0'; foot.hidden = cursor === '0';
+  };
+  more.onclick = () => load().catch(fail);
+  await load();
+  if (!total && emptyState) return h('div', { class: 'table-wrap' }, emptyState);
+  return h('div', { class: 'table-wrap' }, h('table', {}, thead(cols), body), foot);
+}
+
+function scopeList(selected, only = WORKSPACE_SCOPES) {
+  const box = h('div', { class: 'scope-list' }, only.map(s => h('label', {},
+    h('input', { type: 'checkbox', value: s, checked: selected.includes(s) }), h('span', {}, h('code', {}, s), h('span', { class: 'desc' }, SCOPE_TEXT()[s] || '')))));
+  box.value = () => [...box.querySelectorAll('input:checked')].map(i => i.value);
+  return box;
+}
+
+function langPicker() {
+  return h('label', { class: 'lang' }, icon('globe'), picker());
+}
+
+function brand(sub) {
+  return [h('img', { src: 'logo.png', alt: '', width: 32, height: 32 }), h('div', {}, h('b', {}, 'orbits'), h('span', {}, sub))];
+}
+
+// ---- session
+
+async function loadMe() {
+  me = await api('GET', '/v1/me');
+  myWorkspaces = (await api('GET', '/v1/workspaces')).workspaces || [];
+  myWorkspaces.forEach(w => workspaceNames.set(w.id, w.name));
+}
+
+function forget() {
+  // Nothing of the previous account may survive into the next sign-in on this tab.
+  token = null; me = null; myWorkspaces = [];
+  workspaceNames.clear();
+  delete SERVER.query; delete SERVER.appQuery; delete WORKSPACE.query;
+  localStorage.removeItem(TOKEN_KEY);
+  history.replaceState(null, '', location.pathname);
+  $('#view').replaceChildren();
+  document.querySelectorAll('dialog').forEach(d => d.remove());
+  $('#app').hidden = true; $('#login').hidden = false;
+}
+
+$('#loginForm').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  $('#loginError').textContent = '';
+  const button = ev.target.querySelector('button');
+  button.disabled = true;
+  try {
+    const r = await api('POST', '/v1/auth/login', { handle: $('#handle').value.trim(), password: $('#password').value, deviceName: 'Admin console' });
+    token = r.token; localStorage.setItem(TOKEN_KEY, token);
+    $('#password').value = '';
+    await start();
+  } catch (e) { $('#loginError').textContent = e.message; } finally { button.disabled = false; }
+});
+
+async function signOut() {
+  try { await api('POST', '/v1/auth/logout'); } catch { /* the session may be gone already */ }
+  forget();
+}
+
+async function start() {
+  if (!token) { forget(); return; }
+  try { await loadMe(); } catch (e) { forget(); $('#loginError').textContent = e.message; return; }
+  $('#login').hidden = true; $('#app').hidden = false;
+  await route().catch(fail);
+}
+
+// ---- navigation
+
+const managed = () => myWorkspaces.filter(w => isServerAdmin() || w.scopes?.some(s => MANAGING_SCOPES.includes(s)));
+
+function defaultRoute() {
+  if (isServerAdmin()) return '#/server/overview';
+  const w = managed()[0];
+  return w ? `#/ws/${w.id}/members` : '#/apps';
+}
+
+function renderSidebar() {
+  const link = (href, iconOrNode, text, prefix = href) => h('a', { href, class: location.hash.startsWith(prefix) ? 'active' : '', 'aria-current': location.hash.startsWith(prefix) ? 'page' : null },
+    typeof iconOrNode === 'string' ? icon(iconOrNode) : iconOrNode, h('span', { class: 'label' }, text));
+  const name = me.user.displayName || me.user.handle;
+  $('#sidebar').replaceChildren(
+    h('a', { class: 'brand', href: '#' }, brand(t('Admin console'))),
+    h('nav', { class: 'nav', 'aria-label': t('Main') },
+      isServerAdmin() && [h('div', { class: 'nav-group' }, t('Server')),
+        link('#/server/overview', 'overview', t('Overview')), link('#/server/users', 'users', t('Users')),
+        link('#/server/workspaces', 'building', t('Workspaces')), link('#/server/apps', 'apps', t('Apps'))],
+      h('div', { class: 'nav-group' }, t('Your workspaces')),
+      managed().map(w => link(`#/ws/${w.id}/members`, avatar(w.name, w.id, 'sq sm'), w.name, `#/ws/${w.id}/`)),
+      managed().length === 0 && h('div', { class: 'empty' }, t('None to manage')),
+      h('div', { class: 'nav-group' }, t('Developers')),
+      link('#/apps', 'code', t('My apps')), link('#/docs', 'book', t('API reference'))),
+    h('div', { class: 'account' }, who(me.user),
+      menu([[t('Source code'), null, { href: '/source', target: '_blank', icon: 'external' }], '-', [t('Sign out'), signOut, { icon: 'logout' }]], { up: true, label: t('Account') })));
+}
+
+function crumbs(...parts) {
+  $('#crumbs').replaceChildren(...parts.flatMap((p, i) => {
+    const [text, href] = Array.isArray(p) ? p : [p];
+    const last = i === parts.length - 1;
+    return [i ? icon('chevron') : null, last ? h('b', {}, text) : href ? h('a', { href }, text) : h('span', {}, text)].filter(Boolean);
+  }));
+  document.title = `${parts.map(p => (Array.isArray(p) ? p[0] : p)).at(-1)} · orbits admin`;
+}
+
+async function route() {
+  if (!me) return;
+  const [section, id, tab] = location.hash.replace(/^#\/?/, '').split('/');
+  document.body.classList.remove('nav-open');
+  renderSidebar();
+  $('#main').classList.add('loading');
+  try {
+    let view;
+    if (section === 'server' && isServerAdmin()) view = await (SERVER[id] || SERVER.overview)();
+    else if (section === 'ws' && id) view = await workspaceView(id, tab || 'members');
+    else if (section === 'apps') view = id === 'new' ? newAppView() : id ? await appView(id, tab || 'settings') : await appsView();
+    else if (section === 'docs') view = await docsView(id);
+    else { location.hash = defaultRoute(); return; }
+    $('#view').replaceChildren(view);
+  } finally { $('#main').classList.remove('loading'); }
+}
+
+window.addEventListener('hashchange', () => route().catch(fail));
+
+// ---- server (server:admin)
+
+const SERVER = {
+  async overview() {
+    crumbs(t('Server'), t('Overview'));
+    const s = await api('GET', '/v1/admin/stats');
+    const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
+    return h('div', {},
+      pageHead(t('Overview'), t('How this server is used right now.'), s.version && badge(/^\d/.test(s.version) ? 'v' + s.version : s.version, 'mono')),
+      h('div', { class: 'stats' },
+        stat('users', count(s.users), t('people')), stat('bot', count(s.bots), t('bots')), stat('ban', count(s.suspended), t('suspended')),
+        stat('building', count(s.workspaces), t('workspaces')), stat('chat', count(s.conversations), t('conversations')), stat('events', count(s.events), t('events')),
+        stat('plug', count(s.connections), t('connections (this node)')), stat('file', bytes(s.uploadBytes), t('stored files')), stat('bell', count(s.pushRegistrations), t('push registrations'))),
+      section(t('Monitoring'), null, null,
+        h('p', { class: 'muted' }, t('Detailed metrics: /metrics for Prometheus (ORBITS_METRICS_TOKEN). See docs/operations.md.'))));
+  },
+
+  async users() {
+    crumbs(t('Server'), t('Users'));
+    const list = await paged([t('User'), t('Email'), t('Role'), { label: t('Workspaces'), class: 'right' }, t('Last seen'), t('Created'), ''],
+      async after => {
+        const r = await api('GET', `/v1/admin/users?limit=100&after_id=${after}&query=${encodeURIComponent(SERVER.query || '')}`);
+        return { items: r.users || [], next: r.nextAfterId };
+      }, userRow, empty('users', t('No one matches'), t('Try a handle, an email address or part of a name.')));
+    return h('div', {}, pageHead(t('Users'), t('Everyone with an account on this server.')),
+      h('div', { class: 'toolbar' }, searchBox(SERVER.query, t('handle, email or name'), q => { SERVER.query = q; })), list);
+  },
+
+  async workspaces() {
+    crumbs(t('Server'), t('Workspaces'));
+    const create = () => {
+      const name = h('input', { required: true, maxLength: 80 });
+      return openDialog({ title: t('Create workspace'), text: t('You become the admin of workspaces you create. Open any workspace to manage it as server admin.'),
+        body: field(t('Name'), name), submit: t('Create'),
+        ready: () => name.focus(),
+        onSubmit: async () => { await api('POST', '/v1/workspaces', { name: name.value.trim() }); await loadMe(); } })
+        .then(ok => ok && (toast(t('Workspace created')), route()));
+    };
+    const list = await paged([t('Workspace'), { label: t('Members'), class: 'right' }, { label: t('Conversations'), class: 'right' }, t('Created'), ''],
+      async after => {
+        const r = await api('GET', `/v1/admin/workspaces?limit=100&after_id=${after}`);
+        (r.workspaces || []).forEach(w => workspaceNames.set(w.id, w.name));
+        return { items: r.workspaces || [], next: r.nextAfterId };
+      },
+      w => h('tr', {}, h('td', {}, h('a', { class: 'who', href: `#/ws/${w.id}/members` }, avatar(w.name, w.id, 'sq'), h('div', { class: 'names' }, h('b', {}, w.name)))),
+        h('td', { class: 'right num' }, count(w.memberCount)), h('td', { class: 'right num' }, count(w.conversationCount)), h('td', { class: 'nowrap' }, day(w.createdAt)),
+        h('td', { class: 'actions' }, h('a', { class: 'btn sm', href: `#/ws/${w.id}/members` }, t('Manage')))),
+      empty('building', t('No workspaces yet'), t('Create the first one, then invite people to it.')));
+    return h('div', {}, pageHead(t('Workspaces'), t('Every workspace on this server. Server admins can manage any of them.'),
+      h('button', { class: 'btn primary', onclick: create }, icon('plus'), t('Create workspace'))), list);
+  },
+};
+
+SERVER.apps = async () => {
+  crumbs(t('Server'), t('Apps'));
+  const market = await marketplaceSection();
+  const list = await paged([t('App'), t('Owner'), t('Scopes'), { label: t('Installs'), class: 'right' }, t('Created'), ''],
+    async after => {
+      const r = await api('GET', `/v1/admin/apps?limit=100&after_id=${after}&query=${encodeURIComponent(SERVER.appQuery || '')}`);
+      return { items: r.apps || [], next: r.nextAfterId };
+    },
+    a => h('tr', {},
+      h('td', {}, h('div', { class: 'who' }, avatar(a.app.name, a.app.id, 'sq'), h('div', { class: 'names' },
+        h('b', {}, a.app.name), h('span', {}, levelName(a.app.level), a.suspendedAt ? ' · ' : '', a.suspendedAt ? t('suspended') : '')))),
+      h('td', {}, a.owner ? who(a.owner) : h('span', { class: 'muted' }, a.app.manifestUrl ? new URL(a.app.manifestUrl).host : '—')),
+      h('td', {}, scopeBadges(a.app.scopes)), h('td', { class: 'right num' }, count(a.installationCount)), h('td', { class: 'nowrap' }, day(a.app.createdAt)),
+      h('td', { class: 'actions' }, menu([
+        (a.app.level || 'DEVELOPER') === 'DEVELOPER' && [t('Offer on this server'), act(() => api('POST', '/v1/admin/catalog', { appId: a.app.id }), t('Offered on this server')), { icon: 'store' }],
+        a.app.level === 'SERVER' && [t('Withdraw'), act(() => api('DELETE', `/v1/admin/catalog/${a.app.id}`), t('Withdrawn')), { icon: 'store' }],
+        a.suspendedAt ? [t('Unsuspend'), act(() => api('PUT', `/v1/admin/apps/${a.app.id}/suspension`, { suspended: false }), t('Unsuspended')), { icon: 'ban' }]
+          : [t('Suspend'), () => confirmAction({ title: t('Suspend {app}?', { app: a.app.name }), text: t('Its bots stop working in every workspace and nobody can install it until you lift this.'),
+            submit: t('Suspend'), onSubmit: () => api('PUT', `/v1/admin/apps/${a.app.id}/suspension`, { suspended: true }) }).then(ok => ok && (toast(t('Suspended')), route())), { icon: 'ban' }],
+        '-',
+        [t('Delete'), () => confirmByName({ title: t('Delete {app}?', { app: a.app.name }), text: t('It is uninstalled from every workspace and its tokens stop working.'),
+          name: a.app.name, submit: t('Delete'), onSubmit: () => api('DELETE', `/v1/admin/apps/${a.app.id}`) }).then(ok => ok && (toast(t('Deleted')), route())), { icon: 'trash', danger: true }],
+      ]))),
+    empty('apps', t('No apps registered'), t('Apps appear here when someone registers one or a marketplace app registers itself.')));
+  return h('div', {}, pageHead(t('Apps'), t('What workspaces on this server can install, and every app registered here.')), market,
+    section(t('Registered apps'), t('Every OAuth app registered on this server. Any account can register one; suspend or delete the ones that should not run here.'), null,
+      h('div', { class: 'toolbar' }, searchBox(SERVER.appQuery, t('name or client id'), q => { SERVER.appQuery = q; })), list));
+};
+
+const levelName = l => ({ SERVER: t('server app'), WORKSPACE: t('workspace app'), GLOBAL: t('marketplace') })[l] || t('developer app');
+
+function addByManifest(title, text, path) {
+  const url = h('input', { type: 'url', required: true, placeholder: 'https://apps.example.com/app/manifest.json' });
+  return openDialog({ title, text, body: field(t('Manifest URL'), url, t('The app\'s manifest, served over https by the app itself.')), submit: t('Add'),
+    ready: () => url.focus(), onSubmit: () => api('POST', path, { manifestUrl: url.value.trim() }) })
+    .then(ok => ok && (toast(t('Added')), route()));
+}
+
+function appCard(e, action) {
+  const m = e.manifest || {};
+  const name = m.name || e.app?.name;
+  return h('article', { class: 'app-card' + (e.featured ? ' featured' : '') },
+    h('header', {}, avatar(name, m.id || e.app?.id, 'lg'), h('div', {}, h('h3', {}, name),
+      h('div', { class: 'by' }, m.publisher?.name ? t('by {publisher}', { publisher: m.publisher.name }) : levelName(e.level || e.app?.level)))),
+    h('p', {}, m.description || e.app?.description || ''),
+    h('footer', {}, h('span', { class: 'badges' }, e.verified && badge(t('verified'), 'ok'), e.featured && badge(t('featured'), 'accent'),
+      e.offered && badge(t('offered'), 'accent'), badge(levelName(e.level || e.app?.level))), action));
+}
+
+/** Server admins: the global marketplace and what this server offers to its workspaces (docs/marketplace.md). */
+async function marketplaceSection() {
+  const r = await api('GET', '/v1/admin/marketplace');
+  const entries = r.entries || [];
+  return section(t('Marketplace'), t('Apps offered on this server can be installed by any workspace admin. Global apps come from the marketplace index; you can also offer any app by its manifest URL.'),
+    h('button', { class: 'btn', onclick: () => addByManifest(t('Offer an app by its manifest URL'), t('Every workspace admin on this server will be able to install it.'), '/v1/admin/catalog') }, icon('plus'), t('Add by manifest URL')),
+    entries.length ? h('div', { class: 'catalog' }, entries.map(e => appCard(e, e.offered
+      ? h('button', { class: 'btn sm', onclick: act(() => api('DELETE', `/v1/admin/catalog/${e.app.id}`), t('Withdrawn')) }, t('Withdraw'))
+      : h('button', { class: 'btn sm primary', onclick: act(() => api('POST', '/v1/admin/catalog', e.manifestUrl ? { manifestUrl: e.manifestUrl } : { appId: e.app.id }), t('Offered on this server')) }, t('Offer')))))
+      : h('div', { class: 'table-wrap' }, empty('store', t('The marketplace is empty'), t('The marketplace index is empty or not configured (ORBITS_MARKETPLACE_URL).'))));
+}
+
+function userRow(u) {
+  const self = u.user.id === me.user.id;
+  const admin = (u.scopes || []).includes('server:admin');
+  const setPassword = () => {
+    const password = h('input', { type: 'password', minLength: 8, required: true, autocomplete: 'new-password' });
+    openDialog({ title: t('Set password for @{handle}', { handle: u.user.handle }), text: t('Their devices are signed out.'),
+      body: field(t('New password'), password, t('At least 8 characters.')), submit: t('Set password'), ready: () => password.focus(),
+      onSubmit: () => api('PUT', `/v1/users/${u.user.id}/password`, { password: password.value }) }).then(ok => ok && toast(t('Password changed')));
+  };
+  return h('tr', {},
+    h('td', {}, who(u.user)),
+    h('td', {}, u.email ? h('div', {}, u.email, h('div', { class: 'sub' }, u.emailVerified ? t('verified') : t('unverified'))) : h('span', { class: 'muted' }, '—')),
+    h('td', {}, h('span', { class: 'badges' }, admin && badge(t('server admin'), 'accent'), u.suspendedAt && badge(t('suspended'), 'danger'), !admin && !u.suspendedAt && h('span', { class: 'muted' }, t('member')))),
+    h('td', { class: 'right num' }, count(u.workspaceCount)), h('td', { class: 'nowrap' }, ago(u.lastSeenAt)), h('td', { class: 'nowrap' }, day(u.createdAt)),
+    h('td', { class: 'actions' }, menu([
+      !u.user.isBot && [t('Set password'), setPassword, { icon: 'key' }],
+      !self && !u.user.isBot && [admin ? t('Remove server admin') : t('Make server admin'),
+        act(() => api('PUT', `/v1/users/${u.user.id}/scopes`, { scopes: admin ? [] : ['server:admin'] }), t('Saved')), { icon: 'shield' }],
+      !self && (u.suspendedAt ? [t('Unsuspend'), act(() => api('PUT', `/v1/admin/users/${u.user.id}/suspension`, { suspended: false }), t('Unsuspended')), { icon: 'ban' }]
+        : [t('Suspend'), () => confirmAction({ title: t('Suspend @{handle}?', { handle: u.user.handle }), text: t('They are signed out everywhere and cannot sign in until you lift this.'),
+          submit: t('Suspend'), onSubmit: () => api('PUT', `/v1/admin/users/${u.user.id}/suspension`, { suspended: true }) }).then(ok => ok && (toast(t('Suspended')), route())), { icon: 'ban' }]),
+      !self && '-',
+      !self && [t('Delete'), () => confirmByName({ title: t('Delete @{handle}?', { handle: u.user.handle }), text: t('Their messages stay as "Deleted user". This cannot be undone.'),
+        name: u.user.handle, submit: t('Delete'), onSubmit: () => api('DELETE', `/v1/admin/users/${u.user.id}`) }).then(ok => ok && (toast(t('Deleted')), route())), { icon: 'trash', danger: true }],
+    ])));
+}
+
+// ---- workspace (workspace scopes, or server:admin)
+
+async function workspaceView(wsId, tab) {
+  if (!workspaceNames.has(wsId) && isServerAdmin()) {
+    for (let after = '0'; ;) { // a deep link: find the name
+      const r = await api('GET', `/v1/admin/workspaces?limit=500&after_id=${after}`);
+      (r.workspaces || []).forEach(w => workspaceNames.set(w.id, w.name));
+      after = r.nextAfterId || '0';
+      if (after === '0' || workspaceNames.has(wsId)) break;
+    }
+  }
+  const tabs = [['members', t('Members'), true], ['invites', t('Invites'), can(wsId, 'members:invite')], ['bots', t('Bots'), true],
+    ['apps', t('Apps'), true], ['settings', t('Settings'), can(wsId, 'workspace:admin')]].filter(x => x[2]);
+  if (!tabs.some(x => x[0] === tab)) tab = 'members';
+  const name = workspaceNames.get(wsId) || t('Workspace {id}', { id: wsId });
+  const label = tabs.find(x => x[0] === tab)[1];
+  crumbs(isServerAdmin() ? [t('Workspaces'), '#/server/workspaces'] : t('Your workspaces'), [name, `#/ws/${wsId}/members`], label);
+  const { head, body } = await WORKSPACE[tab](wsId, name);
+  return h('div', {},
+    pageHead(name, t('Workspace'), head, avatar(name, wsId, 'lg')),
+    h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([id, text]) => h('a', { href: `#/ws/${wsId}/${id}`, class: id === tab ? 'active' : '', role: 'tab', 'aria-selected': String(id === tab) }, text))),
+    body);
+}
+
+const WORKSPACE = {
+  async members(wsId) {
+    const list = await paged([t('Member'), t('Email'), t('Permissions'), t('Joined'), ''],
+      async after => {
+        const r = await api('GET', `/v1/workspaces/${wsId}/members?limit=100&after_id=${after}&query=${encodeURIComponent(WORKSPACE.query || '')}`);
+        const items = r.members || [];
+        return { items, next: items.length === 100 ? items[items.length - 1].user.id : '0' };
+      }, m => memberRow(wsId, m), empty('users', t('No one matches'), t('Try a handle or part of a name.')));
+    return { body: h('div', {}, h('div', { class: 'toolbar' }, searchBox(WORKSPACE.query, t('handle or name'), q => { WORKSPACE.query = q; })), list) };
+  },
+
+  async invites(wsId) {
+    const r = await api('GET', `/v1/workspaces/${wsId}/invites`);
+    const create = () => {
+      const uses = h('input', { type: 'number', min: 0, value: 0 });
+      const days = h('select', {}, [1, 7, 30].map(d => h('option', { value: d, selected: d === 7 }, d === 1 ? t('1 day') : t('{n} days', { n: d }))));
+      openDialog({ title: t('Create invite'), text: t('Codes are shown once when created; only their hashes are stored.'),
+        body: h('div', { class: 'row' }, field(t('Max uses'), uses, t('0 = unlimited')), field(t('Expires in'), days)), submit: t('Create invite'),
+        onSubmit: () => api('POST', `/v1/workspaces/${wsId}/invites`, { maxUses: Number(uses.value) || 0, expiresInSeconds: Number(days.value) * 86400 }) })
+        .then(invite => invite && showSecret(t('Invite code'), [[t('Give this code to the people you invite. They enter it at signup, or accept it when signed in.'), invite.code]]).then(route));
+    };
+    const rows = (r.invites || []).map(i => h('tr', {},
+      h('td', { class: 'num' }, `${i.uses || 0} / ${i.maxUses ? i.maxUses : '∞'}`), h('td', { class: 'nowrap' }, when(i.expiresAt)), h('td', { class: 'nowrap' }, day(i.createdAt)),
+      h('td', {}, t('user {id}', { id: i.createdBy })),
+      h('td', { class: 'actions' }, h('button', { class: 'btn sm danger', onclick: () => confirmAction({ title: t('Revoke this invite?'), text: t('People who have not used the code yet can no longer join with it.'),
+        submit: t('Revoke'), onSubmit: () => api('DELETE', `/v1/workspaces/${wsId}/invites/${encodeURIComponent(i.id)}`) }).then(ok => ok && (toast(t('Revoked')), route())) }, t('Revoke')))));
+    return { head: h('button', { class: 'btn primary', onclick: create }, icon('plus'), t('Create invite')),
+      body: table([t('Uses'), t('Expires'), t('Created'), t('By'), ''], rows,
+        empty('mail', t('No active invites'), t('Create an invite code and give it to the people who should join.'), h('button', { class: 'btn', onclick: create }, t('Create invite')))) };
+  },
+
+  async bots(wsId) {
+    const admin = can(wsId, 'workspace:admin');
+    const create = () => {
+      const handle = h('input', { required: true, pattern: '[a-z0-9_.-]{2,32}', autocomplete: 'off' });
+      const display = h('input');
+      const webhook = h('input', { type: 'url', placeholder: 'https://' });
+      const scopes = scopeList(['channels:create']);
+      openDialog({ title: t('New bot'), wide: true, submit: t('Create bot'),
+        body: [h('div', { class: 'row' }, field(t('Handle'), handle), field(t('Display name'), display)), field(t('Webhook URL'), webhook, t('Optional. Events in its conversations are POSTed here.')),
+          h('div', { class: 'field' }, h('div', { class: 'label' }, t('Permissions')), scopes)],
+        ready: () => handle.focus(),
+        onSubmit: () => api('POST', `/v1/workspaces/${wsId}/bots`, { handle: handle.value.trim(), displayName: display.value.trim(), scopes: scopes.value(), webhookUrl: webhook.value.trim() }) })
+        .then(c => c && showSecret(t('@{handle} created', { handle: c.bot.user.handle }), [[t('Token (Bearer, or Auth.token on the WebSocket)'), c.token], [t('Webhook secret'), c.webhookSecret]]).then(route));
+    };
+    const list = await paged([t('Bot'), t('Permissions'), t('Webhook'), t('Created'), ''],
+      async after => {
+        const r = await api('GET', `/v1/workspaces/${wsId}/bots?limit=100&after_id=${after}`);
+        return { items: r.bots || [], next: r.nextAfterId };
+      },
+      b => h('tr', {},
+        h('td', {}, who(b.user, b.appId ? t('app') : null)), h('td', {}, scopeBadges(b.scopes)),
+        h('td', {}, b.webhookUrl ? h('code', {}, b.webhookUrl) : h('span', { class: 'muted' }, '—')), h('td', { class: 'nowrap' }, day(b.createdAt)),
+        h('td', { class: 'actions' }, admin && menu([
+          [t('Webhook log'), () => showDeliveries(`/v1/workspaces/${wsId}/bots/${b.user.id}/webhook-deliveries`, '@' + b.user.handle).catch(fail), { icon: 'activity' }],
+          !b.appId && [t('New token'), () => confirmAction({ title: t('New token for @{handle}?', { handle: b.user.handle }), text: t('The old token stops working.'), submit: t('New token'), danger: false,
+            onSubmit: () => api('POST', `/v1/workspaces/${wsId}/bots/${b.user.id}/token`) })
+            .then(c => c && showSecret(`@${b.user.handle}`, [[t('Token'), c.token], [t('Webhook secret'), c.webhookSecret]])), { icon: 'key' }],
+          !b.appId && '-',
+          !b.appId && [t('Delete'), () => confirmAction({ title: t('Delete the bot @{handle}?', { handle: b.user.handle }), text: t('Its token stops working. Its messages stay.'), submit: t('Delete'),
+            onSubmit: () => api('DELETE', `/v1/workspaces/${wsId}/bots/${b.user.id}`) }).then(ok => ok && (toast(t('Deleted')), route())), { icon: 'trash', danger: true }],
+        ]))),
+      empty('bot', t('No bots yet'), t('Bots post messages and react to events through the API. Apps add their own bot when installed.'), admin && h('button', { class: 'btn', onclick: create }, t('New bot'))));
+    return { head: admin && h('button', { class: 'btn primary', onclick: create }, icon('plus'), t('New bot')), body: list };
+  },
+
+  async apps(wsId) {
+    const [r, catalog] = await Promise.all([api('GET', `/v1/workspaces/${wsId}/apps`), api('GET', `/v1/workspaces/${wsId}/catalog`)]);
+    const installed = r.installations || [];
+    const available = (catalog.entries || []).filter(e => !e.installed && e.installable);
+    const admin = can(wsId, 'workspace:admin');
+    return { body: h('div', {},
+      section(t('Available'), t('Apps you can install here. Installing opens the app\'s consent screen.'),
+        admin && h('button', { class: 'btn', onclick: () => addByManifest(t('Add an app for this workspace only'), t('Only this workspace will see it. Server admins can offer apps to every workspace.'), `/v1/workspaces/${wsId}/catalog`) },
+          icon('plus'), t('Add by manifest URL')),
+        available.length ? h('div', { class: 'catalog' }, available.map(e => appCard(e, e.installUrl
+          ? h('a', { class: 'btn sm primary', href: e.installUrl, target: '_blank', rel: 'noopener' }, t('Install'), icon('external'))
+          : h('span', { class: 'muted small' }, t('Installed from the app\'s own page')))))
+          : h('div', { class: 'table-wrap' }, empty('store', t('No apps to install yet'), t('No apps to install yet. Server admins offer apps under Server > Apps.')))),
+      section(t('Installed apps'), t('Apps are installed through their OAuth consent screen. Each installation is a bot in this workspace.'), null,
+        table([t('App'), t('Permissions'), t('Bot'), t('Installed'), ''], installed.map(i => h('tr', {},
+          h('td', {}, h('div', { class: 'who' }, avatar(i.app.name, i.app.id, 'sq'), h('div', { class: 'names' }, h('b', {}, i.app.name), h('span', {}, i.app.description || '')))),
+          h('td', {}, scopeBadges(i.scopes)), h('td', {}, who(i.bot)), h('td', { class: 'nowrap' }, day(i.createdAt)),
+          h('td', { class: 'actions' }, admin && h('button', { class: 'btn sm danger', onclick: () => confirmAction({ title: t('Uninstall {app}?', { app: i.app.name }), text: t('Its token stops working.'),
+            submit: t('Uninstall'), onSubmit: () => api('DELETE', `/v1/workspaces/${wsId}/apps/${i.app.id}`) }).then(ok => ok && (toast(t('Uninstalled')), route())) }, t('Uninstall'))))),
+        empty('apps', t('No apps installed.'), t('Install one from the list above.'))))) };
+  },
+
+  async settings(wsId, name) {
+    const rename = h('input', { value: name, required: true, maxLength: 80 });
+    return { body: h('div', {},
+      h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('General')), h('p', {}, t('How the workspace appears to its members.'))),
+        h('form', { class: 'panel', onsubmit: act(async () => {
+          const w = await api('PUT', `/v1/workspaces/${wsId}`, { name: rename.value.trim() });
+          workspaceNames.set(wsId, w.name); await loadMe();
+        }, t('Saved')) }, field(t('Name'), rename), h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
+      h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Danger zone')), h('p', {}, t('Actions here cannot be undone.'))),
+        h('div', { class: 'panel danger-zone' }, h('h3', {}, t('Delete workspace')),
+          h('p', { class: 'muted' }, t('Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.')),
+          h('button', { class: 'btn danger', onclick: () => confirmByName({ title: t('Delete {name}?', { name }), text: t('Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.'),
+            name, submit: t('Delete forever'), onSubmit: () => api('DELETE', `/v1/workspaces/${wsId}`, { confirmName: name }) })
+            .then(async ok => { if (!ok) return; workspaceNames.delete(wsId); await loadMe(); toast(t('Workspace deleted')); location.hash = ''; }) }, t('Delete workspace'))))) };
+  },
+};
+
+function memberRow(wsId, m) {
+  const self = m.user.id === me.user.id;
+  const scopes = m.scopes || [];
+  const edit = () => {
+    const list = scopeList(scopes);
+    openDialog({ title: t('Permissions of @{handle}', { handle: m.user.handle }), text: t('What they may do in this workspace besides chatting.'), body: list, submit: t('Save'), wide: true,
+      onSubmit: () => api('PUT', `/v1/workspaces/${wsId}/members/${m.user.id}/scopes`, { scopes: list.value() }) }).then(ok => ok && (toast(t('Saved')), route()));
+  };
+  const user = m.profile?.displayName ? { ...m.user, displayName: m.profile.displayName } : m.user;
+  return h('tr', {},
+    h('td', {}, who(user, m.profile?.title)), h('td', {}, m.email || h('span', { class: 'muted' }, '—')),
+    h('td', {}, scopes.includes('workspace:admin') ? badge(t('admin'), 'accent') : scopeBadges(scopes)), h('td', { class: 'nowrap' }, day(m.joinedAt)),
+    h('td', { class: 'actions' }, menu([
+      can(wsId, 'workspace:admin') && !m.user.isBot && [t('Edit permissions'), edit, { icon: 'shield' }],
+      can(wsId, 'members:remove') && !self && !m.user.isBot && [t('Remove from workspace'), () => confirmAction({ title: t('Remove @{handle} from this workspace?', { handle: m.user.handle }),
+        text: t('They lose access to its conversations. Their messages stay.'), submit: t('Remove'),
+        onSubmit: () => api('DELETE', `/v1/workspaces/${wsId}/members/${m.user.id}`) }).then(ok => ok && (toast(t('Removed')), route())), { icon: 'trash', danger: true }],
+    ])));
+}
+
+async function showDeliveries(path, name) {
+  const list = await paged([t('Time'), t('Result'), 'HTTP', { label: t('Attempts'), class: 'right' }, t('Error')],
+    async before => {
+      const r = await api('GET', `${path}?limit=50&before_id=${before}`);
+      return { items: r.deliveries || [], next: r.nextBeforeId };
+    },
+    d => h('tr', {}, h('td', { class: 'nowrap' }, when(d.createdAt)), h('td', {}, badge(d.delivered ? t('delivered') : t('dropped'), d.delivered ? 'ok' : 'danger')),
+      h('td', { class: 'num' }, d.httpStatus || '—'), h('td', { class: 'right num' }, d.attempts || 0), h('td', {}, d.error || '')),
+    empty('activity', t('No deliveries in the last 7 days'), null));
+  return openDialog({ title: t('Webhook deliveries of {name}', { name }), text: t('The last 7 days.'), body: list, wide: true });
+}
+
+// ---- developers: OAuth apps (app.proto), any account
+
+// Built on use: translations load after this module runs.
+const SCOPE_TEXT = () => ({
+  'channels:create': t('create channels and groups'),
+  'channels:manage': t('rename, archive and delete channels, remove members from them'),
+  'members:invite': t('create invites to the workspace'),
+  'members:remove': t('remove people from the workspace'),
+  'messages:moderate': t('delete anyone\'s messages'),
+  'workspace:admin': t('everything in the workspace, including bots and apps'),
+});
+const origin = location.origin;
+const lines = text => text.split('\n').map(l => l.trim()).filter(Boolean);
+
+async function myApps() { return (await api('GET', '/v1/apps')).apps || []; }
+
+async function appsView() {
+  crumbs(t('Developers'), t('My apps'));
+  const apps = await myApps();
+  const register = h('a', { class: 'btn primary', href: '#/apps/new' }, icon('plus'), t('Register an app'));
+  return h('div', {},
+    pageHead(t('My apps'), t('An app is an OAuth client. A workspace admin installs it, which creates its bot in that workspace and gives the app that bot\'s token. See the API reference for the flow.'), register),
+    table([t('App'), t('Client id'), t('Scopes'), t('Created')], apps.map(a => h('tr', {},
+      h('td', {}, h('a', { class: 'who', href: `#/apps/${a.id}/settings` }, avatar(a.name, a.id, 'sq'), h('div', { class: 'names' }, h('b', {}, a.name), h('span', {}, a.description || '')))),
+      h('td', {}, h('span', { class: 'inline-copy' }, h('code', {}, a.clientId), copyButton(a.clientId))), h('td', {}, scopeBadges(a.scopes)), h('td', { class: 'nowrap' }, day(a.createdAt)))),
+      empty('code', t('No apps yet'), t('Register an app to get a client id and secret, then build its install link.'), h('a', { class: 'btn', href: '#/apps/new' }, t('Register an app')))),
+    h('p', { class: 'muted small' }, t('Building an app for many servers or the marketplace? It describes itself with a manifest instead:'), ' ',
+      h('a', { href: '#/docs/guide/marketplace' }, t('Marketplace apps'))));
+}
+
+function appFields(app = {}) {
+  const f = {
+    name: h('input', { value: app.name || '', required: true, maxLength: 60 }),
+    description: h('input', { value: app.description || '', maxLength: 500 }),
+    redirects: h('textarea', { value: (app.redirectUris || []).join('\n'), rows: 3, required: true, placeholder: 'https://app.example.com/callback' }),
+    webhook: h('input', { type: 'url', value: app.webhookUrl || '', placeholder: 'https://' }),
+    scopes: scopeList(app.scopes || ['channels:create']),
+  };
+  f.body = [h('div', { class: 'row' }, field(t('Name'), f.name), field(t('Description'), f.description)),
+    field(t('Redirect URIs'), f.redirects, t('One per line, matched exactly. https, or http://localhost for development.')),
+    field(t('Webhook URL'), f.webhook, t('Optional. Events in its bot\'s conversations are POSTed here.')),
+    h('div', { class: 'field' }, h('div', { class: 'label' }, t('Scopes')), h('div', { class: 'hint' }, t('What the app may ask for. Admins approve them at install.')), f.scopes)];
+  return f;
+}
+
+function newAppView() {
+  crumbs(t('Developers'), [t('My apps'), '#/apps'], t('Register an app'));
+  const f = appFields();
+  return h('div', {}, pageHead(t('Register an app'), t('You get a client id and secret for this server. Workspace admins install the app through its install link.')),
+    h('form', { class: 'panel', onsubmit: async ev => {
+      ev.preventDefault();
+      try {
+        const c = await api('POST', '/v1/apps', { name: f.name.value.trim(), description: f.description.value.trim(), redirectUris: lines(f.redirects.value),
+          scopes: f.scopes.value(), webhookUrl: f.webhook.value.trim() });
+        await showSecret(t('{app} registered', { app: c.app.name }), [[t('Client id'), c.app.clientId], [t('Client secret'), c.clientSecret], [t('Webhook secret'), c.webhookSecret]]);
+        location.hash = `#/apps/${c.app.id}/install`;
+      } catch (e) { fail(e); }
+    } }, f.body, h('div', { class: 'actions-row' }, h('a', { class: 'btn', href: '#/apps' }, t('Cancel')), h('button', { class: 'btn primary' }, t('Register')))));
+}
+
+async function appView(appId, tab) {
+  const app = (await myApps()).find(a => a.id === appId);
+  if (!app) throw new Error(t('app not found'));
+  const tabs = [['settings', t('Settings')], ['install', t('Install link')], ['installations', t('Installations')], ['webhook', t('Webhook')], ['keys', t('Secrets and deletion')]];
+  if (!tabs.some(x => x[0] === tab)) tab = 'settings';
+  crumbs(t('Developers'), [t('My apps'), '#/apps'], app.name);
+  return h('div', {},
+    pageHead(app.name, h('span', { class: 'inline-copy' }, t('client id') + ' ', h('code', {}, app.clientId), copyButton(app.clientId)), null, avatar(app.name, app.id, 'lg')),
+    h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([id, label]) => h('a', { href: `#/apps/${appId}/${id}`, class: id === tab ? 'active' : '', role: 'tab', 'aria-selected': String(id === tab) }, label))),
+    await APP[tab](app));
+}
+
+const APP = {
+  async settings(app) {
+    const f = appFields(app);
+    return h('form', { class: 'panel', onsubmit: act(async () => {
+      const r = await api('PUT', `/v1/apps/${app.id}`, { name: f.name.value.trim(), description: f.description.value.trim(),
+        redirectUris: { uris: lines(f.redirects.value) }, scopes: { scopes: f.scopes.value() }, webhookUrl: f.webhook.value.trim() });
+      if (r.webhookSecret) await showSecret(t('Webhook added'), [[t('Webhook secret'), r.webhookSecret]]);
+    }, t('Saved')) }, f.body,
+      h('p', { class: 'muted small' }, t('Scopes. New scopes apply to new installs; existing installations keep what their admin approved.')),
+      h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))));
+  },
+
+  async install(app) {
+    const redirect = h('select', {}, (app.redirectUris || []).map(u => h('option', { value: u }, u)));
+    const scopes = scopeList(app.scopes || [], app.scopes || []);
+    const pkce = h('input', { type: 'checkbox', checked: true });
+    const out = h('div', { class: 'steps' });
+    const build = async () => {
+      const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+      const q = new URLSearchParams({ client_id: app.clientId, redirect_uri: redirect.value, state, scope: scopes.value().join(' ') });
+      let verifier = '';
+      if (pkce.checked) {
+        verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+        q.set('code_challenge', b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))));
+        q.set('code_challenge_method', 'S256');
+      }
+      out.replaceChildren(
+        h('div', { class: 'step' }, h('div', {}, h('h3', {}, t('Send a workspace admin to this link')), copyable(`${origin}/oauth/authorize?${q}`),
+          h('p', { class: 'muted small' }, t('They choose a workspace and approve. Their browser then goes to '), h('code', {}, redirect.value + '?code=…&state=' + state),
+            t(' (or ?error=access_denied). Check that state is the one you generated.')))),
+        h('div', { class: 'step' }, h('div', {}, h('h3', {}, t('Exchange the code within 10 minutes, from your server')),
+          codeBlock(`curl -s ${origin}/oauth/token \\\n  -d grant_type=authorization_code -d code=CODE \\\n  -d redirect_uri=${redirect.value} \\\n  -d client_id=${app.clientId} -d client_secret=CLIENT_SECRET` +
+            (verifier ? ` \\\n  -d code_verifier=${verifier}` : '')),
+          h('p', { class: 'muted small' }, 'OAuthToken: {"access_token", "token_type": "bearer", "scope", "workspace_id", "bot_user_id", "installer_user_id", "app_id"}. ' +
+            t('The access token is the bot\'s token: keep it secret, it does not expire, and uninstalling revokes it.')),
+          verifier && h('p', { class: 'muted small' }, t('In a real app, generate state and the PKCE verifier per install and keep them in the user\'s session; these are examples.')))));
+    };
+    [redirect, pkce].forEach(el => el.addEventListener('change', () => build().catch(fail)));
+    scopes.addEventListener('change', () => build().catch(fail));
+    await build();
+    return h('div', { class: 'split' },
+      h('div', {}, h('h3', {}, t('Options')), h('p', {}, t('The link updates as you change these.'))),
+      h('div', {}, h('div', { class: 'panel' }, field(t('Redirect'), redirect),
+        h('label', { class: 'check' }, pkce, 'PKCE (S256)'),
+        h('div', { class: 'field' }, h('div', { class: 'label' }, t('Ask for (empty = everything the app may ask for):')), scopes)),
+        h('div', { class: 'section' }, out)));
+  },
+
+  async installations(app) {
+    const list = (await api('GET', `/v1/apps/${app.id}/installations`)).installations || [];
+    return table([t('Workspace'), t('Bot'), t('Approved scopes'), t('Installed by'), t('Installed')], list.map(i => h('tr', {},
+      h('td', {}, workspaceNames.get(i.workspaceId) || t('Workspace {id}', { id: i.workspaceId })), h('td', {}, who(i.bot)), h('td', {}, scopeBadges(i.scopes)),
+      h('td', {}, t('user {id}', { id: i.installedBy })), h('td', { class: 'nowrap' }, day(i.createdAt)))),
+    empty('link', t('Not installed anywhere yet'), t('Not installed anywhere yet. Use the install link.'), h('a', { class: 'btn', href: `#/apps/${app.id}/install` }, t('Install link'))));
+  },
+
+  async webhook(app) {
+    const result = h('span');
+    const test = async () => {
+      const d = await api('POST', `/v1/apps/${app.id}/webhook-test`);
+      result.replaceChildren(badge(d.delivered ? t('delivered') : t('failed'), d.delivered ? 'ok' : 'danger'), ' ', d.error || `HTTP ${d.httpStatus}`);
+    };
+    return h('div', {},
+      h('div', { class: 'panel' }, app.webhookUrl
+        ? [h('div', { class: 'toolbar' }, h('code', {}, app.webhookUrl), h('span', { class: 'grow' }), result, h('button', { class: 'btn', onclick: () => test().catch(fail) }, icon('activity'), t('Send test')))]
+        : h('p', {}, t('No webhook. Set one in Settings, or read events over the WebSocket with the bot token instead.')),
+        h('p', { class: 'muted small' }, t('The test POSTs {"pong":{}} once, signed like every delivery, and is not logged. Real deliveries are ServerFrame JSON, the same as WebSocket pushes, at least once (deduplicate by conversation and seq): up to 8 attempts over about 2 hours, then dropped.'))),
+      app.webhookUrl && h('div', { class: 'section' }, h('button', { class: 'btn', onclick: () => showDeliveries(`/v1/apps/${app.id}/webhook-deliveries`, app.name).catch(fail) }, t('Webhook log'))));
+  },
+
+  async keys(app) {
+    return h('div', {},
+      h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('New secrets')), h('p', {}, t('Rotate them if they may have leaked.'))),
+        h('div', { class: 'panel' }, h('p', {}, t('Issues a new client secret and a new webhook secret. The old ones stop working at once; existing access tokens keep working.')),
+          h('button', { class: 'btn', onclick: () => confirmAction({ title: t('Replace the client secret and webhook secret?'), text: t('The old ones stop working at once.'), submit: t('Issue new secrets'), danger: false,
+            onSubmit: () => api('POST', `/v1/apps/${app.id}/secret`) })
+            .then(c => c && showSecret(t('{app}: new secrets', { app: app.name }), [[t('Client secret'), c.clientSecret], [t('Webhook secret'), c.webhookSecret]])) }, icon('key'), t('Issue new secrets')))),
+      h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Danger zone')), h('p', {}, t('Actions here cannot be undone.'))),
+        h('div', { class: 'panel danger-zone' }, h('h3', {}, t('Delete app')), h('p', { class: 'muted' }, t('Uninstalls it from every workspace and revokes its tokens.')),
+          h('button', { class: 'btn danger', onclick: () => confirmByName({ title: t('Delete {app}?', { app: app.name }), text: t('Uninstalls it from every workspace and revokes its tokens.'),
+            name: app.name, submit: t('Delete app'), onSubmit: () => api('DELETE', `/v1/apps/${app.id}`) })
+            .then(ok => { if (ok) { toast(t('Deleted')); location.hash = '#/apps'; } }) }, t('Delete app')))));
+  },
+};
+
+function b64url(bytes) { return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+
+// ---- developers: guide and API reference, from the .proto files this server was built with
+
+let protoFiles = null;
+
+async function docsView(file) {
+  protoFiles ??= (await (await fetch('proto/index.txt')).text()).split('\n').filter(Boolean);
+  const anchor = location.hash.split('/')[3] || (file ? null : 'how');
+  const guideSections = GUIDE();
+  const isProto = file && protoFiles.includes(file);
+  crumbs(t('Developers'), [t('API reference'), '#/docs'], isProto ? file : t('Guide'));
+  const nav = h('nav', { class: 'docs-nav', 'aria-label': t('API reference') },
+    h('div', { class: 'nav-group' }, t('Guide')),
+    guideSections.map(([id, title]) => h('a', { href: `#/docs/guide/${id}`, class: !isProto && anchor === id ? 'active' : '' }, title)),
+    h('div', { class: 'nav-group' }, t('Reference')),
+    protoFiles.map(f => h('a', { href: `#/docs/${f}`, class: f === file ? 'active' : '' }, f.replace('.proto', ''))));
+  const content = isProto ? await protoView(file) : h('div', { class: 'prose' }, guideSections.map(([id, title, ...body]) => h('section', { id: 'g-' + id }, h('h2', {}, title), ...body)));
+  const page = h('div', {}, pageHead(isProto ? file : t('API reference'), isProto ? null : t('Build bots, agents and apps on the same API orbits clients use.')), h('div', { class: 'docs' }, nav, content));
+  if (anchor && !isProto) requestAnimationFrame(() => page.querySelector('#g-' + anchor)?.scrollIntoView({ block: 'start' }));
+  return page;
+}
+
+async function protoView(file) {
+  const text = await (await fetch(`proto/${file}`)).text();
+  const anchors = new Map();
+  const body = h('pre', { class: 'proto' }, text.split('\n').flatMap(line => {
+    const decl = line.match(/^\s*(message|enum)\s+(\w+)/);
+    const i = line.indexOf('//');
+    const el = i < 0 ? h('span', {}, line) : h('span', {}, line.slice(0, i), h('span', { class: 'comment' }, line.slice(i)));
+    if (decl && !anchors.has(decl[2])) anchors.set(decl[2], el);
+    return [el, '\n'];
+  }));
+  const index = h('div', { class: 'chips' }, [...anchors].map(([name, el]) => h('button', { type: 'button', onclick: () => el.scrollIntoView({ block: 'center' }) }, name)));
+  const note = file === 'gateway.proto' ? h('p', { class: 'callout' }, t('Server-to-gateway API for APNs/FCM pushes. Not for apps.')) : null;
+  return h('div', { class: 'prose' }, h('p', {}, t('The header comment lists the REST routes. Bodies are these messages as JSON (lowerCamelCase, int64 as strings) or protobuf.')),
+    note, index, body);
+}
+
+/** The guide: [id, title, ...content]. Paragraph texts are translated whole; `backticks` become code. */
+function GUIDE() {
+  const p = text => h('p', {}, rich(text));
+  const li = (...items) => h('ul', {}, items.map(x => h('li', {}, rich(x))));
+  const sub = text => h('h3', {}, text);
+  return [
+    ['how', t('How apps work'),
+      p(t('An app is an OAuth 2.0 client. A workspace admin installs it through the consent screen, which creates a bot user for the app in that workspace and hands the app that bot\'s token, limited to the scopes the admin approved. One installation is one workspace and one token.')),
+      p(t('With the token the app is an ordinary client: the same REST API, `POST /v1/rpc` and WebSocket as every orbits app, and optionally a webhook that receives every event in the bot\'s conversations. Bots only see conversations they are members of: add them, or let them join public channels (`JoinChannel`).')),
+      li(t('One server: register the app under My apps and copy its client id and secret.'),
+        t('Many servers or a marketplace: serve a manifest and let the app register itself (see Marketplace apps).'))],
+    ['install', t('Register and install'),
+      p(t('Register the app, then open its Install link tab: it builds the `/oauth/authorize` URL (with PKCE) and the token exchange for you. Codes are single use and live 10 minutes. Reinstalling keeps the bot and replaces its token and scopes; uninstalling or deleting the app revokes the token.'))],
+    ['api', t('Call the API'),
+      p(t('REST and `/v1/rpc` take the messages from the reference as JSON. For example, post a message:')),
+      codeBlock(`curl -s ${origin}/v1/rpc -H 'Authorization: Bearer ACCESS_TOKEN' -H 'Content-Type: application/json' \\\n  -d '{"send":{"conversationId":"42","clientMsgId":"${Date.now()}","plain":{"message":{"content":{"text":"hello"}}}}}'`),
+      p(t('Live, over the WebSocket (JSON subprotocol; binary protobuf works the same with the generated classes):')),
+      codeBlock(`const ws = new WebSocket('${origin.replace(/^http/, 'ws')}/v1/ws', 'orbits.v1.json')\nws.onopen = () => ws.send(JSON.stringify({ reqId: '1', auth: { token: ACCESS_TOKEN, protocolVersion: 1 } }))\nws.onmessage = e => console.log(JSON.parse(e.data)) // ready, then pushes: events, typing, ...`),
+      p(t('Use a new random `clientMsgId` per message and reuse it when retrying: the server then answers with the first result instead of posting twice. JSON rules: lowerCamelCase names, 64-bit numbers as strings, enums as names, fields with default values left out.')),
+      p(t('Agents: stream replies with `StreamStart`, `StreamDelta` and `StreamEnd`, show `Typing` kinds THINKING and TOOL_USE, and offer buttons and selects (`Content.blocks`); clicks arrive as `ActionInvoked` events. See frame.proto and timeline.proto.'))],
+    ['webhooks', t('Webhooks'),
+      p(t('Each event is POSTed as a ServerFrame in JSON (the same shape as a WebSocket push) with `X-Orbits-Timestamp` (unix ms) and `X-Orbits-Signature: sha256=<hex HMAC-SHA256(webhook_secret, timestamp + "." + body)>`. Verify the signature over the raw body and reject old timestamps.')),
+      p(t('Delivery is at least once, so deduplicate by conversationId and seq. Failures are retried with backoff for about 2 hours (8 attempts), and the Webhook tab shows the last 7 days.')),
+      codeBlock(`// Node
+import crypto from 'node:crypto'
+function verify(secret, headers, rawBody) {
+  const ts = headers['x-orbits-timestamp'], sig = headers['x-orbits-signature'] || ''
+  if (Math.abs(Date.now() - Number(ts)) > 5 * 60_000) return false
+  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(\`\${ts}.\${rawBody}\`).digest('hex')
+  return sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))
+}`),
+      codeBlock(`# Python
+import hashlib, hmac, time
+def verify(secret: str, ts: str, sig: str, raw_body: bytes) -> bool:
+    if abs(time.time() * 1000 - int(ts)) > 5 * 60_000:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), ts.encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)`)],
+    ['marketplace', t('Marketplace apps'),
+      p(t('An app for many servers describes itself in a manifest and registers itself on every server it is installed on, so nobody copies credentials by hand. Server admins offer it by its manifest URL, or it is listed in a marketplace index.')),
+      sub(t('1. Create the signing key')),
+      p(t('The app proves who it is with an Ed25519 key pair. Make it once and keep it for the life of the app:')),
+      codeBlock('openssl genpkey -algorithm ed25519 -out signing.pem                       # private key: keep it secret\nopenssl pkey -in signing.pem -pubout -outform DER | tail -c 32 | base64   # public key: registration_key'),
+      li(t('The public key goes in the manifest as `registration_key`. It is meant to be public.'),
+        t('Store the private key like any credential and back it up: servers know the app by this key, and a new key cannot register again on servers that already have the app.')),
+      sub(t('2. Serve a manifest')),
+      p(t('JSON over https on the app\'s own origin. `install_url`, `redirect_uris` and `webhook_url` must be on that origin; `id` is a reverse-DNS name.')),
+      codeBlock(`{
+  "manifest_version": 1,
+  "id": "com.example.notes",
+  "name": "Notes",
+  "description": "Turns a thread into a shared note.",
+  "publisher": { "name": "Example Inc.", "url": "https://example.com" },
+  "install_url": "https://apps.example.com/notes/install",
+  "redirect_uris": ["https://apps.example.com/notes/callback"],
+  "scopes": ["channels:create"],
+  "registration_key": "<base64 public key>"
+}`),
+      sub(t('3. Register when an admin installs')),
+      p(t('Admins are sent to `install_url` with `?server=` and `?workspace_id=`. Without credentials for that server yet, sign four lines with the private key and POST them to `/oauth/register`. The answer is a client id and a new client secret for that server; keep them per server.')),
+      codeBlock(`// Node 18+
+import { createPrivateKey, sign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+const key = createPrivateKey(readFileSync('signing.pem'))
+
+async function register(server, manifestUrl) {
+  const timestamp = Date.now()
+  const message = \`orbits-app-registration\\n\${manifestUrl}\\n\${server}\\n\${timestamp}\`
+  const r = await fetch(\`\${server}/oauth/register\`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ manifestUrl, timestamp: String(timestamp), signature: sign(null, Buffer.from(message), key).toString('base64') }),
+  })
+  if (!r.ok) throw new Error((await r.json()).message)
+  return r.json() // { clientId, clientSecret, appId }
+}`),
+      codeBlock(`# Python 3, pip install cryptography
+import base64, json, time, urllib.request
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+key = load_pem_private_key(open("signing.pem", "rb").read(), password=None)
+
+def register(server: str, manifest_url: str) -> dict:
+    timestamp = int(time.time() * 1000)
+    message = f"orbits-app-registration\\n{manifest_url}\\n{server}\\n{timestamp}".encode()
+    body = {"manifestUrl": manifest_url, "timestamp": str(timestamp), "signature": base64.b64encode(key.sign(message)).decode()}
+    request = urllib.request.Request(f"{server}/oauth/register", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json", "Accept": "application/json"})
+    return json.load(urllib.request.urlopen(request))  # {"clientId", "clientSecret", "appId"}`),
+      li(t('The server checks the signature against the manifest it fetches itself, a timestamp within 5 minutes and its policy (the app must be offered there, verified in its index, or the server open).'),
+        t('Registering again returns the same client id with a new secret, so a lost secret is recovered by registering again.'),
+        t('Treat `?server=` as user input: https only, and refuse private addresses unless you mean to.')),
+      sub(t('4. Install and list it')),
+      p(t('Then send the admin through the ordinary OAuth install (Register and install). To be listed, give a server admin your manifest URL, or open a pull request to the orbits-marketplace repository. A complete example: the orbits-apps repository (`src/core/keys.mjs`, `src/core/web.mjs`).'))],
+    ['scopes', t('Scopes'),
+      h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {}, Object.entries(SCOPE_TEXT()).map(([s, text]) => h('tr', {}, h('td', {}, h('code', {}, s)), h('td', {}, text))))))],
+    ['limits', t('Limits'),
+      p(t('Per bot: 10 writes/s (burst 30), 50 ephemeral ops/s (typing, stream deltas; burst 200), 30 other calls/s (burst 100). Over that: RATE_LIMITED / HTTP 429; back off and retry. Text up to 16 KiB, at most 25 blocks per message.'))],
+    ['examples', t('Examples'),
+      p(t('In the server repository: `examples/oauth-app` (install flow with PKCE), `examples/agent` (streaming agent with buttons), `examples/llm-bridge` (any OpenAI-compatible model as an agent), `docs/client-guide.md` (everything a full client does) and `docs/building-apps.md` (marketplace apps step by step).'))],
+  ];
+}
+
+// ---- start
+
+loadI18n().then(() => {
+  translateDocument();
+  $('#loginBrand').replaceChildren(...brand(t('Admin console')));
+  $('#loginBrand').closest('.login-art').append(orbitArt());
+  $('#loginLang').replaceChildren(langPicker());
+  $('#topLang').replaceChildren(langPicker());
+  $('#menuButton').replaceChildren(icon('menu'));
+  $('#menuButton').setAttribute('aria-label', t('Menu'));
+  $('#menuButton').onclick = e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); };
+  document.addEventListener('click', e => { if (!e.target.closest('#sidebar')) document.body.classList.remove('nav-open'); });
+  start();
+});

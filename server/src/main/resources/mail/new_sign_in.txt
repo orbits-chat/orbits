@@ -1,0 +1,3 @@
+Your account @{{handle}} was signed in on {{device}} at {{time}}.
+
+If it was not you, reset your password and revoke the device.

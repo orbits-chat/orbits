@@ -1,0 +1,15 @@
+{
+  "name": "orbits-e2ee-demo",
+  "private": true,
+  "type": "module",
+  "description": "Two real MLS (RFC 9420) clients talking through an orbits server that only sees ciphertext",
+  "scripts": {
+    "start": "node demo.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "ts-mls": "2.0.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/app.proto";
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Server administration, server:admin only (D10):
+//
+//   GET    /v1/admin/users?query=&after_id=&limit=   -> AdminUsers   (query: handle or email prefix, or display name)
+//   PUT    /v1/admin/users/{id}/suspension  SetSuspension -> AdminUser (suspending signs out every device)
+//   DELETE /v1/admin/users/{id}                       -> Ok           (deletes the account, as DELETE /v1/me does)
+//   GET    /v1/admin/workspaces?after_id=&limit=      -> AdminWorkspaces
+//   GET    /v1/admin/stats                            -> ServerStats
+//   GET    /v1/admin/apps?query=&after_id=&limit=     -> AdminApps    (query: name prefix or client_id)
+//   PUT    /v1/admin/apps/{id}/suspension   SetSuspension -> AdminApp  (suspended: its bot tokens stop working, nobody can
+//                                                                      install it, its webhooks stop; lifting it restores all)
+//   DELETE /v1/admin/apps/{id}                        -> Ok           (uninstalls it everywhere, as its owner can)
+//
+// You cannot suspend or delete yourself here, and the last server admin cannot be deleted.
+
+message AdminUser {
+  User user = 1;
+  string email = 2;
+  bool email_verified = 3;
+  repeated string scopes = 4;   // server scopes
+  int64 created_at = 5;
+  int64 suspended_at = 6;       // 0 = active
+  uint32 workspace_count = 7;
+  int64 last_seen_at = 8;       // latest session use, 0 = never or signed out
+}
+
+message AdminUsers {
+  repeated AdminUser users = 1;
+  int64 next_after_id = 2;      // 0 = no more
+}
+
+message SetSuspension {
+  bool suspended = 1;
+}
+
+message AdminWorkspace {
+  int64 id = 1;
+  string name = 2;
+  uint32 member_count = 3;
+  uint32 conversation_count = 4;
+  int64 created_by = 5;
+  int64 created_at = 6;
+}
+
+message AdminWorkspaces {
+  repeated AdminWorkspace workspaces = 1;
+  int64 next_after_id = 2;
+}
+
+message ServerStats {
+  uint32 users = 1;             // people, excluding deleted accounts
+  uint32 bots = 2;
+  uint32 suspended = 3;
+  uint32 workspaces = 4;
+  uint32 conversations = 5;
+  uint64 events = 6;
+  uint32 connections = 7;       // open WebSockets on this node
+  uint64 upload_bytes = 8;
+  uint32 push_registrations = 9;
+  string version = 10;          // the server's release, e.g. "0.1.0"; "dev" for builds outside a release
+}
+
+// DELETE /v1/me: your own account. Your messages stay in their conversations under "Deleted user"; everything else
+// that identifies you (handle, email, password, profiles, sessions, devices' push and E2EE keys, apps you own) goes.
+message DeleteAccount {
+  string password = 1;
+}
+
+message AdminApp {
+  App app = 1;
+  User owner = 2;
+  uint32 installation_count = 3;
+  int64 suspended_at = 4;       // 0 = active
+}
+
+message AdminApps {
+  repeated AdminApp apps = 1;
+  int64 next_after_id = 2;      // 0 = no more
+}

@@ -1,0 +1,38 @@
+[versions]
+kotlin = "2.5.0"
+ktor = "3.6.2"
+protobuf = "4.37.0"
+jooq = "3.21.10"
+flyway = "13.14.0"
+awssdk = "2.60.4"
+
+[libraries]
+ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor" }
+ktor-server-websockets = { module = "io.ktor:ktor-server-websockets", version.ref = "ktor" }
+ktor-server-forwarded-header = { module = "io.ktor:ktor-server-forwarded-header", version.ref = "ktor" }
+ktor-client-cio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }
+hdrhistogram = { module = "org.hdrhistogram:HdrHistogram", version = "2.2.2" }
+ktor-server-metrics-micrometer = { module = "io.ktor:ktor-server-metrics-micrometer", version.ref = "ktor" }
+micrometer-prometheus = { module = "io.micrometer:micrometer-registry-prometheus", version = "1.18.0" }
+ktor-server-test-host = { module = "io.ktor:ktor-server-test-host", version.ref = "ktor" }
+protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+protobuf-java-util = { module = "com.google.protobuf:protobuf-java-util", version.ref = "protobuf" }
+protobuf-kotlin = { module = "com.google.protobuf:protobuf-kotlin", version.ref = "protobuf" }
+protoc = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
+jooq = { module = "org.jooq:jooq", version.ref = "jooq" }
+jooq-meta-extensions = { module = "org.jooq:jooq-meta-extensions", version.ref = "jooq" }
+flyway-core = { module = "org.flywaydb:flyway-core", version.ref = "flyway" }
+flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql", version.ref = "flyway" }
+aws-s3 = { module = "software.amazon.awssdk:s3", version.ref = "awssdk" }
+aws-sesv2 = { module = "software.amazon.awssdk:sesv2", version.ref = "awssdk" }
+aws-url-connection-client = { module = "software.amazon.awssdk:url-connection-client", version.ref = "awssdk" }
+angus-mail = { module = "org.eclipse.angus:angus-mail", version = "2.0.5" }
+greenmail = { module = "com.icegreen:greenmail", version = "2.1.18" }
+hikari = { module = "com.zaxxer:HikariCP", version = "7.1.0" }
+postgresql = { module = "org.postgresql:postgresql", version = "42.7.15" }
+logback = { module = "ch.qos.logback:logback-classic", version = "1.6.8" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+protobuf = { id = "com.google.protobuf", version = "0.10.1" }
+jooq = { id = "org.jooq.jooq-codegen-gradle", version.ref = "jooq" }

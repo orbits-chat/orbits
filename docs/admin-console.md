@@ -1,0 +1,45 @@
+# Admin console
+
+`https://<your server>/admin/`, served by the server itself and shipped in the same image, with nothing to deploy
+separately. Sign in with an orbits account. What you see follows your scopes (D10):
+
+| Account holds | Sees |
+|---|---|
+| `server:admin` | **Server**: stats; users (search, suspend, set password, grant or drop `server:admin`, delete); every workspace (create, open any of them); every registered app (suspend: its bots stop working and nobody can install it; delete). Plus everything below for every workspace |
+| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), installed apps (uninstall), settings (rename, delete) |
+| `members:invite` / `members:remove` | That workspace's members, plus invites or the remove button |
+| any account | **Developers** (`/developers` lands here): register OAuth apps; per app: settings, an install-link builder (PKCE, token exchange command), installations, webhook test and 7-day log, new secrets, delete. **API reference**: a guide for app authors (install flow, calling the API, webhook signature checks in Node and Python, scopes, limits) and the `.proto` files this server was built with, copied in at build time so they always match |
+
+The console hides what you cannot do. The server still checks every call, so a hidden button is never the only
+protection.
+
+The console speaks English, Korean, Japanese and German: it follows the browser, and the picker in the sidebar
+switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays English.
+
+## Why it lives in this repository
+
+- **Same version as the API.** The console only uses endpoints that ship in the same build, so it cannot drift from
+  the server.
+- **Nothing extra to deploy.** It is part of the one image. A self-hoster gets it by upgrading.
+- **Same origin.** No CORS and no token handed across sites. The CSP can be strict.
+- **Still public API only.** It is static HTML and JavaScript calling `/v1/...` with the signed-in account's token,
+  just like any client. It never touches the database. D9's rule still holds; only the deployment differs.
+- **No JavaScript build.** These are plain ES modules in `server/src/main/resources/admin`, so the Gradle build stays
+  the only build. If the console ever outgrows that, a build step can be added to the Dockerfile.
+
+## Security
+
+- `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+  `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. No inline script or style, and nothing loaded from
+  elsewhere.
+- Everything from the server is rendered as text nodes. The console never uses `innerHTML`.
+- The console uses the browser's session on this origin (`localStorage` key `token`), shared with the web client and
+  the consent screen: one browser is one device, so opening the console does not sign in a new device (and send the
+  D1 new-sign-in notice) every time. "Sign out" revokes that session for the whole browser and clears everything about
+  the previous account on the page. Idle sessions expire after `ORBITS_SESSION_IDLE_DAYS`.
+- Secrets (bot tokens, webhook secrets, invite codes) are shown once, right after they are created.
+
+## Not in it yet
+
+- Channel management (archive, delete) and moderation. Clients do these through the WebSocket API.
+- Server settings. They are environment variables ([operations.md](operations.md)) and read-only at runtime.

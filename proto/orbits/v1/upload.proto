@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Attachments go straight to S3-compatible storage, never through the WebSocket (D6).
+//  1. POST /v1/uploads with CreateUpload -> UploadTicket
+//  2. PUT the exact bytes to UploadTicket.url with UploadTicket.headers
+//  3. Send a message whose Attachment.upload_id is the ticket's upload_id (once; it binds to that conversation)
+//  4. GET /v1/uploads/{id} -> FileUrl, a short-lived download URL
+
+message CreateUpload {
+  string name = 1; // file name, at most 255 chars
+  string mime = 2; // e.g. image/png; defaults to application/octet-stream
+  uint64 size = 3; // exact byte count; the server's upload limit applies
+}
+
+message UploadTicket {
+  int64 upload_id = 1;
+  string url = 2;
+  map<string, string> headers = 3; // send these with the PUT
+  int64 expires_at = 4;            // unix ms
+}
+
+message FileUrl {
+  string url = 1;
+  int64 expires_at = 2;
+}

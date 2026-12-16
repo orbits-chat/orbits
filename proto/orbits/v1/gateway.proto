@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// The push-gateway role (docs/notifications.md section 4): relays APNs/FCM pushes for servers that do not hold the
+// apps' credentials. Stateless: it stores and logs no payloads.
+//
+//   POST /gateway/v1/push   Authorization: Bearer <server key>   GatewayPush -> GatewayResult
+//
+// Servers send it RFC 8291 ciphertext whenever the device registered keys, so the gateway, Apple and Google never
+// see message content.
+
+enum PushPlatform {
+  PUSH_PLATFORM_UNSPECIFIED = 0;
+  APNS = 1;
+  FCM = 2;
+}
+
+message GatewayPush {
+  PushPlatform platform = 1;
+  string app_id = 2;         // which configured app's credentials to use
+  string token = 3;          // the device token
+  bytes payload = 4;         // RFC 8291 ciphertext when encrypted, else a content-free JSON PushPayload
+  bool encrypted = 5;
+  string collapse_key = 6;
+  bool high_priority = 7;
+  bool silent = 8;           // background update, nothing shown
+  uint32 ttl_seconds = 9;
+}
+
+message GatewayResult {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    DELIVERED = 1;
+    INVALID_TOKEN = 2;       // unregister this device
+    RETRY_LATER = 3;
+    REJECTED = 4;            // unknown app, bad credentials, malformed request
+  }
+  Status status = 1;
+  string detail = 2;
+}
+
+// The gateway's app credentials: a JSON file (ORBITS_GATEWAY_APPS) parsed as this message. FCM fields use the names
+// of a Google service account JSON, so its values can be copied as they are.
+message GatewayApps {
+  repeated GatewayApp apps = 1;
+}
+
+message GatewayApp {
+  string id = 1;             // the app_id servers send, e.g. the iOS bundle id or Android package
+  PushPlatform platform = 2;
+  string private_key = 3;    // PEM: the APNs .p8 key (EC) or the service account key (RSA)
+  // APNs
+  string team_id = 4;
+  string key_id = 5;
+  string topic = 6;          // defaults to id
+  bool sandbox = 7;
+  // FCM
+  string project_id = 8;
+  string client_email = 9;
+  string token_uri = 10;     // defaults to https://oauth2.googleapis.com/token
+  // Overrides the APNs/FCM base URL (tests, proxies)
+  string endpoint = 11;
+}

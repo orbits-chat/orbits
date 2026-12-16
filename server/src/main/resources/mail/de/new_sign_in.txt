@@ -1,0 +1,3 @@
+Dein Konto @{{handle}} wurde am {{time}} auf {{device}} angemeldet.
+
+Warst du das nicht, setze dein Passwort zurück und entferne das Gerät.

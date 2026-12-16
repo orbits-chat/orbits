@@ -1,0 +1,371 @@
+package me.startupme.orbits
+
+import me.startupme.orbits.db.Tables.CONVERSATIONS
+import me.startupme.orbits.db.Tables.EVENTS
+import me.startupme.orbits.db.Tables.EVENT_MENTIONS
+import me.startupme.orbits.db.Tables.MEMBERS
+import me.startupme.orbits.db.Tables.MLS_WELCOMES
+import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
+import me.startupme.orbits.db.Tables.UPLOADS
+import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
+import me.startupme.orbits.db.tables.records.ConversationsRecord
+import me.startupme.orbits.proto.v1.AddMembers
+import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.ConversationMembers
+import me.startupme.orbits.proto.v1.Conversations
+import me.startupme.orbits.proto.v1.Event
+import me.startupme.orbits.proto.v1.ListConversationMembers
+import me.startupme.orbits.proto.v1.ListConversations
+import me.startupme.orbits.proto.v1.ConversationRemoved
+import me.startupme.orbits.proto.v1.ConversationUpdated
+import me.startupme.orbits.proto.v1.CreateConversation
+import me.startupme.orbits.proto.v1.DeleteConversation
+import me.startupme.orbits.proto.v1.JoinChannel
+import me.startupme.orbits.proto.v1.ListChannels
+import me.startupme.orbits.proto.v1.MarkRead
+import me.startupme.orbits.proto.v1.Membership
+import me.startupme.orbits.proto.v1.ReadState
+import me.startupme.orbits.proto.v1.RemoveMember
+import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.UpdateConversation
+import org.jooq.DSLContext
+import org.jooq.impl.DSL
+
+/** Conversations and their membership. Membership changes are timeline events written by the server. */
+class Conversations(
+    private val db: Db, private val hub: Hub, private val timeline: Timeline, private val uploads: UploadService, private val notifier: Notifier,
+) {
+
+    suspend fun create(p: Principal, r: CreateConversation): Conversation {
+        val others = r.memberIdsList.toSet() - p.userId
+        when (r.kind) {
+            Conversation.Kind.DM -> if (others.size != 1) throw invalid("a DM needs exactly one other member")
+            Conversation.Kind.GROUP -> if (others.isEmpty()) throw invalid("a group needs other members")
+            Conversation.Kind.CHANNEL -> if (r.name.isBlank()) throw invalid("a channel needs a name")
+            else -> throw invalid("kind is required")
+        }
+        if (others.size >= MAX_MEMBERS) throw invalid("too many members")
+        validateName(r.name)
+        val members = (others + p.userId).sorted()
+
+        val dmKey = if (r.kind == Conversation.Kind.DM) members.joinToString(":") + if (r.e2Ee) ":e" else "" else null
+        var existed = false
+        val conversation = repeatOnRace { db.tx { dsl ->
+            requireWorkspaceMember(dsl, r.workspaceId, p.userId)
+            if (r.kind == Conversation.Kind.CHANNEL) requireWorkspaceScope(dsl, r.workspaceId, p.userId, Scopes.CHANNELS_CREATE)
+            requireWorkspaceMembers(dsl, r.workspaceId, others)
+            if (dmKey != null) {
+                val old = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
+                    .where(CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId), CONVERSATIONS.DM_KEY.eq(dmKey)).forUpdate().fetchOne(CONVERSATIONS.ID)
+                if (old != null) {
+                    // The pair's DM, if both are still in it; otherwise it stops being "the" DM and a new one starts.
+                    if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(old), MEMBERS.USER_ID.`in`(members)) == 2) {
+                        existed = true
+                        return@tx load(dsl, listOf(old), p.userId).single()
+                    }
+                    dsl.update(CONVERSATIONS).setNull(CONVERSATIONS.DM_KEY).where(CONVERSATIONS.ID.eq(old)).execute()
+                }
+            }
+            val now = now()
+            val c = dsl.insertInto(CONVERSATIONS)
+                .set(CONVERSATIONS.WORKSPACE_ID, r.workspaceId)
+                .set(CONVERSATIONS.KIND, r.kind.number.toShort())
+                .set(CONVERSATIONS.NAME, r.name.trim())
+                .set(CONVERSATIONS.E2EE, r.e2Ee)
+                .set(CONVERSATIONS.CREATED_AT, now)
+                .set(CONVERSATIONS.LAST_ACTIVITY_AT, now)
+                .set(CONVERSATIONS.DM_KEY, dmKey)
+                .returning().fetchOne()!!
+            val insert = dsl.insertInto(MEMBERS, MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.JOINED_AT)
+            members.forEach { insert.values(c.id, it, now) }
+            insert.execute()
+            load(dsl, listOf(c.id), p.userId).single()
+        } }
+        if (!existed) hub.publish(members, updated(conversation))
+        return conversation
+    }
+
+    /** Two people opening their DM at the same moment: the loser hits the unique pair key and finds the winner's. */
+    private suspend fun <T> repeatOnRace(block: suspend () -> T): T = try {
+        block()
+    } catch (e: org.jooq.exception.DataAccessException) {
+        if (!e.isUniqueViolation()) throw e
+        block()
+    }
+
+    /** The caller's conversations, most recently active first, keyset-paged by (last_activity_at, id). */
+    suspend fun list(p: Principal, r: ListConversations): Conversations {
+        val limit = if (r.limit <= 0) 100 else minOf(r.limit, 500)
+        val cursor = r.cursor.takeIf { it.isNotEmpty() }?.split(':')?.map { it.toLongOrNull() ?: throw invalid("bad cursor") }
+        if (cursor != null && cursor.size != 2) throw invalid("bad cursor")
+        return db.tx { dsl ->
+            val page = dsl.select(CONVERSATIONS.ID, CONVERSATIONS.LAST_ACTIVITY_AT).from(CONVERSATIONS)
+                .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(CONVERSATIONS.ID), MEMBERS.USER_ID.eq(p.userId))
+                .where(
+                    if (r.workspaceId != 0L) CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId) else DSL.noCondition(),
+                    if (cursor == null) DSL.noCondition() else DSL.row(CONVERSATIONS.LAST_ACTIVITY_AT, CONVERSATIONS.ID).lt(cursor[0], cursor[1]),
+                )
+                .orderBy(CONVERSATIONS.LAST_ACTIVITY_AT.desc(), CONVERSATIONS.ID.desc())
+                .limit(limit + 1).fetch()
+            val ids = page.take(limit).map { it.value1() }
+            val byId = load(dsl, ids, p.userId, details = true).associateBy { it.id }
+            Conversations.newBuilder()
+                .addAllConversations(ids.map(byId::getValue))
+                .setNextCursor(if (page.size > limit) page[limit - 1].let { "${it.value2()}:${it.value1()}" } else "")
+                .build()
+        }
+    }
+
+    suspend fun members(p: Principal, r: ListConversationMembers): ConversationMembers {
+        val limit = if (r.limit <= 0) 500 else minOf(r.limit, 1000)
+        return db.tx { dsl ->
+            requireMember(dsl, r.conversationId, p.userId)
+            val ids = dsl.select(MEMBERS.USER_ID).from(MEMBERS)
+                .where(MEMBERS.CONVERSATION_ID.eq(r.conversationId), MEMBERS.USER_ID.gt(r.afterId))
+                .orderBy(MEMBERS.USER_ID).limit(limit + 1).fetch(MEMBERS.USER_ID)
+            ConversationMembers.newBuilder().addAllUserIds(ids.take(limit))
+                .setNextAfterId(if (ids.size > limit) ids[limit - 1] else 0).build()
+        }
+    }
+
+    suspend fun addMembers(p: Principal, r: AddMembers): Conversation {
+        val wanted = r.userIdsList.toSet() - p.userId
+        if (wanted.isEmpty() || wanted.size > 100) throw invalid("add 1 to 100 users at a time")
+        val fresh = db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            if (c.kind.toInt() == Conversation.Kind.DM_VALUE) throw invalid("a DM cannot get more members; create a group")
+            requireWorkspaceMembers(dsl, c.workspaceId, wanted)
+            val present = memberIds(dsl, c.id).toSet()
+            if (present.size + (wanted - present).size > MAX_MEMBERS) throw invalid("too many members")
+            wanted - present
+        }
+        for (user in fresh) {
+            timeline.membership(p, r.conversationId, Membership.Change.JOINED, user) { dsl, c -> insertMember(dsl, c.id, user) }
+        }
+        return publishUpdated(r.conversationId, p.userId)
+    }
+
+    /** Leave (yourself) or remove someone (channels:manage). */
+    suspend fun removeMember(p: Principal, r: RemoveMember) {
+        val self = r.userId == p.userId
+        db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            if (!dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(r.userId))) throw notFound("not a member")
+            if (!self) {
+                if (c.kind.toInt() == Conversation.Kind.DM_VALUE) throw invalid("nobody can be removed from a DM")
+                requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.CHANNELS_MANAGE)
+            }
+        }
+        val change = if (self) Membership.Change.LEFT else Membership.Change.REMOVED
+        // The event is written while the user is still a member; the membership row goes after the insert.
+        timeline.membership(p, r.conversationId, change, r.userId, after = { dsl, c ->
+            dsl.deleteFrom(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(r.userId)).execute()
+        })
+        hub.publish(listOf(r.userId), removed(r.conversationId))
+        publishUpdated(r.conversationId, null)
+    }
+
+    suspend fun update(p: Principal, r: UpdateConversation): Conversation {
+        if (r.hasTopic() && r.topic.length > 250) throw invalid("topic is too long")
+        if (r.hasName()) validateName(r.name)
+        db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            val kind = c.kind.toInt()
+            if ((r.hasName() || r.hasArchived()) && kind == Conversation.Kind.DM_VALUE) throw invalid("a DM has no name and cannot be archived")
+            if ((r.hasName() || r.hasArchived()) && kind == Conversation.Kind.CHANNEL_VALUE) {
+                requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.CHANNELS_MANAGE)
+            }
+            if (r.hasName() && kind == Conversation.Kind.CHANNEL_VALUE && r.name.isBlank()) throw invalid("a channel needs a name")
+            if (r.hasName()) c.name = r.name.trim()
+            if (r.hasTopic()) c.topic = r.topic.trim()
+            if (r.hasArchived()) c.archived = r.archived
+            c.store()
+        }
+        return publishUpdated(r.conversationId, p.userId)
+    }
+
+    /** Deletes the conversation with its events and files. channels:manage in its workspace; you need not be a member. */
+    suspend fun delete(p: Principal, r: DeleteConversation) {
+        val (members, keys) = db.tx { dsl ->
+            val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(r.conversationId)).fetchOne() ?: throw notFound("conversation not found")
+            requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.CHANNELS_MANAGE)
+            val members = memberIds(dsl, c.id)
+            notifier.queueRetract(dsl, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), 0, members)
+            members to deleteConversationData(dsl, c.id)
+        }
+        uploads.deleteObjects(keys)
+        hub.publish(members, removed(r.conversationId))
+    }
+
+    suspend fun listChannels(p: Principal, r: ListChannels): List<Conversation> {
+        val limit = if (r.limit <= 0) 50 else minOf(r.limit, 200)
+        return db.tx { dsl ->
+            requireWorkspaceMember(dsl, r.workspaceId, p.userId)
+            val pattern = "%" + r.query.trim().lowercase().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            val ids = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
+                .where(
+                    CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId),
+                    CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()),
+                    CONVERSATIONS.ARCHIVED.isFalse,
+                    CONVERSATIONS.ID.gt(r.afterId),
+                    CONVERSATIONS.NAME.lower().like(pattern, '\\'),
+                )
+                .orderBy(CONVERSATIONS.ID).limit(limit).fetch(CONVERSATIONS.ID)
+            load(dsl, ids, p.userId, withMembers = false)
+        }
+    }
+
+    suspend fun join(p: Principal, r: JoinChannel): Conversation {
+        val already = db.tx { dsl ->
+            val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(r.conversationId)).fetchOne() ?: throw notFound("conversation not found")
+            requireWorkspaceMember(dsl, c.workspaceId, p.userId)
+            if (c.kind.toInt() != Conversation.Kind.CHANNEL_VALUE) throw invalid("only channels can be joined; ask a member to add you")
+            if (c.e2ee) throw invalid("e2ee channels are joined through MLS; ask a member to add you")
+            if (c.archived) throw invalid("conversation is archived")
+            dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId))
+        }
+        if (!already) {
+            timeline.membership(p, r.conversationId, Membership.Change.JOINED, p.userId, actorMustBeMember = false) { dsl, c -> insertMember(dsl, c.id, p.userId) }
+        }
+        return publishUpdated(r.conversationId, p.userId)
+    }
+
+    /**
+     * Moves the caller's read watermark forward (D5). The caller's own devices always hear about it; other members
+     * only in conversations small enough for read receipts, since a big channel would fan out O(members^2).
+     */
+    suspend fun markRead(p: Principal, r: MarkRead) {
+        val (others, seq, unread) = db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            val seq = minOf(r.seq, c.lastSeq)
+            val moved = dsl.update(MEMBERS).set(MEMBERS.LAST_READ_SEQ, seq)
+                .where(MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId), MEMBERS.LAST_READ_SEQ.lt(seq))
+                .execute()
+            if (moved == 0) return@tx null
+            notifier.queueRead(dsl, p, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), seq)
+            val members = memberIds(dsl, c.id)
+            // Same rule as ListConversations.unread_count, so the reader's other devices can fix their badge.
+            val unread = dsl.fetchCount(EVENTS, EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.gt(seq), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(p.userId))
+            Triple(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, unread)
+        } ?: return
+        val state = ReadState.newBuilder().setConversationId(r.conversationId).setUserId(p.userId).setLastReadSeq(seq)
+        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(unread)).build())
+        if (others.isNotEmpty()) hub.publish(others, ServerFrame.newBuilder().setReadState(state).build())
+    }
+
+    /** Tells every member about the conversation's current state; returns it as [viewer] sees it. */
+    private suspend fun publishUpdated(conversationId: Long, viewer: Long?): Conversation {
+        val (members, shared, mine) = db.tx { dsl ->
+            Triple(memberIds(dsl, conversationId), load(dsl, listOf(conversationId), null).single(),
+                viewer?.let { load(dsl, listOf(conversationId), it).single() })
+        }
+        hub.publish(members, updated(shared))
+        return mine ?: shared
+    }
+
+    private fun updated(c: Conversation) = ServerFrame.newBuilder().setConversationUpdated(ConversationUpdated.newBuilder().setConversation(c)).build()
+    private fun removed(id: Long) = ServerFrame.newBuilder().setConversationRemoved(ConversationRemoved.newBuilder().setConversationId(id)).build()
+
+    private fun validateName(name: String) {
+        if (name.length > 80) throw invalid("name is too long")
+    }
+
+    private fun insertMember(dsl: DSLContext, conversationId: Long, userId: Long) {
+        dsl.insertInto(MEMBERS).set(MEMBERS.CONVERSATION_ID, conversationId).set(MEMBERS.USER_ID, userId)
+            .set(MEMBERS.JOINED_AT, now()).onConflictDoNothing().execute()
+    }
+
+    private companion object {
+        const val MAX_MEMBERS = 1000
+    }
+}
+
+/**
+ * Small conversations carry their member ids and read receipts (other members' read positions) inline (D5, D11).
+ * Bigger ones would fan out O(members^2); clients page members with ListConversationMembers.
+ */
+const val READ_RECEIPT_MAX_MEMBERS = 50
+
+/** Deletes a conversation and everything in it; returns the object keys of its files, to delete after commit. */
+fun deleteConversationData(dsl: DSLContext, conversationId: Long): List<String> {
+    dsl.deleteFrom(EVENT_MENTIONS).where(EVENT_MENTIONS.CONVERSATION_ID.eq(conversationId)).execute()
+    val keys = dsl.deleteFrom(UPLOADS).where(UPLOADS.CONVERSATION_ID.eq(conversationId)).returning(UPLOADS.OBJECT_KEY).fetch(UPLOADS.OBJECT_KEY)
+    dsl.deleteFrom(MLS_WELCOMES).where(MLS_WELCOMES.CONVERSATION_ID.eq(conversationId)).execute()
+    dsl.deleteFrom(me.startupme.orbits.db.Tables.JOIN_REQUESTS).where(me.startupme.orbits.db.Tables.JOIN_REQUESTS.CONVERSATION_ID.eq(conversationId)).execute()
+    dsl.deleteFrom(EVENTS).where(EVENTS.CONVERSATION_ID.eq(conversationId)).execute()
+    dsl.deleteFrom(me.startupme.orbits.db.Tables.SEARCH_DOCS).where(me.startupme.orbits.db.Tables.SEARCH_DOCS.CONVERSATION_ID.eq(conversationId)).execute()
+    dsl.deleteFrom(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(conversationId)).execute()
+    dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.SCOPE.eq(2.toShort()), NOTIFICATION_LEVELS.SCOPE_ID.eq(conversationId)).execute()
+    dsl.deleteFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(conversationId)).execute()
+    return keys
+}
+
+fun requireMember(dsl: DSLContext, conversationId: Long, userId: Long): ConversationsRecord =
+    dsl.select(CONVERSATIONS.asterisk()).from(CONVERSATIONS)
+        .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(CONVERSATIONS.ID), MEMBERS.USER_ID.eq(userId))
+        .where(CONVERSATIONS.ID.eq(conversationId))
+        .fetchOne()?.into(CONVERSATIONS)
+        ?: throw notFound("conversation not found") // also for non-members: do not reveal existence
+
+fun memberIds(dsl: DSLContext, conversationId: Long): List<Long> =
+    dsl.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(conversationId)).fetch(MEMBERS.USER_ID)
+
+fun requireWorkspaceMembers(dsl: DSLContext, workspaceId: Long, users: Set<Long>) {
+    if (users.isEmpty()) return
+    val found = dsl.fetchCount(WORKSPACE_MEMBERS, WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId), WORKSPACE_MEMBERS.USER_ID.`in`(users))
+    if (found != users.size) throw notFound("unknown member")
+}
+
+/**
+ * Conversations as protos, in id order. Small conversations carry member ids and read receipts. [viewer] gets
+ * their last_read_seq, and with [details] their unread_count and a last_message preview.
+ */
+fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean = true, details: Boolean = false): List<Conversation> {
+    if (ids.isEmpty()) return emptyList()
+    val rows = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.`in`(ids)).orderBy(CONVERSATIONS.ID).fetch()
+    val counts = dsl.select(MEMBERS.CONVERSATION_ID, DSL.count()).from(MEMBERS)
+        .where(MEMBERS.CONVERSATION_ID.`in`(ids)).groupBy(MEMBERS.CONVERSATION_ID).fetchMap(MEMBERS.CONVERSATION_ID, DSL.count())
+    val small = ids.filter { (counts[it] ?: 0) <= READ_RECEIPT_MAX_MEMBERS }
+    val reads = dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.LAST_READ_SEQ).from(MEMBERS)
+        .where(MEMBERS.CONVERSATION_ID.`in`(small)).fetchGroups(MEMBERS.CONVERSATION_ID)
+    val mine = if (viewer == null) emptyMap() else dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ).from(MEMBERS)
+        .where(MEMBERS.CONVERSATION_ID.`in`(ids), MEMBERS.USER_ID.eq(viewer)).fetchMap(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ)
+    val unread = if (viewer == null || !details) emptyMap() else dsl.select(EVENTS.CONVERSATION_ID, DSL.count()).from(EVENTS)
+        .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENTS.CONVERSATION_ID), MEMBERS.USER_ID.eq(viewer))
+        .where(EVENTS.CONVERSATION_ID.`in`(ids), EVENTS.SEQ.gt(MEMBERS.LAST_READ_SEQ), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(viewer))
+        .groupBy(EVENTS.CONVERSATION_ID).fetchMap(EVENTS.CONVERSATION_ID, DSL.count())
+    val mentions = if (viewer == null || !details) emptyMap() else dsl.select(EVENT_MENTIONS.CONVERSATION_ID, DSL.count()).from(EVENT_MENTIONS)
+        .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENT_MENTIONS.CONVERSATION_ID), MEMBERS.USER_ID.eq(viewer))
+        .where(EVENT_MENTIONS.CONVERSATION_ID.`in`(ids), EVENT_MENTIONS.USER_ID.eq(viewer), EVENT_MENTIONS.SEQ.gt(MEMBERS.LAST_READ_SEQ))
+        .groupBy(EVENT_MENTIONS.CONVERSATION_ID).fetchMap(EVENT_MENTIONS.CONVERSATION_ID, DSL.count())
+    val last = if (!details) emptyMap() else dsl.select(EVENTS.CONVERSATION_ID, EVENTS.PAYLOAD).distinctOn(EVENTS.CONVERSATION_ID).from(EVENTS)
+        .where(EVENTS.CONVERSATION_ID.`in`(ids), EVENTS.MESSAGE.isTrue)
+        .orderBy(EVENTS.CONVERSATION_ID, EVENTS.SEQ.desc()).fetchMap(EVENTS.CONVERSATION_ID, EVENTS.PAYLOAD)
+    return rows.map { c ->
+        val receipts = reads[c.id].orEmpty().associate { it[MEMBERS.USER_ID] to it[MEMBERS.LAST_READ_SEQ] }
+        Conversation.newBuilder()
+            .setId(c.id)
+            .setWorkspaceId(c.workspaceId)
+            .setKindValue(c.kind.toInt())
+            .setName(c.name)
+            .setTopic(c.topic)
+            .setE2Ee(c.e2ee)
+            .setLastSeq(c.lastSeq)
+            .setLastReadSeq(mine[c.id] ?: 0)
+            .setCreatedAt(c.createdAt)
+            .setMlsEpoch(c.mlsEpoch)
+            .setMemberCount(counts[c.id] ?: 0)
+            .setArchived(c.archived)
+            .setLastActivityAt(c.lastActivityAt)
+            .setUnreadCount(unread[c.id] ?: 0)
+            .setMentionCount(mentions[c.id] ?: 0)
+            .apply {
+                last[c.id]?.let { setLastMessage(Event.parseFrom(it)) }
+                if (withMembers && c.id in small) {
+                    addAllMemberIds(receipts.keys.sorted())
+                    putAllMemberLastReadSeq(receipts)
+                }
+            }
+            .build()
+    }
+}

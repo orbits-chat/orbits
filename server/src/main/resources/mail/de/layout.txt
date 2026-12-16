@@ -1,0 +1,4 @@
+{{{content}}}
+
+--
+{{product_name}} · {{public_url}}

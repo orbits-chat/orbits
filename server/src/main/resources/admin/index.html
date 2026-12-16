@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Admin console. Static, public API only (REST, JSON). Served with a strict CSP, so no inline script or style. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>orbits admin</title>
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="stylesheet" href="admin.css">
+<script type="module" src="admin.js"></script>
+</head>
+<body>
+<div id="login" class="login-page" hidden>
+  <div class="login-art">
+    <div class="brand" id="loginBrand"></div>
+    <div>
+      <h2 data-i18n>One place to run your orbits server.</h2>
+      <p data-i18n>People, workspaces, bots and apps, with every change going through the same API your clients use.</p>
+    </div>
+    <footer><a href="/source" target="_blank" rel="noopener" data-i18n>Source code</a> · AGPL-3.0</footer>
+  </div>
+  <div class="login-side">
+    <div id="loginLang"></div>
+    <form id="loginForm" class="login-form">
+      <h1 data-i18n>Sign in</h1>
+      <p data-i18n>Sign in with your orbits account. Server admins manage the server; workspace admins manage their workspaces.</p>
+      <div class="field"><label for="handle" data-i18n>Handle</label><input id="handle" autocomplete="username" required></div>
+      <div class="field"><label for="password" data-i18n>Password</label><input id="password" type="password" autocomplete="current-password" required></div>
+      <button class="btn primary" data-i18n>Sign in</button>
+      <div class="form-error" id="loginError" role="alert"></div>
+    </form>
+  </div>
+</div>
+<div id="app" hidden>
+  <aside id="sidebar"></aside>
+  <main id="main">
+    <header class="topbar">
+      <button id="menuButton" class="btn ghost icon" type="button"></button>
+      <nav class="crumbs" id="crumbs"></nav>
+      <div id="topLang"></div>
+    </header>
+    <div id="view"></div>
+  </main>
+</div>
+<div id="toasts" aria-live="polite"></div>
+</body>
+</html>

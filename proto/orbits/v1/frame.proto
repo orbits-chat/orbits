@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+import "orbits/v1/auth.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// One WebSocket frame from client to server (D3).
+message ClientFrame {
+  uint64 req_id = 1; // echoed in the response; 0 = fire and forget, the server sends no response (not even errors)
+  oneof op {
+    Auth auth = 10;               // must be the first frame
+    Send send = 11;
+    Sync sync = 12;
+    GetHistory get_history = 13;
+    MarkRead mark_read = 14;
+    Typing typing = 15;
+    SetPresence set_presence = 16;
+    CreateConversation create_conversation = 17;
+    ListConversations list_conversations = 18;
+    Redact redact = 19;
+    Ping ping = 20;
+    SubscribePresence subscribe_presence = 21;
+    AddMembers add_members = 22;
+    RemoveMember remove_member = 23;
+    UpdateConversation update_conversation = 24;
+    DeleteConversation delete_conversation = 25;
+    ListChannels list_channels = 26;
+    JoinChannel join_channel = 27;
+    GetThread get_thread = 28;
+    ListConversationMembers list_conversation_members = 29;
+
+    StreamStart stream_start = 30;
+    StreamDelta stream_delta = 31;
+    StreamEnd stream_end = 32;
+    StreamCancel stream_cancel = 33;
+
+    UploadKeyPackages upload_key_packages = 40;
+    ClaimKeyPackages claim_key_packages = 41;
+    SubmitCommit submit_commit = 42;
+    AckWelcomes ack_welcomes = 43;
+    PublishIdentityKey publish_identity_key = 44;
+    ListUserDevices list_user_devices = 45;
+    RequestJoin request_join = 46;
+  }
+}
+
+// One WebSocket frame from server to client. req_id = 0 for pushes.
+message ServerFrame {
+  uint64 req_id = 1;
+  oneof body {
+    Error error = 2;
+
+    // responses
+    Ready ready = 10;
+    SendResult send_result = 11;
+    Events events = 12;                 // Sync / GetHistory response, and live push
+    Conversations conversations = 13;
+    Pong pong = 14;
+    Ok ok = 15;
+    KeyPackages key_packages = 16;
+    Presences presences = 17;           // SubscribePresence response
+
+    // pushes
+    Typing typing = 20;
+    Presence presence = 21;
+    ReadState read_state = 22;
+    ConversationUpdated conversation_updated = 23;
+    StreamStart stream_start = 24;
+    StreamDelta stream_delta = 25;
+    StreamCancel stream_cancel = 26;    // forwarded to the streaming agent
+    MlsWelcome mls_welcome = 27;
+    ConversationRemoved conversation_removed = 28; // you left, were removed, or it was deleted
+    ProfileUpdated profile_updated = 29;           // a member of one of your workspaces changed their profile
+    ConversationMembers conversation_members = 30; // ListConversationMembers response
+    WorkspaceMemberJoined workspace_member_joined = 31; // to the workspace's members
+    WorkspaceMemberLeft workspace_member_left = 32;     // to the workspace's members, and the one who left
+    WorkspaceUpdated workspace_updated = 33;            // renamed
+    WorkspaceRemoved workspace_removed = 34;            // deleted: drop it and its conversations
+    UserDevices user_devices = 35;                      // ListUserDevices response
+    DeviceAdded device_added = 36;                      // docs/e2ee-devices.md
+    DeviceRemoved device_removed = 37;
+    JoinRequested join_requested = 38;
+  }
+}
+
+message Error {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    UNAUTHENTICATED = 1;
+    FORBIDDEN = 2;
+    NOT_FOUND = 3;
+    INVALID = 4;
+    RATE_LIMITED = 5;
+    EPOCH_CONFLICT = 6; // another commit won this epoch; resync and retry
+    INTERNAL = 7;
+  }
+  Code code = 1;
+  string message = 2;
+}
+
+message Ok {}
+message Ping {}
+message Pong {}
+
+message Auth {
+  string token = 1;          // session token or bot token
+  int64 device_id = 2;
+  uint32 protocol_version = 3; // 1
+}
+
+message Ready {
+  User user = 1;
+  int64 device_id = 2;
+  int64 server_time = 3;     // unix ms, for clock skew
+}
+
+// Append to the timeline. Body must match the conversation mode (plain vs ciphertext).
+message Send {
+  int64 conversation_id = 1;
+  uint64 client_msg_id = 2;
+  oneof body {
+    Plain plain = 3;
+    Ciphertext ciphertext = 4; // E2EE conversations: epoch must be the conversation's current mls_epoch
+  }
+  // E2EE only: uploads referenced inside the ciphertext. The server cannot read the attachments, so this list
+  // is how it binds them to the conversation for download access (and deletes them on Redact).
+  repeated int64 upload_ids = 5;
+  // E2EE only: the sender says this is a top-level message, so it counts in unread_count and previews. The server
+  // cannot check it and learns this one bit per event (D7). Plain conversations ignore it; the server knows.
+  bool counts_as_unread = 6;
+}
+
+message SendResult {
+  int64 conversation_id = 1;
+  int64 seq = 2;
+  int64 created_at = 3;
+}
+
+// Catch up after (re)connect. Server answers with Events, possibly in several frames.
+message Sync {
+  repeated Cursor cursors = 1;
+  message Cursor {
+    int64 conversation_id = 1;
+    int64 last_seq = 2;
+  }
+  uint32 limit_per_conversation = 2; // server caps; client pages with GetHistory
+}
+
+message GetHistory {
+  int64 conversation_id = 1;
+  int64 before_seq = 2;      // 0 = latest
+  uint32 limit = 3;
+  int64 around_seq = 4;      // jump to a message: about limit/2 events on each side of it (before_seq is ignored)
+}
+
+message Events {
+  repeated Event events = 1;
+  bool has_more = 2;         // older events exist (Sync: send again)
+  bool has_newer = 3;        // GetHistory around_seq: newer events exist
+}
+
+// A thread: its root, the replies, and the edits/deletes/reactions/actions that target them, oldest first.
+// Plain conversations only; E2EE clients find threads inside decrypted events themselves.
+message GetThread {
+  int64 conversation_id = 1;
+  int64 root_seq = 2;
+  int64 after_seq = 3;       // paging: events after this seq
+  uint32 limit = 4;          // default 100, at most 500
+}
+
+message MarkRead {
+  int64 conversation_id = 1;
+  int64 seq = 2;
+}
+
+// Pushed to the reader's own devices, and to other members only in conversations of up to 50 members.
+message ReadState {
+  int64 conversation_id = 1;
+  int64 user_id = 2;
+  int64 last_read_seq = 3;
+  uint32 unread_count = 4; // only in pushes to the reader's own devices: what is still unread after this mark
+}
+
+// Ephemeral (D5). Client sends without user_id; server fills it when fanning out to the other members.
+// The server drops a device's repeats within 2.5s per conversation (STOPPED always passes); clients expire it after 6s.
+message Typing {
+  int64 conversation_id = 1;
+  int64 user_id = 2;
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    TYPING = 1;
+    THINKING = 2;
+    TOOL_USE = 3;
+    UPLOADING = 4;
+    STOPPED = 5;
+  }
+  Kind kind = 3;
+  int64 thread_root_seq = 4;
+}
+
+enum PresenceStatus {
+  PRESENCE_STATUS_UNSPECIFIED = 0;
+  ONLINE = 1;
+  AWAY = 2;
+  OFFLINE = 3;
+}
+
+// ONLINE or AWAY. Without sessions a user is OFFLINE; the manual AWAY ends with the last session.
+message SetPresence {
+  PresenceStatus status = 1;
+}
+
+// Replaces the set of users whose presence changes this connection receives (pushed as Presence).
+// Presence is subscription-based so a connect does not fan out to every member of a large workspace.
+message SubscribePresence {
+  repeated int64 user_ids = 1; // at most 500; users sharing no workspace with the caller are ignored
+}
+
+message Presences {
+  repeated Presence presences = 1; // current status of the subscribed users
+}
+
+message Presence {
+  int64 user_id = 1;
+  PresenceStatus status = 2;
+}
+
+// A DM is one per pair of people in a workspace (and per e2ee setting): asking again returns the existing DM as long
+// as both are still in it, so clients can simply "open the DM with X".
+message CreateConversation {
+  Conversation.Kind kind = 1;
+  string name = 2;
+  repeated int64 member_ids = 3; // must be members of the workspace
+  bool e2ee = 4;
+  int64 workspace_id = 5;        // CHANNEL needs channels:create (D10)
+}
+
+// Your conversations, most recently active first, with your unread_count and a last_message preview.
+message ListConversations {
+  int64 workspace_id = 1; // 0 = every workspace you are in
+  string cursor = 2;      // next_cursor from the previous page
+  uint32 limit = 3;       // default 100, at most 500
+}
+
+// The members of a conversation you are in, by user id. Conversation.member_ids is only filled for small
+// conversations; use this for the rest (e.g. to add every device to an E2EE group).
+message ListConversationMembers {
+  int64 conversation_id = 1;
+  int64 after_id = 2;
+  uint32 limit = 3; // default 500, at most 1000
+}
+
+message ConversationMembers {
+  repeated int64 user_ids = 1;
+  int64 next_after_id = 2; // 0 when there is nothing more
+}
+
+// Adds workspace members to a GROUP or CHANNEL you are in (not a DM). Each new member is a Membership event.
+// E2EE: the server membership changes; a member must still commit the MLS Add for their devices.
+message AddMembers {
+  int64 conversation_id = 1;
+  repeated int64 user_ids = 2;
+}
+
+// Yourself = leave (any kind). Someone else = remove, which needs channels:manage. A Membership event either way.
+message RemoveMember {
+  int64 conversation_id = 1;
+  int64 user_id = 2;
+}
+
+// Only the fields that are set change. topic: any member. name and archived: any member of a GROUP,
+// channels:manage for a CHANNEL; a DM has no name. An archived conversation refuses new events.
+message UpdateConversation {
+  int64 conversation_id = 1;
+  optional string name = 2;
+  optional string topic = 3;
+  optional bool archived = 4;
+}
+
+// Deletes the conversation, its events and its files. Needs channels:manage.
+message DeleteConversation {
+  int64 conversation_id = 1;
+}
+
+// Browse the workspace's channels (kind CHANNEL, not archived), joined or not. Answered with Conversations whose
+// member_ids are left empty (see member_count). Paged by id.
+message ListChannels {
+  int64 workspace_id = 1;
+  string query = 2;          // matches anywhere in the name, case-insensitive
+  int64 after_id = 3;
+  uint32 limit = 4;          // default 50, at most 200
+}
+
+// Join a channel of your workspace. Not for GROUP (invite only) or E2EE channels (a member must add you via MLS).
+message JoinChannel {
+  int64 conversation_id = 1;
+}
+
+message ConversationRemoved {
+  int64 conversation_id = 1;
+}
+
+message ProfileUpdated {
+  int64 workspace_id = 1;
+  int64 user_id = 2;
+  Profile profile = 3;
+}
+
+message Conversations {
+  repeated Conversation conversations = 1;
+  string next_cursor = 2; // ListConversations: empty when there is nothing more
+}
+
+// The shared state of a conversation. Viewer-specific fields (last_read_seq, unread_count, last_message) are not
+// set here: keep yours from ListConversations and your own events.
+message ConversationUpdated {
+  Conversation conversation = 1;
+}
+
+// Wipes the stored body of an event the caller sent (or, with messages:moderate, anyone's) and deletes its
+// uploads. In E2EE conversations clients send an encrypted MessageDeleted for the meaning and Redact to make the
+// server forget the ciphertext. MLS commits cannot be redacted.
+message Redact {
+  int64 conversation_id = 1;
+  int64 seq = 2;
+}
+
+// ---- Agent streaming (D8). Deltas are ephemeral; StreamEnd persists the final message.
+// Start -> Delta* -> End over one WebSocket. Send deltas with req_id 0. A stream dies with its connection or after
+// 5 minutes without a delta; members then get StreamCancel with user_id 0.
+
+message StreamStart {
+  int64 conversation_id = 1;
+  uint64 stream_id = 2;      // chosen by the agent, unique per conversation
+  int64 thread_root_seq = 3;
+  int64 sender_id = 4;       // filled by server on push
+}
+
+message StreamDelta {
+  int64 conversation_id = 1;
+  uint64 stream_id = 2;
+  oneof body {
+    string text = 3;            // appended to the text so far; at most 4 KiB per delta
+    Ciphertext ciphertext = 4;  // E2EE: decrypts to the UTF-8 text delta
+  }
+  int64 sender_id = 5;
+}
+
+// Answered with SendResult like a Send. The server sets final's MessagePosted.stream_id so clients can swap the
+// streamed text for the stored message. Allowed after a cancel, to keep the partial answer.
+message StreamEnd {
+  uint64 stream_id = 1;
+  Send final = 2;
+}
+
+// Any member may cancel. Pushed to all members (the agent should stop and may StreamEnd the partial text).
+message StreamCancel {
+  int64 conversation_id = 1;
+  uint64 stream_id = 2;
+  int64 user_id = 3;         // who cancelled, filled by server; 0 = the stream died (agent gone or idle)
+}
+
+// ---- E2EE delivery service (D7). The server treats MLS bytes as opaque.
+// Flow: devices upload KeyPackages; a member claims one per device of the users to add, creates the MLS Commit
+// and Welcome locally, and submits them. The server orders commits (one per epoch), stores the commit as a
+// timeline event and keeps the Welcome in each new device's mailbox until that device acknowledges it.
+
+// From the calling device. At most 100 per call and 200 outstanding per device, each at most 16 KiB.
+message UploadKeyPackages {
+  repeated bytes key_packages = 1;
+  bytes last_resort = 2; // optional; handed out when the others run out and never consumed (RFC 9420 16.8)
+}
+
+// For users who share a workspace with the caller: one KeyPackage per signed-in device, consumed.
+// Devices with nothing to hand out are left out.
+message ClaimKeyPackages {
+  repeated int64 user_ids = 1; // at most 100
+}
+
+message KeyPackages {
+  repeated DeviceKeyPackage items = 1;
+  message DeviceKeyPackage {
+    int64 user_id = 1;
+    int64 device_id = 2;
+    bytes key_package = 3;
+  }
+}
+
+// Accepted only if commit.epoch is the conversation's current mls_epoch; the epoch then moves up by one.
+// A loser gets EPOCH_CONFLICT, applies the winning commit from the timeline, and retries. Answered with SendResult.
+message SubmitCommit {
+  int64 conversation_id = 1;
+  uint64 client_msg_id = 2;
+  MlsCommit commit = 3;
+  bytes welcome = 4;                     // optional, for added devices
+  repeated int64 welcome_device_ids = 5; // must be devices of conversation members
+}
+
+// Pushed live, and again after every Auth until acknowledged.
+message MlsWelcome {
+  int64 conversation_id = 1;
+  bytes welcome = 2;
+  int64 id = 3;
+  uint64 epoch = 4; // the epoch the welcome joins at
+}
+
+message AckWelcomes {
+  repeated int64 ids = 1;
+}
+
+message WorkspaceMemberJoined {
+  int64 workspace_id = 1;
+  Member member = 2;          // email only filled where the recipient may see it: never in this push
+}
+
+message WorkspaceMemberLeft {
+  int64 workspace_id = 1;
+  int64 user_id = 2;
+}
+
+message WorkspaceUpdated {
+  int64 workspace_id = 1;
+  string name = 2;
+}
+
+message WorkspaceRemoved {
+  int64 workspace_id = 1;
+}
+
+// ---- E2EE devices (docs/e2ee-devices.md). MLS members are devices; these let members see, verify and add them.
+
+// From the calling device, once: the MLS signature public key it uses in every KeyPackage (Ed25519: 32 bytes). A
+// device's identity never changes: a different key later is refused (INVALID); a reinstall is a new device.
+// The first publish pushes DeviceAdded to the user's devices and the members of their E2EE conversations.
+message PublishIdentityKey {
+  bytes signature_key = 1;
+}
+
+// Signed-in devices of users who share a workspace with the caller (as ClaimKeyPackages), consuming nothing.
+// Clients compare it with their groups' leaves, and call it after Auth to catch up on what they missed offline.
+message ListUserDevices {
+  repeated int64 user_ids = 1; // at most 100
+}
+
+message UserDevices {
+  repeated UserDevice devices = 1;
+  message UserDevice {
+    int64 user_id = 1;
+    int64 device_id = 2;
+    int64 created_at = 3;
+    bytes signature_key = 4;  // empty until the device published one
+    uint32 key_packages = 5;  // fresh KeyPackages left (0: only the last-resort one, or none)
+  }
+}
+
+// Pushed to the user's own devices and to every member of an E2EE conversation the user is in.
+message DeviceAdded {
+  int64 user_id = 1;
+  int64 device_id = 2;
+  bytes signature_key = 3;
+}
+
+// The device signed out (logout, device removal, password change or reset, suspension, account deletion, idle
+// expiry). Its KeyPackages, Welcomes and join requests are gone; a remaining member commits the MLS Remove.
+// Sent for devices that had published an identity key, to the same audience as DeviceAdded.
+message DeviceRemoved {
+  int64 user_id = 1;
+  int64 device_id = 2;
+}
+
+// From a device of a member of an E2EE conversation that is not in its MLS group (new, or lost its state).
+// Answered with Ok. Pushed as JoinRequested to the members' devices (the requesting device ignores its own), and
+// again after every Auth until a SubmitCommit carries this device in welcome_device_ids or the device signs out.
+message RequestJoin {
+  int64 conversation_id = 1;
+}
+
+message JoinRequested {
+  int64 conversation_id = 1;
+  int64 user_id = 2;
+  int64 device_id = 3;
+}

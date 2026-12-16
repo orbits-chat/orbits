@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
+
+// REST endpoints for accounts and workspaces (D10). Authenticated calls send `Authorization: Bearer <token>`.
+// Bodies and responses are these messages as protobuf or JSON; Ok means an empty body.
+//
+//   POST   /v1/auth/signup                               SignupRequest   -> AuthResult
+//   POST   /v1/auth/login                                LoginRequest    -> AuthResult
+//   POST   /v1/auth/logout                                               -> Ok   (revokes this device)
+//   GET    /v1/me                                                        -> Me
+//   PUT    /v1/me                                        UpdateMe        -> Me
+//   PUT    /v1/me/password                               ChangePassword  -> Ok   (signs out your other devices)
+//   POST   /v1/me/email/verification                                     -> Ok   (sends the verification mail again)
+//   DELETE /v1/me                                        DeleteAccount   -> Ok   (admin.proto)
+//   GET    /v1/auth/verify-email?token=    (no auth, the link in the mail) -> an HTML page
+//   POST   /v1/auth/password-reset         (no auth) PasswordResetRequest -> Ok (always, so it reveals no accounts)
+//   POST   /v1/auth/password-reset/confirm (no auth) PasswordResetConfirm -> Ok (signs out every device)
+//   Mail features need SMTP (ORBITS_SMTP_*); without it emails stay unverified and admins reset passwords.
+//   GET    /v1/users/{id}                  shares a workspace            -> User
+//   GET    /v1/users/by-handle/{handle}    shares a workspace            -> User
+//   GET    /v1/devices                                                   -> Devices
+//   DELETE /v1/devices/{id}                                              -> Ok   (also drops its push registration)
+//   (push registration and notification settings: notify.proto)
+//   PUT    /v1/users/{id}/password             server:admin  SetPassword -> Ok   (also revokes the user's sessions)
+//   PUT    /v1/users/{id}/scopes               server:admin  SetScopes   -> Ok
+//   POST   /v1/workspaces                      server:admin* CreateWorkspace -> Workspace
+//   GET    /v1/workspaces                                                -> Workspaces (the caller's)
+//   PUT    /v1/workspaces/{id}                 workspace:admin UpdateWorkspace -> Workspace
+//   DELETE /v1/workspaces/{id}                 workspace:admin DeleteWorkspace -> Ok (everything in it goes)
+//   POST   /v1/workspaces/{id}/invites         members:invite CreateInvite -> Invite
+//   GET    /v1/workspaces/{id}/invites         members:invite            -> Invites (live invites; codes are not stored)
+//   DELETE /v1/workspaces/{id}/invites/{iid}   members:invite            -> Ok
+//   POST   /v1/invites/{code}/accept                                     -> Workspace
+//   GET    /v1/workspaces/{id}/members?query=&limit=&after_id=  member  -> Members (query: handle, profile or display name)
+//   GET    /v1/workspaces/{id}/members/{uid}   member                    -> Member
+//   PUT    /v1/workspaces/{id}/profile         member  UpdateProfile     -> Member (your profile in that workspace)
+//   DELETE /v1/workspaces/{id}/members/{uid}   members:remove (or self)  -> Ok
+//   PUT    /v1/workspaces/{id}/members/{uid}/scopes  workspace:admin SetScopes -> Ok
+//   POST   /v1/uploads                                   CreateUpload -> UploadTicket  (upload.proto)
+//   GET    /v1/uploads/{id}                uploader or conversation member -> FileUrl
+//   POST   /v1/workspaces/{id}/bots          workspace:admin CreateBot -> BotCreated   (bot.proto)
+//   GET    /v1/workspaces/{id}/bots          member                    -> Bots
+//   POST   /v1/workspaces/{id}/bots/{uid}/token  workspace:admin       -> BotCreated (new token and secret)
+//   DELETE /v1/workspaces/{id}/bots/{uid}    workspace:admin           -> Ok
+//   POST   /v1/rpc                           any token  ClientFrame    -> ServerFrame (WebSocket ops over HTTP)
+//
+// * any account when the server allows open workspace creation.
+
+// Allowed for the first account, with a valid invite, or when the server allows open signup.
+message SignupRequest {
+  string handle = 1;       // [a-z0-9_.-]{2,32}, unique per server
+  string display_name = 2;
+  string password = 3;     // 8..256 chars
+  string device_name = 4;
+  string email = 5;        // required, unique per server
+  string invite_code = 6;  // joins that workspace
+  string locale = 7;       // "en", "ko", "ja" or "de" for mail and notifications; empty = from Accept-Language, else the server's
+}
+
+// Every login creates a new device.
+message LoginRequest {
+  string handle = 1;
+  string password = 2;
+  string device_name = 3;
+}
+
+message AuthResult {
+  string token = 1;        // send in Auth.token on the WebSocket, or as a Bearer token
+  User user = 2;
+  int64 device_id = 3;
+}
+
+message Me {
+  User user = 1;
+  string email = 2;
+  bool email_verified = 3;
+  repeated string scopes = 4; // server scopes
+  string locale = 5;          // the language of mail and notifications for this account
+}
+
+message Device {
+  int64 id = 1;
+  string name = 2;
+  int64 created_at = 3;
+  int64 last_used_at = 4;  // updated at most hourly
+  bool current = 5;
+  string push_channel = 6; // registered push channel (WEB_PUSH, APNS, ...), empty if none
+}
+
+message Devices {
+  repeated Device devices = 1;
+}
+
+message SetPassword {
+  string password = 1;
+}
+
+// Replaces the whole set. Unknown scopes are rejected.
+message SetScopes {
+  repeated string scopes = 1;
+}
+
+message Workspace {
+  int64 id = 1;
+  string name = 2;
+  int64 created_at = 3;
+  repeated string scopes = 4; // the caller's workspace scopes
+}
+
+message Workspaces {
+  repeated Workspace workspaces = 1;
+}
+
+message CreateWorkspace {
+  string name = 1;
+}
+
+message CreateInvite {
+  uint32 max_uses = 1;           // 0 = unlimited
+  uint32 expires_in_seconds = 2; // 0 = 7 days; at most 30 days
+}
+
+// The code is shown once; the server stores only its hash.
+message Invite {
+  string code = 1;
+  int64 workspace_id = 2;
+  uint32 max_uses = 3;
+  int64 expires_at = 4;
+}
+
+message Member {
+  User user = 1;
+  string email = 2;           // only for workspace and server admins
+  repeated string scopes = 3;
+  int64 joined_at = 4;
+  Profile profile = 5;        // this workspace's profile
+}
+
+// A user's profile in one workspace. Empty display_name means: use User.display_name.
+message Profile {
+  string display_name = 1;    // at most 64 chars; searchable and mentionable like the handle
+  string title = 2;           // at most 100 chars
+  int64 avatar_upload_id = 3; // an image upload of yours; readable by everyone who shares a workspace with you
+  int64 updated_at = 4;
+}
+
+// Fields left unset do not change.
+message UpdateProfile {
+  optional string display_name = 1;
+  optional string title = 2;
+  optional int64 avatar_upload_id = 3; // 0 clears it
+}
+
+message UpdateMe {
+  optional string display_name = 1; // the global name, used where no workspace profile name is set
+  optional string locale = 2;       // "en", "ko", "ja" or "de"; "" = the server's default
+}
+
+message ChangePassword {
+  string current_password = 1;
+  string new_password = 2;
+}
+
+message Members {
+  repeated Member members = 1;
+}
+
+message PasswordResetRequest {
+  string email = 1;
+}
+
+message PasswordResetConfirm {
+  string token = 1;        // from the link in the mail; single use, one hour
+  string new_password = 2;
+}
+
+message UpdateWorkspace {
+  optional string name = 1;
+}
+
+// The workspace name, typed again, so a workspace is not deleted by accident.
+message DeleteWorkspace {
+  string confirm_name = 1;
+}
+
+message InviteInfo {
+  string id = 1;              // stable id for revoking (not the code)
+  int64 created_by = 2;
+  uint32 max_uses = 3;        // 0 = unlimited
+  uint32 uses = 4;
+  int64 expires_at = 5;
+  int64 created_at = 6;
+}
+
+message Invites {
+  repeated InviteInfo invites = 1;
+}

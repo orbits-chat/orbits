@@ -1,0 +1,357 @@
+package me.startupme.orbits
+
+import com.google.protobuf.ByteString
+import io.ktor.http.HttpMethod
+import io.ktor.server.testing.ApplicationTestBuilder
+import me.startupme.orbits.db.tables.records.PushRegistrationsRecord
+import me.startupme.orbits.proto.v1.AuthResult
+import me.startupme.orbits.proto.v1.BadgeMode
+import me.startupme.orbits.proto.v1.Block
+import me.startupme.orbits.proto.v1.BotCreated
+import me.startupme.orbits.proto.v1.Button
+import me.startupme.orbits.proto.v1.Ciphertext
+import me.startupme.orbits.proto.v1.ClientFrame
+import me.startupme.orbits.proto.v1.Content
+import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.CreateBot
+import me.startupme.orbits.proto.v1.CreateConversation
+import me.startupme.orbits.proto.v1.DoNotDisturb
+import me.startupme.orbits.proto.v1.ListConversations
+import me.startupme.orbits.proto.v1.LoginRequest
+import me.startupme.orbits.proto.v1.MarkRead
+import me.startupme.orbits.proto.v1.Mention
+import me.startupme.orbits.proto.v1.MessageDeleted
+import me.startupme.orbits.proto.v1.MessageEdited
+import me.startupme.orbits.proto.v1.MessagePosted
+import me.startupme.orbits.proto.v1.MlsCommit
+import me.startupme.orbits.proto.v1.NotificationLevel
+import me.startupme.orbits.proto.v1.NotificationSettings
+import me.startupme.orbits.proto.v1.Ok
+import me.startupme.orbits.proto.v1.Plain
+import me.startupme.orbits.proto.v1.PresenceStatus
+import me.startupme.orbits.proto.v1.PushPayload.Kind
+import me.startupme.orbits.proto.v1.PushPayload
+import me.startupme.orbits.proto.v1.PushRegistration
+import me.startupme.orbits.proto.v1.Reaction
+import me.startupme.orbits.proto.v1.Send
+import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.SetPresence
+import me.startupme.orbits.proto.v1.SetScopes
+import me.startupme.orbits.proto.v1.SubmitCommit
+import me.startupme.orbits.proto.v1.UpdateNotificationSettings
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** P1 step 2: who gets which push (docs/notifications.md). Senders are faked; step 3 sends for real. */
+class NotifierTest {
+    private val ids = AtomicLong(60_000)
+
+    class Recorder : PushDispatcher {
+        private val sent = ConcurrentLinkedQueue<Triple<Long, Long, PushPayload>>() // user, device, payload
+        override suspend fun deliver(reg: PushRegistrationsRecord, payload: PushPayload): PushDelivery.Result {
+            sent.add(Triple(reg.userId, reg.deviceId, payload))
+            return PushDelivery.Result.OK
+        }
+        /** Everything sent since the last call, after queued decisions finished: per user, their devices and the payload. */
+        suspend fun take(): List<Pair<Set<Long>, PushPayload>> {
+            currentServices!!.notifier.drain()
+            return generateSequence { sent.poll() }.toList().groupBy({ it.first to it.third }, { it.second })
+                .map { (key, devices) -> devices.toSet() to key.second }
+        }
+    }
+
+    private val settings = Settings(webhookAllowPrivate = true) // fake push endpoints without DNS
+
+    private suspend fun ApplicationTestBuilder.registerPush(who: AuthResult) =
+        rest(HttpMethod.Put, "/v1/devices/current/push", who.token, PushRegistration.newBuilder().setChannel(PushRegistration.Channel.WEB_PUSH)
+            .setAddress("https://push.example.invalid/${who.deviceId}").build()).parse(Ok.newBuilder())
+
+    /** Over HTTP, so the sender has no WebSocket and stays "inactive" (i.e. can receive pushes). */
+    private suspend fun ApplicationTestBuilder.rpc(who: AuthResult, f: ClientFrame.Builder) =
+        rest(HttpMethod.Post, "/v1/rpc", who.token, f.setReqId(1).build()).parse(ServerFrame.newBuilder()).build()
+
+    private fun create(t: Team, kind: Conversation.Kind, members: List<Long>, name: String = "", e2ee: Boolean = false) = ClientFrame.newBuilder()
+        .setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id).setKind(kind).addAllMemberIds(members).setName(name).setE2Ee(e2ee))
+
+    private fun post(conv: Long, text: String, thread: Long = 0, mentions: List<Mention> = emptyList(), blocks: List<Block> = emptyList()) = ClientFrame.newBuilder().setSend(
+        Send.newBuilder().setConversationId(conv).setClientMsgId(ids.incrementAndGet()).setPlain(Plain.newBuilder().setMessage(MessagePosted.newBuilder()
+            .setThreadRootSeq(thread).setContent(Content.newBuilder().setText(text).addAllMentions(mentions).addAllBlocks(blocks)))))
+
+    private fun mention(user: Long) = Mention.newBuilder().setUserId(user).setOffset(0).setLength(1).build()
+
+    @Test
+    fun `DMs are one per pair, and message pushes wait and are dropped if read meanwhile`() {
+        val rec = Recorder()
+        orbitsTest(Settings(webhookAllowPrivate = true, pushDelaySeconds = 60), rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val dm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            assertEquals(dm, rpc(bob, create(t, Conversation.Kind.DM, listOf(alice.user.id))).conversations.getConversations(0).id) // the same DM
+            val secret = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id), e2ee = true)).conversations.getConversations(0).id
+            assertTrue(secret != dm) // E2EE is a separate DM
+
+            val s = currentServices!!
+            suspend fun due() { s.outbox.drain(); s.db.tx { it.update(me.startupme.orbits.db.Tables.OUTBOX).set(me.startupme.orbits.db.Tables.OUTBOX.DUE_AT, 0L).execute() } }
+            val first = rpc(alice, post(dm, "lunch?")).sendResult.seq
+            assertEquals(0, rec.take().size) // waiting
+            rpc(bob, ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(dm).setSeq(first)))
+            due()
+            assertEquals(0, rec.take().size) // read on another device meanwhile: never sent
+
+            rpc(alice, post(dm, "one"))
+            rpc(alice, post(dm, "two"))
+            due()
+            val pushed = rec.take().map { it.second }
+            assertEquals(listOf("one", "two"), pushed.map { it.body }.sorted())
+            assertTrue(pushed.all { it.badge == 2 }) // refreshed when sent, not when decided
+
+            rpc(bob, ClientFrame.newBuilder().setRemoveMember(me.startupme.orbits.proto.v1.RemoveMember.newBuilder().setConversationId(dm).setUserId(bob.user.id)))
+            assertTrue(rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id != dm) // bob left: a new DM
+        }
+    }
+
+    @Test
+    fun `pushes are in the recipient's language`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            rest(HttpMethod.Put, "/v1/me", bob.token, me.startupme.orbits.proto.v1.UpdateMe.newBuilder().setLocale("ko").build()).parse(me.startupme.orbits.proto.v1.Me.newBuilder())
+            registerPush(bob)
+            val channel = rpc(alice, create(t, Conversation.Kind.CHANNEL, emptyList(), "dev")).conversations.getConversations(0).id
+            rpc(alice, ClientFrame.newBuilder().setAddMembers(me.startupme.orbits.proto.v1.AddMembers.newBuilder().setConversationId(channel).addUserIds(bob.user.id)))
+            val push = rec.take().first { it.second.kind == Kind.ADDED_TO_CONVERSATION }.second
+            assertEquals(Kind.ADDED_TO_CONVERSATION, push.kind)
+            assertEquals("#dev에 추가됨", push.title)
+            assertEquals("alice님이 나를 추가했습니다", push.body)
+        }
+    }
+
+    @Test
+    fun `DMs notify with a preview, and not while the recipient is active`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val dm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            rpc(alice, post(dm, "hi bob"))
+            val (devices, push) = rec.take().single()
+            assertEquals(setOf(bob.deviceId), devices)
+            assertEquals(Kind.MESSAGE, push.kind)
+            assertEquals("alice", push.title)
+            assertEquals("hi bob", push.body)
+            assertEquals(1, push.badge)
+            assertEquals("c:$dm", push.collapseKey)
+
+            val (b, _) = connect(bob.token) // bob is now looking
+            rpc(alice, post(dm, "again"))
+            assertEquals(0, rec.take().size)
+            b.request(ClientFrame.newBuilder().setSetPresence(SetPresence.newBuilder().setStatus(PresenceStatus.AWAY)))
+            rpc(alice, post(dm, "and again"))
+            assertEquals(3, rec.take().single().second.badge)
+        }
+    }
+
+    @Test
+    fun `channels follow levels, mentions and @channel`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob", "carol")
+            val (alice, bob, carol) = Triple(t["alice"], t["bob"], t["carol"])
+            registerPush(bob); registerPush(carol)
+            val ch = rpc(alice, create(t, Conversation.Kind.CHANNEL, listOf(bob.user.id, carol.user.id), "general")).conversations.getConversations(0).id
+            rec.take()
+            rpc(alice, post(ch, "hello all"))
+            assertEquals(0, rec.take().size) // channels default to mentions only
+
+            rpc(alice, post(ch, "@bob look", mentions = listOf(mention(bob.user.id))))
+            val m = rec.take().single()
+            assertEquals(setOf(bob.deviceId), m.first)
+            assertEquals(Kind.MENTION, m.second.kind)
+            assertTrue(m.second.highPriority)
+            assertEquals("alice in #general", m.second.title)
+
+            rpc(alice, post(ch, "@channel standup", mentions = listOf(Mention.newBuilder().setChannel(true).build())))
+            assertEquals(setOf(bob.deviceId, carol.deviceId), rec.take().flatMap { it.first }.toSet())
+
+            rest(HttpMethod.Put, "/v1/notification-settings", carol.token, UpdateNotificationSettings.newBuilder().putConversations(ch, NotificationLevel.ALL).build())
+                .parse(NotificationSettings.newBuilder())
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().putConversations(ch, NotificationLevel.NOTHING).build())
+                .parse(NotificationSettings.newBuilder())
+            rpc(alice, post(ch, "@bob plain for carol", mentions = listOf(mention(bob.user.id))))
+            val only = rec.take().single()
+            assertEquals(setOf(carol.deviceId), only.first) // bob muted it; carol wants everything
+            assertEquals(Kind.MESSAGE, only.second.kind)
+        }
+    }
+
+    @Test
+    fun `thread replies, reactions and mentions added by edits`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob", "carol")
+            val (alice, bob, carol) = Triple(t["alice"], t["bob"], t["carol"])
+            registerPush(bob); registerPush(carol)
+            val ch = rpc(alice, create(t, Conversation.Kind.CHANNEL, listOf(bob.user.id, carol.user.id), "eng")).conversations.getConversations(0).id
+            val root = rpc(bob, post(ch, "proposal")).sendResult.seq
+            rec.take()
+            rpc(alice, post(ch, "+1", thread = root))
+            val reply = rec.take().single()
+            assertEquals(setOf(bob.deviceId), reply.first) // carol is not in the thread
+            assertEquals(Kind.THREAD_REPLY, reply.second.kind)
+
+            val react = ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(ch).setClientMsgId(ids.incrementAndGet())
+                .setPlain(Plain.newBuilder().setReaction(Reaction.newBuilder().setTargetSeq(root).setEmoji("👍"))))
+            rpc(alice, react)
+            assertEquals(0, rec.take().size) // reactions are off by default
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setReactions(true).build()).parse(NotificationSettings.newBuilder())
+            rpc(alice, react.apply { sendBuilder.clientMsgId = ids.incrementAndGet() })
+            assertEquals("reacted 👍 to your message", rec.take().single().second.body)
+
+            val mine = rpc(alice, post(ch, "draft")).sendResult.seq
+            fun edit(mentions: List<Mention>) = ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(ch).setClientMsgId(ids.incrementAndGet())
+                .setPlain(Plain.newBuilder().setEdit(MessageEdited.newBuilder().setTargetSeq(mine).setContent(Content.newBuilder().setText("c: draft").addAllMentions(mentions)))))
+            rpc(alice, edit(listOf(mention(carol.user.id))))
+            assertEquals(setOf(carol.deviceId) to Kind.MENTION, rec.take().single().let { it.first to it.second.kind })
+            rpc(alice, edit(listOf(mention(carol.user.id))))
+            assertEquals(0, rec.take().size) // she was already mentioned
+        }
+    }
+
+    @Test
+    fun `bots asking for a choice, E2EE content-free pushes, and hidden previews`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val bot = rest(HttpMethod.Post, "/v1/workspaces/${t.workspace.id}/bots", alice.token, CreateBot.newBuilder().setHandle("deployer").build())
+                .parse(BotCreated.newBuilder()).build()
+            val botAuth = AuthResult.newBuilder().setToken(bot.token).setUser(bot.bot.user).build()
+            val dm = rpc(botAuth, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            rpc(botAuth, post(dm, "Deploy?", blocks = listOf(Block.newBuilder().setButton(Button.newBuilder().setActionId("ok").setLabel("Yes")).build())))
+            assertEquals(Kind.ACTION_REQUIRED, rec.take().single().second.kind)
+
+            val secret = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id), e2ee = true)).conversations.getConversations(0).id
+            rpc(alice, ClientFrame.newBuilder().setSubmitCommit(SubmitCommit.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
+                .setCommit(MlsCommit.newBuilder().setEpoch(0).setCommit(ByteString.copyFromUtf8("c")))))
+            fun cipher(message: Boolean) = ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
+                .setCountsAsUnread(message).setCiphertext(Ciphertext.newBuilder().setEpoch(1).setMlsMessage(ByteString.copyFromUtf8("x"))))
+            rec.take()
+            rpc(alice, cipher(message = true))
+            val e2ee = rec.take().single().second
+            assertTrue(e2ee.e2Ee)
+            assertEquals("", e2ee.title)
+            assertEquals("", e2ee.body)
+            rpc(alice, cipher(message = false)) // e.g. an encrypted reaction
+            assertEquals(0, rec.take().size)
+
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setHidePreviews(true).build()).parse(NotificationSettings.newBuilder())
+            val plainDm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            rpc(alice, post(plainDm, "private"))
+            assertEquals("" to "", rec.take().single().second.let { it.title to it.body })
+        }
+    }
+
+    @Test
+    fun `pause and do-not-disturb hold pushes back`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val dm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            suspend fun update(f: UpdateNotificationSettings.Builder.() -> Unit) =
+                rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().apply(f).build()).parse(NotificationSettings.newBuilder())
+
+            update { pausedUntil = now() + 60_000 }
+            rpc(alice, post(dm, "paused"))
+            assertEquals(0, rec.take().size)
+            update { pausedUntil = 0 }
+
+            val utc = ZonedDateTime.now(ZoneOffset.UTC)
+            val minute = utc.hour * 60 + utc.minute
+            update { dnd = DoNotDisturb.newBuilder().setEnabled(true).setStartMinute((minute + 1439) % 1440).setEndMinute((minute + 2) % 1440).setTimeZone("UTC").build() }
+            rpc(alice, post(dm, "night"))
+            assertEquals(0, rec.take().size)
+            update { dnd = DoNotDisturb.getDefaultInstance() }
+            rpc(alice, post(dm, "morning"))
+            assertEquals(1, rec.take().size)
+        }
+    }
+
+    @Test
+    fun `retracts, read on another device, new devices, added and scope changes`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val second = rest(HttpMethod.Post, "/v1/auth/login", body = LoginRequest.newBuilder().setHandle("bob").setPassword(PASSWORD).setDeviceName("bob tablet").build())
+                .parse(AuthResult.newBuilder()).build()
+            val signIn = rec.take().single()
+            assertEquals(setOf(bob.deviceId), signIn.first) // the new device itself is not told
+            assertEquals(Kind.NEW_DEVICE, signIn.second.kind)
+            assertTrue(signIn.second.body.contains("bob tablet"))
+            registerPush(second)
+
+            val group = rpc(alice, create(t, Conversation.Kind.GROUP, listOf(bob.user.id))).conversations.getConversations(0).id
+            val seq = rpc(alice, post(group, "oops")).sendResult.seq
+            rec.take()
+            rpc(alice, ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(group).setClientMsgId(ids.incrementAndGet())
+                .setPlain(Plain.newBuilder().setDelete(MessageDeleted.newBuilder().setTargetSeq(seq)))))
+            val retract = rec.take().single { it.first.contains(bob.deviceId) }.second
+            assertEquals(Kind.RETRACT, retract.kind)
+            assertTrue(retract.silent)
+
+            rpc(alice, post(group, "unread one"))
+            rec.take()
+            rpc(bob, ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(group).setSeq(99)))
+            val read = rec.take().single()
+            assertEquals(setOf(second.deviceId), read.first) // only bob's other device
+            assertEquals(Kind.READ, read.second.kind)
+            assertEquals(0, read.second.badge)
+
+            val channel = rpc(alice, create(t, Conversation.Kind.CHANNEL, emptyList(), "ops")).conversations.getConversations(0).id
+            rpc(alice, ClientFrame.newBuilder().setAddMembers(me.startupme.orbits.proto.v1.AddMembers.newBuilder().setConversationId(channel).addUserIds(bob.user.id)))
+            val added = rec.take().first { it.second.kind == Kind.ADDED_TO_CONVERSATION }.second
+            assertEquals("Added to #ops", added.title)
+
+            rest(HttpMethod.Put, "/v1/workspaces/${t.workspace.id}/members/${bob.user.id}/scopes", alice.token, SetScopes.getDefaultInstance()).parse(Ok.newBuilder())
+            val scopes = rec.take().single().second
+            assertEquals(Kind.SCOPES_CHANGED, scopes.kind)
+            assertTrue(scopes.silent)
+        }
+    }
+
+    @Test
+    fun `badge modes and mention counts`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val dm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            val ch = rpc(alice, create(t, Conversation.Kind.CHANNEL, listOf(bob.user.id), "general")).conversations.getConversations(0).id
+            rpc(alice, post(ch, "noise"))
+            rpc(alice, post(ch, "@bob", mentions = listOf(mention(bob.user.id))))
+            rpc(alice, post(dm, "dm"))
+            assertEquals(2, rec.take().last().second.badge) // DMs and mentions: 1 DM + 1 mention
+
+            val listed = rpc(bob, ClientFrame.newBuilder().setListConversations(ListConversations.getDefaultInstance())).conversations.conversationsList
+            assertEquals(1, listed.single { it.id == ch }.mentionCount)
+            assertEquals(2, listed.single { it.id == ch }.unreadCount)
+
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setBadge(BadgeMode.ALL_UNREAD).build()).parse(NotificationSettings.newBuilder())
+            rpc(alice, post(dm, "dm 2"))
+            assertEquals(4, rec.take().single().second.badge) // everything unread: 2 in the channel + 2 DMs
+        }
+    }
+}

@@ -1,0 +1,7 @@
+자리를 비운 동안:
+
+{{#items}}
+• {{.}}
+{{/items}}
+
+{{product_name}} 열기: {{{public_url}}}

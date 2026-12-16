@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Push registration and notification settings (docs/notifications.md, D12). REST, Bearer token:
+//
+//   PUT    /v1/devices/current/push        PushRegistration -> Ok   (this device; replaces any earlier one)
+//   DELETE /v1/devices/current/push                         -> Ok
+//   GET    /v1/notification-settings                        -> NotificationSettings
+//   PUT    /v1/notification-settings       UpdateNotificationSettings -> NotificationSettings
+//   GET    /v1/push/vapid-public-key       (no auth)         -> VapidKey (the applicationServerKey for PushManager.subscribe)
+//
+// Registrations live in core, next to the device they belong to: signing the device out drops them. Core only stores
+// the platform address as an opaque string; APNs/FCM code lives in the push-gateway role.
+
+message PushRegistration {
+  enum Channel {
+    CHANNEL_UNSPECIFIED = 0;
+    WEB_PUSH = 1;     // core sends to address directly
+    UNIFIED_PUSH = 2; // core sends to address directly
+    APNS = 3;         // core hands the push to a push gateway
+    FCM = 4;          // core hands the push to a push gateway
+  }
+  Channel channel = 1;
+  string address = 2;     // WEB_PUSH/UNIFIED_PUSH: the https endpoint URL. APNS/FCM: the device token
+  string app_id = 3;      // APNS/FCM: whose credentials to use, e.g. the iOS bundle id or Android package
+  string gateway_url = 4; // APNS/FCM: optional; empty = the server's default gateway
+  // Optional RFC 8291 keys. Without them the device gets content-free notifications only.
+  bytes p256dh = 5;       // uncompressed P-256 public key, 65 bytes
+  bytes auth = 6;         // auth secret, 16 bytes
+}
+
+enum NotificationLevel {
+  LEVEL_UNSPECIFIED = 0; // inherit (in an update: remove the override)
+  ALL = 1;
+  MENTIONS = 2;          // DMs and groups still notify for every message
+  NOTHING = 3;
+}
+
+enum BadgeMode {
+  BADGE_MODE_UNSPECIFIED = 0; // same as DMS_AND_MENTIONS
+  DMS_AND_MENTIONS = 1;
+  ALL_UNREAD = 2;
+}
+
+// Minutes after local midnight in time_zone. start > end wraps past midnight (e.g. 22:00-07:00).
+message DoNotDisturb {
+  bool enabled = 1;
+  uint32 start_minute = 2;
+  uint32 end_minute = 3;
+  string time_zone = 4;  // IANA name, e.g. Asia/Seoul
+}
+
+message NotificationSettings {
+  BadgeMode badge = 1;
+  bool hide_previews = 2;
+  int64 paused_until = 3;                               // unix ms; 0 = not paused
+  DoNotDisturb dnd = 4;
+  bool reactions = 5;                                   // A6, off by default
+  bool email_digest = 6;                                // F1, off by default
+  map<int64, NotificationLevel> workspace_defaults = 7; // workspace id -> level; absent = ALL for DMs/groups, MENTIONS for channels
+  map<int64, NotificationLevel> conversations = 8;      // conversation id -> override
+}
+
+// Unset fields do not change. Map entries are applied one by one; LEVEL_UNSPECIFIED removes that entry.
+message UpdateNotificationSettings {
+  optional BadgeMode badge = 1;
+  optional bool hide_previews = 2;
+  optional int64 paused_until = 3;
+  optional DoNotDisturb dnd = 4;
+  optional bool reactions = 5;
+  optional bool email_digest = 6;
+  map<int64, NotificationLevel> workspace_defaults = 7;
+  map<int64, NotificationLevel> conversations = 8;
+}
+
+// What a push carries (docs/notifications.md). Encrypted to the device with RFC 8291 when it registered keys;
+// otherwise only kind, conversation_id, seq and badge are sent and the app shows a generic notification.
+message PushPayload {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    MESSAGE = 1;               // A1, A5; also an E2EE message (content-free, the device decides)
+    MENTION = 2;               // A2, A3 (@channel), A7
+    THREAD_REPLY = 3;          // A4
+    REACTION = 4;              // A6
+    ACTION_REQUIRED = 5;       // B2: a bot asks you to choose
+    ADDED_TO_CONVERSATION = 6; // C1
+    APP_INSTALLED = 7;         // C2
+    SCOPES_CHANGED = 8;        // C3, silent
+    NEW_DEVICE = 9;            // D1
+    RETRACT = 10;              // E1, silent: remove notifications for conversation_id up to seq (seq 0 = all)
+    READ = 11;                 // E2, silent: read on another device; clear and update the badge
+  }
+  Kind kind = 1;
+  int64 workspace_id = 2;
+  int64 conversation_id = 3;
+  int64 seq = 4;
+  int64 sender_id = 5;
+  string title = 6;           // e.g. "Minji Kim in #general"; empty when previews are off or for E2EE
+  string body = 7;            // the first 200 characters; empty when previews are off or for E2EE
+  uint32 badge = 8;           // the recipient's badge count, in their badge mode
+  string collapse_key = 9;    // one stack per conversation ("c:<id>"), or per kind for account notifications
+  bool silent = 10;           // update state, show nothing
+  bool high_priority = 11;    // mentions and ACTION_REQUIRED
+  bool e2ee = 12;             // decrypt the event (conversation_id, seq) to show anything
+}
+
+message VapidKey {
+  string public_key = 1; // base64url, uncompressed P-256 point
+}

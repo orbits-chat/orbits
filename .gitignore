@@ -1,0 +1,8 @@
+build/
+.gradle/
+.kotlin/
+.idea/
+node_modules/
+.env
+backups/
+examples/llm-bridge/installations.json
