@@ -40,3 +40,6 @@ and code, commits and pull requests cite them.
 ## Security issues
 
 Not in public issues: see [SECURITY.md](SECURITY.md).
+
+Everyone taking part follows the [Code of Conduct](https://github.com/orbits-chat/.github/blob/main/CODE_OF_CONDUCT.md).
+The maintainers: [orbits-admin@startupme.me](mailto:orbits-admin@startupme.me).
