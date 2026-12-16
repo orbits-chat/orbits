@@ -3,7 +3,7 @@
 services:
   orbits:
     build: .
-    # A release instead of building: ORBITS_IMAGE=ghcr.io/startup-meme-lab/orbits:0.1.0, then `docker compose pull orbits`.
+    # A release instead of building: ORBITS_IMAGE=ghcr.io/orbits-chat/orbits:0.1.0, then `docker compose pull orbits`.
     image: ${ORBITS_IMAGE:-orbits:local}
     ports: ["8080:8080"]
     env_file: [.env]
@@ -55,7 +55,7 @@ services:
   # Proxy ${ORBITS_PUBLIC_URL}/apps to this service and offer them with ORBITS_SERVER_APPS in .env (docs/marketplace.md).
   apps:
     profiles: [apps]
-    image: ${ORBITS_APPS_IMAGE:-ghcr.io/startup-meme-lab/orbits-apps:edge}
+    image: ${ORBITS_APPS_IMAGE:-ghcr.io/orbits-chat/orbits-apps:edge}
     environment:
       PUBLIC_URL: ${ORBITS_PUBLIC_URL:-http://localhost:8080}/apps
       ORBITS_SERVERS: ${ORBITS_PUBLIC_URL:-http://localhost:8080}                       # only this server may install

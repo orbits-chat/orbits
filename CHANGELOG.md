@@ -9,7 +9,7 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 - App manifests, apps registering themselves on any server with a signed `POST /oauth/register`, catalogs at three
   levels (global index, server, workspace) and `ORBITS_APP_POLICY`; console: Server › Apps › Marketplace and a
   workspace's available apps.
-- Compose profile `apps`: the first-party apps ([orbits-apps](https://github.com/startup-meme-lab/orbits-apps)) next to
+- Compose profile `apps`: the first-party apps ([orbits-apps](https://github.com/orbits-chat/orbits-apps)) next to
   the server, offered with `ORBITS_SERVER_APPS`.
 
 ### Examples

@@ -111,7 +111,7 @@ data class Settings(
     val serverApps: List<String> = emptyList(), // manifest URLs offered on this server at start
     // AGPL-3.0 section 13: people using this server over the network can get its source here. Running a modified
     // version? Point this at your modified source.
-    val sourceUrl: String = "https://github.com/startup-meme-lab/orbits",
+    val sourceUrl: String = "https://github.com/orbits-chat/orbits",
     val pushDelaySeconds: Long = 0,             // env default 10: message pushes wait, and are dropped if read meanwhile
     val defaultLocale: String = "en",           // mail and notifications for accounts without a language (docs/i18n.md)
     val pushPreviews: Boolean = true,           // previews in pushes for plain conversations; false = content-free everywhere

@@ -9,7 +9,7 @@
 End-to-end encrypted channels, agents that stream, think and ask, an app marketplace,
 and the whole thing runs as one container next to PostgreSQL.
 
-[![ci](https://github.com/startup-meme-lab/orbits/actions/workflows/ci.yml/badge.svg)](https://github.com/startup-meme-lab/orbits/actions/workflows/ci.yml)
+[![ci](https://github.com/orbits-chat/orbits/actions/workflows/ci.yml/badge.svg)](https://github.com/orbits-chat/orbits/actions/workflows/ci.yml)
 ![Kotlin](https://img.shields.io/badge/Kotlin-JDK%2021-7F52FF?logo=kotlin&logoColor=white)
 ![Protocol](https://img.shields.io/badge/protocol-protobuf%20over%20WebSocket-0a7ea4)
 ![E2EE](https://img.shields.io/badge/E2EE-MLS%20(RFC%209420)-2f7a4f)
@@ -27,7 +27,7 @@ and the whole thing runs as one container next to PostgreSQL.
 Only Docker is needed.
 
 ```sh
-git clone https://github.com/startup-meme-lab/orbits.git && cd orbits
+git clone https://github.com/orbits-chat/orbits.git && cd orbits
 scripts/setup.sh       # writes .env with random secrets
 docker compose up -d   # orbits on :8080, PostgreSQL, SeaweedFS on :8333
 ```
@@ -40,7 +40,7 @@ curl -s localhost:8080/v1/auth/signup -H 'content-type: application/json' \
 ```
 
 Open **http://localhost:8080/admin/**, create a workspace and invite people. Prefer a release image to building?
-Set `ORBITS_IMAGE=ghcr.io/startup-meme-lab/orbits:latest` in `.env`. Going to production (TLS, mail, push, backups):
+Set `ORBITS_IMAGE=ghcr.io/orbits-chat/orbits:latest` in `.env`. Going to production (TLS, mail, push, backups):
 [operations.md](docs/operations.md). Every setting: [configuration.md](docs/configuration.md).
 
 ## Why orbits
@@ -175,7 +175,7 @@ offered by server admins or listed in a marketplace. Step by step, with Node and
 [building-apps.md](docs/building-apps.md). How catalogs and policies work, and how to run your own marketplace:
 [marketplace.md](docs/marketplace.md).
 
-**First-party apps.** [orbits-apps](https://github.com/startup-meme-lab/orbits-apps) is Summary, Check-in, Kindness,
+**First-party apps.** [orbits-apps](https://github.com/orbits-chat/orbits-apps) is Summary, Check-in, Kindness,
 Ask and Poll, each bringing its own model per workspace. They are in the default marketplace, or run next to your
 server with `docker compose --profile apps up -d`.
 

@@ -12,7 +12,7 @@ This guide takes an app from nothing to installable on any orbits server. It is 
   app**. It describes itself in a manifest and registers itself on every server it is installed on. The rest of this
   guide is about this kind.
 
-A complete, working example of everything below is [orbits-apps](https://github.com/startup-meme-lab/orbits-apps)
+A complete, working example of everything below is [orbits-apps](https://github.com/orbits-chat/orbits-apps)
 (Apache-2.0): `src/core/keys.mjs` (keys and signing) and `src/core/web.mjs` (manifest, registration, OAuth).
 
 ## 1. Create the signing key
@@ -139,6 +139,6 @@ The console's *Developers › API reference* has the API, the WebSocket and webh
 - **On one server:** give its admin your manifest URL. They add it under *Server › Apps › Marketplace*, and every
   workspace admin there can install it. A workspace admin can also add it for their workspace only.
 - **In the global marketplace:** open a pull request to
-  [orbits-marketplace](https://github.com/startup-meme-lab/orbits-marketplace) adding your manifest URL to
+  [orbits-marketplace](https://github.com/orbits-chat/orbits-marketplace) adding your manifest URL to
   `apps.json`. Its README lists what reviewers look for.
 - **In your own marketplace:** see [Running your own marketplace](marketplace.md#4a-running-your-own-marketplace).

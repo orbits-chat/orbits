@@ -15,7 +15,7 @@ What does not break, in any release:
 
 ## Images
 
-`ghcr.io/startup-meme-lab/orbits`, for linux/amd64 and linux/arm64:
+`ghcr.io/orbits-chat/orbits`, for linux/amd64 and linux/arm64:
 
 | Tag | What |
 |---|---|
@@ -25,7 +25,7 @@ What does not break, in any release:
 | `edge` | the newest commit on main that passed CI |
 | `sha-abc1234` | one commit |
 
-To run a release instead of building: put `ORBITS_IMAGE=ghcr.io/startup-meme-lab/orbits:0.1.0` in `.env`, then
+To run a release instead of building: put `ORBITS_IMAGE=ghcr.io/orbits-chat/orbits:0.1.0` in `.env`, then
 `docker compose pull orbits && docker compose up -d`.
 
 ## Making a release

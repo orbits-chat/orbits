@@ -114,7 +114,7 @@ ORBITS_MARKETPLACE_URL=https://apps.example.com/catalog.json
 ```
 
 The index is a JSON file, `{"apps": [{"manifest_url", "verified", "featured", "manifest": {...}}]}`. The easiest way to
-make one is to fork [orbits-marketplace](https://github.com/startup-meme-lab/orbits-marketplace): edit `apps.json`, run
+make one is to fork [orbits-marketplace](https://github.com/orbits-chat/orbits-marketplace): edit `apps.json`, run
 `node scripts/build.mjs` (it fetches each manifest, checks it with the rules of section 1 and snapshots it) and serve
 `dist/catalog.json` from any web server. The URL is the operator's own setting, so it may be http or an internal
 address.
@@ -143,9 +143,9 @@ address.
 
 ## 6. First-party apps
 
-They live in [`orbits-apps`](https://github.com/startup-meme-lab/orbits-apps) (Summary, Check-in, Kindness, Ask, Poll;
-image `ghcr.io/startup-meme-lab/orbits-apps`) and are listed, verified, in
-[`orbits-marketplace`](https://github.com/startup-meme-lab/orbits-marketplace), whose build checks each manifest with
+They live in [`orbits-apps`](https://github.com/orbits-chat/orbits-apps) (Summary, Check-in, Kindness, Ask, Poll;
+image `ghcr.io/orbits-chat/orbits-apps`) and are listed, verified, in
+[`orbits-marketplace`](https://github.com/orbits-chat/orbits-marketplace), whose build checks each manifest with
 the rules above and produces the `catalog.json` that `https://orbits-apps.startupme.me/catalog.json` serves.
 `orbits-apps/test/e2e.sh` installs all five on a fresh server through this flow and uses each one.
 
