@@ -5,6 +5,14 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+
+- Workspace admins and other members with `members:invite` can email workspace invitations through the configured
+  mail provider. Link-only invites still work without mail configuration.
+- `GET /v1/me` exposes `open_workspace_creation` so clients can show workspace creation when the server allows it.
+  The default remains server-admin only.
+- No database migration or configuration change is required to upgrade.
+
 ## [0.1.0] - 2026-12-16
 
 The first public release of orbits.
