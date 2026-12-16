@@ -113,6 +113,9 @@ class AccountTest {
     fun `workspace admins cannot drop their own admin scope`() = orbitsTest(Settings(openWorkspaceCreation = true)) {
         val t = team("admin", "bob")
         val bob = t["bob"]
+        val me = rest(HttpMethod.Get, "/v1/me", bob.token).parse(Me.newBuilder())
+        assertTrue(me.openWorkspaceCreation)
+        assertFalse(Scopes.SERVER_ADMIN in me.scopesList)
         val own = rest(HttpMethod.Post, "/v1/workspaces", bob.token, CreateWorkspace.newBuilder().setName("bob's").build())
             .parse(Workspace.newBuilder())
         assertEquals(Scopes.ADMIN_PRESET.sorted(), own.scopesList)
@@ -125,6 +128,7 @@ class AccountTest {
     @Test
     fun `only server admins create workspaces by default`() = orbitsTest {
         val t = team("admin", "bob")
+        assertFalse(rest(HttpMethod.Get, "/v1/me", t["bob"].token).parse(Me.newBuilder()).openWorkspaceCreation)
         assertEquals(403, rest(HttpMethod.Post, "/v1/workspaces", t["bob"].token,
             CreateWorkspace.newBuilder().setName("x").build()).status.value)
         assertEquals(403, rest(HttpMethod.Put, "/v1/users/${t["bob"].user.id}/scopes", t["bob"].token,

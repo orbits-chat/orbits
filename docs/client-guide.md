@@ -61,6 +61,10 @@ The REST route lists live in the header comments of `auth.proto` (accounts, work
   token and keys.
 - `GET /v1/me` returns the user, email and server scopes. `GET /v1/workspaces` returns the workspaces with **your
   scopes in each**. Use the scopes to show or hide actions; the server enforces them anyway (D10).
+- Show **Create workspace** below the workspace list (and when the list is empty) if `Me.open_workspace_creation`
+  is true or `Me.scopes` includes `server:admin`. Submit `POST /v1/workspaces` with `CreateWorkspace{name}`,
+  then refresh the list and select the new workspace. An absent flag means false; joining an existing workspace
+  still requires an invite.
 - Password reset by mail: `POST /v1/auth/password-reset` always answers Ok. The link opens the server's own
   `/reset-password` page, so clients need no screen for it.
 - Account deletion: `DELETE /v1/me` with the password (`DeleteAccount`).

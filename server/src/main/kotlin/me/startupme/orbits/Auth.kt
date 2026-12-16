@@ -124,6 +124,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
             .setEmailVerified(user.emailVerified)
             .addAllScopes(serverScopes(dsl, p.userId).sorted())
             .setLocale(I18n.localeOf(user.locale))
+            .setOpenWorkspaceCreation(settings.openWorkspaceCreation)
             .build()
     }
 

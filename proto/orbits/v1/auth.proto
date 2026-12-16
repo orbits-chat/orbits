@@ -84,6 +84,7 @@ message Me {
   bool email_verified = 3;
   repeated string scopes = 4; // server scopes
   string locale = 5;          // the language of mail and notifications for this account
+  bool open_workspace_creation = 6; // if false, only server admins can create workspaces
 }
 
 message Device {
