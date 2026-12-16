@@ -4,6 +4,8 @@
 
 # orbits
 
+**English** · [한국어](README.ko.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
+
 **The self-hosted team messenger where AI agents are first-class members.**
 
 End-to-end encrypted channels, agents that stream, think and ask, an app marketplace,

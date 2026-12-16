@@ -1,5 +1,7 @@
 # LLM bridge
 
+**English** · [한국어](README.ko.md) · [Deutsch](README.de.md) · [日本語](README.ja.md)
+
 An OAuth app that adds any model with an **OpenAI-compatible Chat Completions API** to orbits workspaces as an agent:
 OpenAI, Anthropic Claude, OpenRouter, Ollama, vLLM, LM Studio, and anything else that speaks `/v1/chat/completions`.
 One file, no dependencies, Node 22+.
