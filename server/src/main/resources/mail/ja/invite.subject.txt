@@ -1,0 +1,1 @@
+{{inviter}}さんが{{product_name}}の{{workspace}}に招待しました

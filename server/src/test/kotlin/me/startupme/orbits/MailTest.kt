@@ -14,6 +14,8 @@ import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.Content
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.CreateConversation
+import me.startupme.orbits.proto.v1.CreateInvite
+import me.startupme.orbits.proto.v1.Invite
 import me.startupme.orbits.proto.v1.LoginRequest
 import me.startupme.orbits.proto.v1.Me
 import me.startupme.orbits.proto.v1.MessagePosted
@@ -74,6 +76,27 @@ class MailTest {
         assertTrue(rest(HttpMethod.Get, "/v1/me", alice.token).parse(Me.newBuilder()).emailVerified)
         assertEquals(400, client.get("/v1/auth/verify-email?token=$t").status.value) // single use
         assertEquals(400, rest(HttpMethod.Post, "/v1/me/email/verification", alice.token).status.value) // nothing left to verify
+    }
+
+    @Test
+    fun `invites can be mailed, and the mailed link signs people up`() = withMail { green ->
+        val t = team("admin", "bob")
+        val ws = t.workspace.id
+        suspend fun create(token: String, emails: List<String>) =
+            rest(HttpMethod.Post, "/v1/workspaces/$ws/invites", token, CreateInvite.newBuilder().setMaxUses(2).addAllEmails(emails).build())
+        val invite = create(t["admin"].token, listOf(" New@Example.com ", "new@example.com", "carol@example.com")).parse(Invite.newBuilder()).build()
+
+        val mail = mails(green, "new@example.com").single() // the same address twice is mailed once
+        assertEquals("admin invited you to team on orbits", mail.subject)
+        assertTrue(text(mail).contains("http://orbits.test/?invite=${invite.code}"))
+        assertTrue(html(mail).contains(">Accept the invite</a>"))
+        assertEquals(1, mails(green, "carol@example.com").size)
+        assertEquals(200, signupRaw("newbie", invite.code, email = "new@example.com").status.value)
+
+        assertEquals(400, create(t["admin"].token, listOf("not-an-email")).status.value)
+        assertEquals(400, create(t["admin"].token, (1..21).map { "p$it@example.com" }).status.value)
+        assertEquals(403, create(t["bob"].token, listOf("x@example.com")).status.value) // members:invite still applies
+        assertTrue(mails(green, "x@example.com").isEmpty())
     }
 
     @Test

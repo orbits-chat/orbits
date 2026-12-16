@@ -73,6 +73,7 @@ instead of the name), `ORBITS_MAIL_BRAND_COLOR` (default `#4a154b`).
 | `password_changed` | |
 | `password_reset_by_admin` | |
 | `digest` | `items` (a list of lines, e.g. "2 new messages in #ops") |
+| `invite` | `link`, `workspace`, `inviter`, `expires` (date, UTC) |
 
 Every template also gets `product_name`, `public_url`, `logo_url`, `brand_color`, and the layouts get `subject` and
 `content`.

@@ -72,6 +72,10 @@ class AccountTest {
         assertEquals(listOf(Scopes.CHANNELS_CREATE), joined.scopesList)
         signup("carol", another)
 
+        val mailed = rest(HttpMethod.Post, "/v1/workspaces/${t.workspace.id}/invites", t["admin"].token,
+            CreateInvite.newBuilder().addEmails("x@example.com").build())
+        assertEquals(400, mailed.status.value) // no mail configured
+
         val expired = rest(HttpMethod.Post, "/v1/workspaces/${t.workspace.id}/invites", t["admin"].token,
             CreateInvite.newBuilder().setExpiresInSeconds(31 * 24 * 3600).build())
         assertEquals(400, expired.status.value)

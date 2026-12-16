@@ -1,0 +1,5 @@
+{{inviter}} invited you to join the workspace {{workspace}} on {{product_name}}. Accept here:
+
+{{{link}}}
+
+The invite works until {{expires}} (UTC). If you were not expecting it, ignore this email.

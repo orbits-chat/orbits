@@ -232,13 +232,13 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         const val MINUTE = 60_000L
         const val HOUR = 60 * MINUTE
         const val DAY = 24 * HOUR
-        val EMAIL = Regex("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")
         val DUMMY_HASH = Passwords.hash("dummy-password")
         val REVOKED = CloseReason(CloseReason.Codes.VIOLATED_POLICY, "session revoked")
     }
 }
 
 val HANDLE = Regex("[a-z0-9_.-]{2,32}")
+val EMAIL = Regex("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")
 
 /** Creates a device with one session; returns (device id, token). The token is only ever returned, never stored. */
 fun issueSession(dsl: DSLContext, userId: Long, deviceName: String): Pair<Long, String> {

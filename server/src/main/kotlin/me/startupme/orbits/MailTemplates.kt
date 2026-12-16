@@ -92,6 +92,7 @@ class MailTemplates(private val dir: String?, private val globals: Map<String, S
         PASSWORD_CHANGED("password_changed", emptyMap()),
         PASSWORD_RESET_BY_ADMIN("password_reset_by_admin", emptyMap()),
         DIGEST("digest", mapOf("items" to listOf("2 new messages in a direct message", "1 mention in #general"))),
+        INVITE("invite", mapOf("link" to "https://example.com/?invite=c", "workspace" to "Acme", "inviter" to "Minji Kim", "expires" to "2026-01-08")),
     }
 
     class Rendered(val subject: String, val text: String, val html: String)

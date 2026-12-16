@@ -126,6 +126,7 @@ message CreateWorkspace {
 message CreateInvite {
   uint32 max_uses = 1;           // 0 = unlimited
   uint32 expires_in_seconds = 2; // 0 = 7 days; at most 30 days
+  repeated string emails = 3;    // also mail the invite link to these addresses (at most 20); needs mail on the server
 }
 
 // The code is shown once; the server stores only its hash.

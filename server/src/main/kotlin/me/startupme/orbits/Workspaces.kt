@@ -28,7 +28,8 @@ import me.startupme.orbits.proto.v1.Workspaces
 import org.jooq.DSLContext
 
 /** Workspaces, their members, scopes and invites (D10). */
-class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService) {
+class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService, private val mailer: Mailer) {
+    private val invitesMailedPerUser = RateLimiter(max = 50, windowMillis = 3_600_000)
 
     suspend fun create(p: Principal, r: CreateWorkspace): Workspace {
         val name = r.name.trim()
@@ -60,11 +61,17 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         if (r.maxUses !in 0..MAX_INVITE_USES) throw invalid("max_uses must be 0 to $MAX_INVITE_USES")
         val expiresIn = if (r.expiresInSeconds == 0) DEFAULT_INVITE_SECONDS else r.expiresInSeconds.toLong()
         if (expiresIn !in 1..MAX_INVITE_SECONDS) throw invalid("expires_in_seconds is out of range")
+        val emails = r.emailsList.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        if (emails.size > MAX_INVITE_EMAILS) throw invalid("at most $MAX_INVITE_EMAILS emails per invite")
+        emails.firstOrNull { it.length > 254 || !EMAIL.matches(it) }?.let { throw invalid("$it is not an email address") }
+        if (emails.isNotEmpty() && !mailer.enabled) throw invalid("invites by email need mail on the server")
         val code = Tokens.new()
         val now = now()
         val expiresAt = now + expiresIn * 1000
         db.tx { dsl ->
             requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_INVITE)
+            // Counted after the scope check so outsiders cannot use up a member's allowance.
+            if (emails.any { !invitesMailedPerUser.hit(p.userId.toString()) }) throw rateLimited()
             dsl.insertInto(INVITES)
                 .set(INVITES.CODE_HASH, Tokens.hash(code))
                 .set(INVITES.WORKSPACE_ID, workspaceId)
@@ -73,6 +80,17 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
                 .set(INVITES.EXPIRES_AT, expiresAt)
                 .set(INVITES.CREATED_AT, now)
                 .execute()
+            if (emails.isNotEmpty()) {
+                val inviter = dsl.selectFrom(USERS).where(USERS.ID.eq(p.userId)).fetchOne()!!
+                val vars = mapOf(
+                    "link" to "${settings.publicUrl}/?invite=$code",
+                    "workspace" to dsl.select(WORKSPACES.NAME).from(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne(WORKSPACES.NAME)!!,
+                    "inviter" to (inviter.displayName.ifBlank { inviter.handle }),
+                    "expires" to java.time.format.DateTimeFormatter.ISO_LOCAL_DATE.format(java.time.Instant.ofEpochMilli(expiresAt).atZone(java.time.ZoneOffset.UTC)),
+                )
+                // The inviter's language: the recipients have no account yet.
+                emails.forEach { mailer.send(dsl, it, MailTemplates.Kind.INVITE, vars, I18n.localeOf(inviter.locale)) }
+            }
         }
         return Invite.newBuilder().setCode(code).setWorkspaceId(workspaceId).setMaxUses(r.maxUses).setExpiresAt(expiresAt).build()
     }
@@ -187,6 +205,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
 
     private companion object {
         const val MAX_INVITE_USES = 10_000
+        const val MAX_INVITE_EMAILS = 20
         const val DEFAULT_INVITE_SECONDS = 7L * 24 * 3600
         const val MAX_INVITE_SECONDS = 30L * 24 * 3600
     }

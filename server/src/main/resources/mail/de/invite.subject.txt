@@ -1,0 +1,1 @@
+{{inviter}} hat dich zu {{workspace}} auf {{product_name}} eingeladen
