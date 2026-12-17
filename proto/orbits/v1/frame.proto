@@ -322,12 +322,13 @@ message ConversationUpdated {
   Conversation conversation = 1;
 }
 
-// Wipes the stored body of an event the caller sent (or, with messages:moderate, anyone's) and deletes its
-// uploads. In E2EE conversations clients send an encrypted MessageDeleted for the meaning and Redact to make the
-// server forget the ciphertext. MLS commits cannot be redacted.
+// Wipes the stored body and uploads of the caller's own event, or moderates another author's message
+// when policy and messages:moderate allow it. E2EE authors also send an encrypted MessageDeleted for their own
+// message. Moderation is a server-authenticated timeline event, not an encrypted MessageDeleted.
 message Redact {
   int64 conversation_id = 1;
   int64 seq = 2;
+  string moderation_reason = 3; // required for another author's message; visible to conversation members
 }
 
 // ---- Agent streaming (D8). Deltas are ephemeral; StreamEnd persists the final message.
@@ -426,6 +427,7 @@ message WorkspaceMemberLeft {
 message WorkspaceUpdated {
   int64 workspace_id = 1;
   string name = 2;
+  optional bool moderator_deletion_enabled = 3;
 }
 
 message WorkspaceRemoved {

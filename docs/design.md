@@ -89,7 +89,7 @@ Status: implemented (server). Demo with two real MLS clients (ts-mls): [examples
   - accept exactly one Commit per (conversation, epoch). The first one wins; others get `EPOCH_CONFLICT` and the client retries on the new epoch. Commits are timeline events, so members apply them in `seq` order;
   - keep each Welcome in the addressed device's mailbox (devices of conversation members only), push it live and after every Auth until the device acknowledges it;
   - store and fan out ciphertexts, accepting only the conversation's current epoch so nobody sends what members who moved on cannot decrypt;
-  - `Redact`: wipe a stored ciphertext (sender, or `messages:moderate`) and delete its uploads. Encrypted attachments are bound through `Send.upload_ids`, the only attachment metadata the server sees;
+  - `Redact`: wipe the sender's stored ciphertext and delete its uploads. Moderators use `Redact` with a visible reason when workspace/server policy allows it. Encrypted attachments are bound through `Send.upload_ids`, the only attachment metadata the server sees;
   - relay agent streams as one MLS ciphertext per delta.
 - Attachments in E2EE channels: the client encrypts the file with a random key (AES-256-GCM). The key and real metadata travel inside the encrypted `Plain`. The server sees an opaque blob.
 - **What the server can still see (accepted leak)**: membership, sender, timestamps, sizes, typing, presence, read watermarks, and one bit per event: whether the sender marked it as a top-level message (`Send.counts_as_unread`), which keeps unread counts exact without decrypting. Mention targets are not revealed.

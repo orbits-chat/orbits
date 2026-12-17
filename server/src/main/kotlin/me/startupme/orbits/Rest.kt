@@ -108,6 +108,7 @@ fun Route.restRoutes(s: Services) {
                 long("after"), long("before"), q["cursor"].orEmpty(), q["limit"]?.toIntOrNull() ?: 0))
         }
     }
+    get("/v1/workspaces/{id}") { call.rpc { ws.get(call.principal(auth), call.id("id")) } }
     put("/v1/workspaces/{id}") { call.rpc(UpdateWorkspace.newBuilder()) { ws.update(call.principal(auth), call.id("id"), it.build()) } }
     delete("/v1/workspaces/{id}") { call.rpc(DeleteWorkspace.newBuilder()) { ws.delete(call.principal(auth), call.id("id"), it.build()); ok } }
     get("/v1/workspaces/{id}/invites") { call.rpc { ws.invites(call.principal(auth), call.id("id")) } }

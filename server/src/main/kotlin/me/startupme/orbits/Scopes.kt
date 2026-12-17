@@ -25,6 +25,12 @@ object Scopes {
     val ADMIN_PRESET = WORKSPACE
 }
 
+enum class ModeratorDeletion {
+    OFF, WORKSPACE, ON;
+
+    fun allows(workspaceEnabled: Boolean) = this == ON || (this == WORKSPACE && workspaceEnabled)
+}
+
 fun serverScopes(dsl: DSLContext, userId: Long): Set<String> =
     dsl.select(SERVER_GRANTS.SCOPE).from(SERVER_GRANTS).where(SERVER_GRANTS.USER_ID.eq(userId)).fetchSet(SERVER_GRANTS.SCOPE)
 

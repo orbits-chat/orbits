@@ -164,6 +164,25 @@ class E2eeTest {
     }
 
     @Test
+    fun `moderation removes ciphertext and leaves a server-authenticated marker`() = orbitsTest(Settings(moderatorDeletion = ModeratorDeletion.ON)) {
+        val t = team("alice", "bob")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        val conv = a.request(e2eeDm(t, t["bob"].user.id)).conversations.getConversations(0).id
+        a.request(commit(conv, 0, welcomeTo = listOf(t["bob"].deviceId)))
+        val seq = b.request(cipher(conv, 1, "ciphertext")).sendResult.seq
+        val remove = Redact.newBuilder().setConversationId(conv).setSeq(seq).setModerationReason("Abuse")
+        assertTrue(a.request(ClientFrame.newBuilder().setRedact(remove)).hasOk())
+        val events = b.request(ClientFrame.newBuilder().setGetHistory(GetHistory.newBuilder().setConversationId(conv))).events.eventsList
+        val original = events.single { it.seq == seq }
+        assertTrue(original.hasRedacted())
+        assertEquals("Abuse", original.redacted.moderationReason)
+        val marker = events.single { it.redacted.targetSeq == seq }
+        assertEquals(t["alice"].user.id, marker.senderId)
+        assertEquals("Abuse", marker.redacted.moderationReason)
+    }
+
+    @Test
     fun `e2ee unread counts follow the sender's hint and reach the reader's other devices`() = orbitsTest {
         val t = team("alice", "bob")
         val (a, _) = connect(t["alice"].token)

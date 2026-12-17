@@ -6,6 +6,7 @@ import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.db.Tables.EVENT_MENTIONS
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.MLS_WELCOMES
+import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.ConversationsRecord
 import me.startupme.orbits.proto.v1.Content
@@ -31,7 +32,7 @@ import kotlin.random.Random
 /** Appends to and reads conversation timelines (D4). */
 class Timeline(
     private val db: Db, private val hub: Hub, private val uploads: UploadService, private val webhooks: Webhooks, private val notifier: Notifier,
-    private val search: Search,
+    private val search: Search, private val moderatorDeletion: ModeratorDeletion,
 ) {
 
     suspend fun send(p: Principal, r: Send): SendResult {
@@ -127,20 +128,44 @@ class Timeline(
         return result
     }
 
-    /** Wipes one stored event (the sender's own, or anyone's with messages:moderate) and deletes its uploads. */
+    /** An author can wipe their own event. Removing someone else's message uses a recorded moderation event. */
     suspend fun redact(p: Principal, r: Redact) {
+        if (r.moderationReason.isNotEmpty()) return moderate(p, r)
         val keys = db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, p.userId)
-            val ev = dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.eq(r.seq))
-                .fetchOne(EVENTS.PAYLOAD)?.let(Event::parseFrom) ?: throw notFound("event not found")
+            val ev = eventForRedaction(dsl, c.id, r.seq)
             if (ev.hasMlsCommit() || ev.hasMembership()) throw invalid("this event cannot be redacted")
-            if (ev.senderId != p.userId) requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.MESSAGES_MODERATE)
+            if (ev.senderId != p.userId) throw forbidden("moderation requires a removal reason")
             if (ev.hasRedacted()) return@tx emptyList()
             wipe(dsl, c.id, ev)
             notifier.queueRetract(dsl, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), r.seq, memberIds(dsl, c.id))
             uploads.detach(dsl, c.id, ev.seq)
         }
         uploads.deleteObjects(keys)
+    }
+
+    private fun eventForRedaction(dsl: DSLContext, conversationId: Long, seq: Long): Event =
+        dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(conversationId), EVENTS.SEQ.eq(seq))
+            .forUpdate().fetchOne(EVENTS.PAYLOAD)?.let(Event::parseFrom) ?: throw notFound("event not found")
+
+    private suspend fun moderate(p: Principal, r: Redact) {
+        val reason = r.moderationReason.trim()
+        if (reason.isEmpty() || reason.length > 240 || reason.any { it.isISOControl() }) throw invalid("moderation reason must be 1 to 240 characters on one line")
+        val marker = Redacted.newBuilder().setTargetSeq(r.seq).setModerationReason(reason).build()
+        append(p, r.conversationId, Random.nextLong(1, Long.MAX_VALUE)) { dsl, c ->
+            requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.MESSAGES_MODERATE)
+            val enabled = dsl.select(WORKSPACES.MODERATOR_DELETION_ENABLED).from(WORKSPACES)
+                .where(WORKSPACES.ID.eq(c.workspaceId)).fetchOne(WORKSPACES.MODERATOR_DELETION_ENABLED) == true
+            if (!moderatorDeletion.allows(enabled)) throw forbidden("moderator deletion is disabled")
+            Draft(r.seq, { redacted = marker }) {
+                val target = eventForRedaction(dsl, c.id, r.seq)
+                if (target.senderId == p.userId) throw invalid("use author deletion for your own message")
+                if (!target.hasCiphertext() && !(target.hasPlain() && target.plain.hasMessage())) throw invalid("only a live message can be moderated")
+                wipe(dsl, c.id, target, marker.toBuilder().clearTargetSeq().setThreadRootSeq(target.plain.message.threadRootSeq).build())
+                notifier.queueRetract(dsl, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), r.seq, memberIds(dsl, c.id))
+                redactMessage(dsl, c.id, r.seq) // wipe plain edits and detach the original's uploads
+            }
+        }
     }
 
     /** What an append writes: the target seq, the event body, and work after insert that returns object keys to delete. */
@@ -260,10 +285,10 @@ class Timeline(
 
     private fun mentionedUsers(c: Content): Set<Long> = c.mentionsList.filter { it.hasUserId() }.map { it.userId }.toSet()
 
-    private fun wipe(dsl: DSLContext, conversationId: Long, ev: Event) {
+    private fun wipe(dsl: DSLContext, conversationId: Long, ev: Event, redacted: Redacted = Redacted.getDefaultInstance()) {
         search.forget(dsl, conversationId, ev.seq)
         dsl.deleteFrom(EVENT_MENTIONS).where(EVENT_MENTIONS.CONVERSATION_ID.eq(conversationId), EVENT_MENTIONS.SEQ.eq(ev.seq)).execute()
-        dsl.update(EVENTS).set(EVENTS.PAYLOAD, ev.toBuilder().setRedacted(Redacted.getDefaultInstance()).build().toByteArray())
+        dsl.update(EVENTS).set(EVENTS.PAYLOAD, ev.toBuilder().setRedacted(redacted).build().toByteArray())
             .set(EVENTS.MESSAGE, false) // a wiped message no longer counts as unread or shows as a preview
             .where(EVENTS.CONVERSATION_ID.eq(conversationId), EVENTS.SEQ.eq(ev.seq))
             .execute()
@@ -333,7 +358,7 @@ class Timeline(
         }
         Plain.KindCase.DELETE -> {
             val target = message(dsl, c.id, plain.delete.targetSeq) ?: throw notFound("message not found")
-            if (target.senderId != p.userId) requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.MESSAGES_MODERATE)
+            if (target.senderId != p.userId) throw forbidden("only the author can delete a message; use moderation with a reason")
             plain.delete.targetSeq
         }
         Plain.KindCase.REACTION -> {

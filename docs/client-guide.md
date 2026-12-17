@@ -65,6 +65,9 @@ The REST route lists live in the header comments of `auth.proto` (accounts, work
   is true or `Me.scopes` includes `server:admin`. Submit `POST /v1/workspaces` with `CreateWorkspace{name}`,
   then refresh the list and select the new workspace. An absent flag means false; joining an existing workspace
   still requires an invite.
+- To remove someone else's message, send `Redact` with a non-blank `moderation_reason` (up to 240 characters).
+  The conversation member must hold `messages:moderate` (directly or by admin role) and the workspace's effective
+  `moderator_deletion_enabled` must be true. The reason is visible to all conversation members, including in E2EE.
 - Password reset by mail: `POST /v1/auth/password-reset` always answers Ok. The link opens the server's own
   `/reset-password` page, so clients need no screen for it.
 - Account deletion: `DELETE /v1/me` with the password (`DeleteAccount`).
@@ -162,7 +165,8 @@ Every persistent thing is an `Event` in a conversation's timeline (`timeline.pro
 |---|---|---|
 | `plain.message` (`MessagePosted`) | A message | New message keyed by its `seq`. `thread_root_seq != 0`: a reply in that thread (show a reply count under the root, not in the main timeline). `reply_to_seq`: an inline quote. `stream_id`: the final form of an agent stream (section 14) |
 | `plain.edit` (`MessageEdited`) | Edit by the sender | Replace the content of `target_seq`; the edit with the highest seq wins. Mark it as edited |
-| `plain.delete` (`MessageDeleted`) | Delete | Remove `target_seq` (and its edits) or show "message deleted". Plain conversations also turn the target into `Redacted` on the server |
+| `plain.delete` (`MessageDeleted`) | Author deletion | Apply only when the event author is the target author. Hide the target unless it anchors a thread. Plain conversations also wipe the target and its edits on the server |
+| `redacted` with `moderation_reason` | Moderator removal | Keep a moderator removal marker and display the reason as text. An appended event has `target_seq`; apply it to the existing message, rather than showing a duplicate row. History includes the reason on the wiped original |
 | `plain.reaction` | Reaction | Per `(sender, emoji)` on `target_seq` the latest event wins; `removed` takes it off |
 | `plain.action` (`ActionInvoked`) | Someone clicked a bot's button or select | Usually not shown; bots react to it |
 | `ciphertext` | E2EE | Decrypt; the plaintext is a serialized `Plain`, then fold as above (section 13) |

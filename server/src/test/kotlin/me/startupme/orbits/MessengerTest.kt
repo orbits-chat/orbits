@@ -21,13 +21,16 @@ import me.startupme.orbits.proto.v1.Ok
 import me.startupme.orbits.proto.v1.Plain
 import me.startupme.orbits.proto.v1.PresenceStatus
 import me.startupme.orbits.proto.v1.Reaction
+import me.startupme.orbits.proto.v1.Redact
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
 import me.startupme.orbits.proto.v1.SetPresence
 import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.SubscribePresence
 import me.startupme.orbits.proto.v1.Typing
+import me.startupme.orbits.proto.v1.UpdateWorkspace
 import me.startupme.orbits.proto.v1.UploadTicket
+import me.startupme.orbits.proto.v1.Workspace
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -101,13 +104,48 @@ class MessengerTest {
     }
 
     @Test
-    fun `moderators can delete others' messages`() = orbitsTest {
+    fun `moderation requires permission a workspace opt-in and a visible reason`() = orbitsTest {
         val t = team("alice", "bob")
         val (a, _) = connect(t["alice"].token)
         val (b, _) = connect(t["bob"].token)
         val conv = b.request(dm(t, "bob", "alice")).conversations.getConversations(0).id
         val seq = b.request(post(conv, "spam")).sendResult.seq
-        assertTrue(a.request(delete(conv, seq)).hasSendResult()) // alice is workspace admin
+        val editSeq = b.request(edit(conv, seq, "edited spam")).sendResult.seq
+        val path = "/v1/workspaces/${t.workspace.id}"
+        fun redact(target: Long, reason: String = "") = ClientFrame.newBuilder()
+            .setRedact(Redact.newBuilder().setConversationId(conv).setSeq(target).setModerationReason(reason))
+        suspend fun setPolicy(enabled: Boolean) = rest(HttpMethod.Put, path, t["alice"].token,
+            UpdateWorkspace.newBuilder().setModeratorDeletionEnabled(enabled).build()).parse(Workspace.newBuilder())
+        assertEquals(Error.Code.FORBIDDEN, a.request(delete(conv, seq)).error.code)
+        assertEquals(Error.Code.FORBIDDEN, a.request(redact(seq, "Spam")).error.code)
+        assertTrue(setPolicy(true).moderatorDeletionEnabled)
+        assertEquals(Error.Code.FORBIDDEN, a.request(redact(seq)).error.code)
+        assertEquals(Error.Code.INVALID, a.request(redact(seq, "  ")).error.code)
+        val aliceMessage = a.request(post(conv, "alice's message")).sendResult.seq
+        assertEquals(Error.Code.FORBIDDEN, b.request(redact(aliceMessage, "Spam")).error.code)
+        assertTrue(a.request(redact(seq, "  Spam  ")).hasOk())
+        val stored = history(b, conv)
+        assertEquals("Spam", stored.single { it.seq == seq }.redacted.moderationReason)
+        assertTrue(stored.single { it.seq == editSeq }.hasRedacted())
+        val marker = stored.single { it.redacted.targetSeq == seq }
+        assertEquals(t["alice"].user.id, marker.senderId)
+        assertEquals("Spam", marker.redacted.moderationReason)
+        assertEquals(Error.Code.FORBIDDEN, a.request(delete(conv, b.request(post(conv, "another")).sendResult.seq)).error.code)
+        assertEquals(false, setPolicy(false).moderatorDeletionEnabled)
+        assertEquals(Error.Code.FORBIDDEN, a.request(redact(b.request(post(conv, "not moderated")).sendResult.seq, "Spam")).error.code)
+        assertTrue(a.request(delete(conv, aliceMessage)).hasSendResult())
+    }
+
+    @Test
+    fun `server on locks workspace moderation on`() = orbitsTest(Settings(moderatorDeletion = ModeratorDeletion.ON)) {
+        val t = team("alice", "bob")
+        val path = "/v1/workspaces/${t.workspace.id}"
+        val policy = rest(HttpMethod.Get, path, t["bob"].token).parse(Workspace.newBuilder())
+        assertTrue(policy.moderatorDeletionEnabled)
+        assertTrue(policy.moderatorDeletionLocked)
+        assertEquals(403, rest(HttpMethod.Put, path, t["alice"].token,
+            UpdateWorkspace.newBuilder().setModeratorDeletionEnabled(false).build()).status.value)
+        assertEquals(false, ModeratorDeletion.OFF.allows(true))
     }
 
     @Test

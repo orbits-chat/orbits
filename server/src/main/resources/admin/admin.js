@@ -632,13 +632,21 @@ const WORKSPACE = {
   },
 
   async settings(wsId, name) {
+    const policy = await api('GET', `/v1/workspaces/${wsId}`);
     const rename = h('input', { value: name, required: true, maxLength: 80 });
+    const moderation = h('input', { type: 'checkbox', 'aria-label': t('Allow moderator deletion'),
+      checked: !!policy.moderatorDeletionEnabled, disabled: !!policy.moderatorDeletionLocked });
     return { body: h('div', {},
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('General')), h('p', {}, t('How the workspace appears to its members.'))),
         h('form', { class: 'panel', onsubmit: act(async () => {
-          const w = await api('PUT', `/v1/workspaces/${wsId}`, { name: rename.value.trim() });
+          const body = { name: rename.value.trim() };
+          if (!moderation.disabled) body.moderatorDeletionEnabled = moderation.checked;
+          const w = await api('PUT', `/v1/workspaces/${wsId}`, body);
           workspaceNames.set(wsId, w.name); await loadMe();
-        }, t('Saved')) }, field(t('Name'), rename), h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
+        }, t('Saved')) }, field(t('Name'), rename),
+          field(t('Allow moderator deletion'), moderation, policy.moderatorDeletionLocked
+            ? t('This setting is controlled by the server.') : t('Moderators must give a reason visible to the conversation.')),
+          h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Danger zone')), h('p', {}, t('Actions here cannot be undone.'))),
         h('div', { class: 'panel danger-zone' }, h('h3', {}, t('Delete workspace')),
           h('p', { class: 'muted' }, t('Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.')),

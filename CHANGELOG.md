@@ -5,6 +5,13 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
+- Administrator scopes no longer allow silent deletion of another author’s message. Moderator removal requires an
+  enabled server/workspace policy and a reason visible in the conversation. Workspace opt-in is off by default.
+  Clients should use `Redact` with `moderation_reason`, not `Send.plain.delete`, for moderator removal.
+- Migration V23 adds the workspace moderation setting. Update the server and web client together.
+
 ## [0.1.1] - 2026-12-16
 
 - Workspace admins and other members with `members:invite` can email workspace invitations through the configured

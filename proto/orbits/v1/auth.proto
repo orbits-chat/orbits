@@ -33,6 +33,7 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   PUT    /v1/users/{id}/scopes               server:admin  SetScopes   -> Ok
 //   POST   /v1/workspaces                      server:admin* CreateWorkspace -> Workspace
 //   GET    /v1/workspaces                                                -> Workspaces (the caller's)
+//   GET    /v1/workspaces/{id}                 Workspace (member or server admin)
 //   PUT    /v1/workspaces/{id}                 workspace:admin UpdateWorkspace -> Workspace
 //   DELETE /v1/workspaces/{id}                 workspace:admin DeleteWorkspace -> Ok (everything in it goes)
 //   POST   /v1/workspaces/{id}/invites         members:invite CreateInvite -> Invite
@@ -114,6 +115,8 @@ message Workspace {
   string name = 2;
   int64 created_at = 3;
   repeated string scopes = 4; // the caller's workspace scopes
+  bool moderator_deletion_enabled = 5; // effective policy, including any server override
+  bool moderator_deletion_locked = 6; // the workspace cannot change this policy
 }
 
 message Workspaces {
@@ -186,6 +189,7 @@ message PasswordResetConfirm {
 
 message UpdateWorkspace {
   optional string name = 1;
+  optional bool moderator_deletion_enabled = 2; // only when the server delegates policy to workspaces
 }
 
 // The workspace name, typed again, so a workspace is not deleted by accident.

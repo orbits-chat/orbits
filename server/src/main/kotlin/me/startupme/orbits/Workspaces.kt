@@ -114,14 +114,27 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         return ws
     }
 
+    suspend fun get(p: Principal, workspaceId: Long): Workspace = db.tx { dsl ->
+        requireWorkspaceReader(dsl, workspaceId, p.userId)
+        dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!
+            .toProto(workspaceScopes(dsl, workspaceId, p.userId).orEmpty())
+    }
+
     suspend fun update(p: Principal, workspaceId: Long, r: UpdateWorkspace): Workspace {
         val name = if (r.hasName()) r.name.trim().also { if (it.isEmpty() || it.length > 80) throw invalid("name must be 1 to 80 characters") } else null
         val (ws, everyone) = db.tx { dsl ->
             requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+            if (r.hasModeratorDeletionEnabled()) {
+                if (settings.moderatorDeletion != ModeratorDeletion.WORKSPACE) throw forbidden("moderator deletion is controlled by the server")
+                dsl.update(WORKSPACES).set(WORKSPACES.MODERATOR_DELETION_ENABLED, r.moderatorDeletionEnabled)
+                    .where(WORKSPACES.ID.eq(workspaceId)).execute()
+            }
             if (name != null) dsl.update(WORKSPACES).set(WORKSPACES.NAME, name).where(WORKSPACES.ID.eq(workspaceId)).execute()
             dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!.toProto(workspaceScopes(dsl, workspaceId, p.userId).orEmpty()) to workspaceAudience(dsl, workspaceId)
         }
-        if (name != null) hub.publish(everyone, ServerFrame.newBuilder().setWorkspaceUpdated(WorkspaceUpdated.newBuilder().setWorkspaceId(workspaceId).setName(ws.name)).build())
+        if (name != null || r.hasModeratorDeletionEnabled()) hub.publish(everyone, ServerFrame.newBuilder()
+            .setWorkspaceUpdated(WorkspaceUpdated.newBuilder().setWorkspaceId(workspaceId).setName(ws.name)
+                .setModeratorDeletionEnabled(ws.moderatorDeletionEnabled)).build())
         return ws
     }
 
@@ -203,6 +216,11 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         }
     }
 
+    private fun WorkspacesRecord.toProto(scopes: Collection<String>): Workspace =
+        Workspace.newBuilder().setId(id).setName(name).setCreatedAt(createdAt).addAllScopes(scopes.sorted())
+            .setModeratorDeletionEnabled(settings.moderatorDeletion.allows(moderatorDeletionEnabled))
+            .setModeratorDeletionLocked(settings.moderatorDeletion != ModeratorDeletion.WORKSPACE).build()
+
     private companion object {
         const val MAX_INVITE_USES = 10_000
         const val MAX_INVITE_EMAILS = 20
@@ -235,6 +253,3 @@ fun grantWorkspaceScopes(dsl: DSLContext, workspaceId: Long, userId: Long, scope
     scopes.forEach { insert.values(workspaceId, userId, it) }
     insert.execute()
 }
-
-private fun WorkspacesRecord.toProto(scopes: Collection<String>): Workspace =
-    Workspace.newBuilder().setId(id).setName(name).setCreatedAt(createdAt).addAllScopes(scopes.sorted()).build()

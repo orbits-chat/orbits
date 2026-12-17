@@ -45,7 +45,11 @@ message MlsCommit {
   bytes commit = 2;      // MLS PublicMessage/PrivateMessage carrying a Commit
 }
 
-message Redacted {}
+message Redacted {
+  string moderation_reason = 1; // nonempty only for a server-authorized moderator removal
+  int64 target_seq = 2;          // nonzero on the appended moderation event; zero on the wiped original
+  int64 thread_root_seq = 3;     // only on a wiped reply in a non-encrypted conversation
+}
 
 // Who joined or left, written by the server. actor_id is who did it (the user themselves for JOINED/LEFT).
 message Membership {

@@ -9,6 +9,7 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_PORT` | `8080` | |
 | `ORBITS_OPEN_SIGNUP` | `false` | allow signup without invite |
 | `ORBITS_OPEN_WORKSPACE_CREATION` | `false` | allow every account to create workspaces |
+| `ORBITS_MODERATOR_DELETION` | `workspace` | `off`: disable in all workspaces; `workspace`: let each workspace opt in (default off); `on`: enable in all workspaces and prevent overrides |
 | `ORBITS_SESSION_IDLE_DAYS` | `30` | unused sessions stop working after this |
 | `ORBITS_S3_ACCESS_KEY` / `_SECRET_KEY` | required | object storage credentials |
 | `ORBITS_S3_BUCKET` / `_REGION` | `orbits`, `us-east-1` | created on start if missing |

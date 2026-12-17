@@ -64,6 +64,7 @@ fun main() {
         val settings = Settings(
             openSignup = env["ORBITS_OPEN_SIGNUP"].toBoolean(),
             openWorkspaceCreation = env["ORBITS_OPEN_WORKSPACE_CREATION"].toBoolean(),
+            moderatorDeletion = ModeratorDeletion.valueOf((env["ORBITS_MODERATOR_DELETION"] ?: "workspace").trim().uppercase()),
             sessionIdleDays = env["ORBITS_SESSION_IDLE_DAYS"]?.toLong() ?: 30,
             maxUploadBytes = (env["ORBITS_MAX_UPLOAD_MB"]?.toLong() ?: 100) * 1024 * 1024,
             trustProxy = env["ORBITS_TRUST_PROXY"].toBoolean(),
@@ -101,6 +102,7 @@ fun Application.module(services: Services?, gateway: PushGateway?, metricsToken:
 data class Settings(
     val openSignup: Boolean = false,            // otherwise only the first account or an invite can sign up
     val openWorkspaceCreation: Boolean = false, // otherwise server:admin only
+    val moderatorDeletion: ModeratorDeletion = ModeratorDeletion.WORKSPACE,
     val sessionIdleDays: Long = 30,             // a session unused this long stops working
     val maxUploadBytes: Long = 100L * 1024 * 1024,
     val trustProxy: Boolean = false,            // take the client IP from X-Forwarded-For; only behind a proxy you run
@@ -151,7 +153,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val marketplace = Marketplace(db, settings, webhooks)
     val apps = AppService(db, hub, bots, webhooks, notifier, marketplace)
     val search = Search(db, settings.search)
-    val timeline = Timeline(db, hub, uploads, webhooks, notifier, search)
+    val timeline = Timeline(db, hub, uploads, webhooks, notifier, search, settings.moderatorDeletion)
     val conversations = Conversations(db, hub, timeline, uploads, notifier)
     val profiles = Profiles(db, hub, auth, uploads)
     val accounts = AccountService(db, hub, timeline, apps, uploads)
