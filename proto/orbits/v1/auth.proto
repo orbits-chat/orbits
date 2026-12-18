@@ -33,6 +33,8 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   PUT    /v1/users/{id}/scopes               server:admin  SetScopes   -> Ok
 //   POST   /v1/workspaces                      server:admin* CreateWorkspace -> Workspace
 //   GET    /v1/workspaces                                                -> Workspaces (the caller's)
+//   GET    /v1/workspaces/discover?query=&after_id=  signed-in account -> WorkspaceDirectory
+//   POST   /v1/workspaces/{id}/join            signed-in account -> Workspace (listed, open join)
 //   GET    /v1/workspaces/{id}                 Workspace (member or server admin)
 //   PUT    /v1/workspaces/{id}                 workspace:admin UpdateWorkspace -> Workspace
 //   DELETE /v1/workspaces/{id}                 workspace:admin DeleteWorkspace -> Ok (everything in it goes)
@@ -117,6 +119,10 @@ message Workspace {
   repeated string scopes = 4; // the caller's workspace scopes
   bool moderator_deletion_enabled = 5; // effective policy, including any server override
   bool moderator_deletion_locked = 6; // the workspace cannot change this policy
+  string description = 7;
+  bool listed = 8;
+  bool open_join = 9;
+  bytes avatar_jpeg = 10;
 }
 
 message Workspaces {
@@ -125,6 +131,24 @@ message Workspaces {
 
 message CreateWorkspace {
   string name = 1;
+  string description = 2; // up to 500 UTF-8 bytes
+  bool listed = 3;
+  bool open_join = 4; // requires listed
+  bytes avatar_jpeg = 5; // optional, up to 16 KiB and 128 × 128 pixels
+}
+
+message WorkspaceDirectory {
+  repeated DiscoverableWorkspace workspaces = 1;
+  int64 next_after_id = 2; // 0 for the last page
+}
+
+// Only information deliberately made visible to signed-in accounts on this server.
+message DiscoverableWorkspace {
+  int64 id = 1;
+  string name = 2;
+  string description = 3;
+  bool open_join = 4;
+  bytes avatar_jpeg = 5;
 }
 
 message CreateInvite {
@@ -190,6 +214,10 @@ message PasswordResetConfirm {
 message UpdateWorkspace {
   optional string name = 1;
   optional bool moderator_deletion_enabled = 2; // only when the server delegates policy to workspaces
+  optional string description = 3;
+  optional bool listed = 4;
+  optional bool open_join = 5;
+  optional bytes avatar_jpeg = 6; // empty clears it
 }
 
 // The workspace name, typed again, so a workspace is not deleted by accident.

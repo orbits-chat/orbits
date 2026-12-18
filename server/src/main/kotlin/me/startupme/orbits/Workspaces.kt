@@ -1,5 +1,6 @@
 package me.startupme.orbits
 
+import com.google.protobuf.ByteString
 import io.ktor.websocket.CloseReason
 import me.startupme.orbits.db.Tables.BOTS
 import me.startupme.orbits.db.Tables.CONVERSATIONS
@@ -15,6 +16,8 @@ import me.startupme.orbits.db.tables.records.WorkspacesRecord
 import me.startupme.orbits.proto.v1.CreateInvite
 import me.startupme.orbits.proto.v1.CreateWorkspace
 import me.startupme.orbits.proto.v1.DeleteWorkspace
+import me.startupme.orbits.proto.v1.DiscoverableWorkspace
+import me.startupme.orbits.proto.v1.WorkspaceDirectory
 import me.startupme.orbits.proto.v1.Invite
 import me.startupme.orbits.proto.v1.InviteInfo
 import me.startupme.orbits.proto.v1.Invites
@@ -26,6 +29,10 @@ import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.Workspace
 import me.startupme.orbits.proto.v1.Workspaces
 import org.jooq.DSLContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import javax.imageio.ImageIO
+import javax.imageio.stream.MemoryCacheImageInputStream
 
 /** Workspaces, their members, scopes and invites (D10). */
 class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService, private val mailer: Mailer) {
@@ -34,10 +41,16 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
     suspend fun create(p: Principal, r: CreateWorkspace): Workspace {
         val name = r.name.trim()
         if (name.isEmpty() || name.length > 80) throw invalid("name must be 1 to 80 characters")
+        val description = description(r.description)
+        if (r.openJoin && !r.listed) throw invalid("open participation requires a listed workspace")
         return db.tx { dsl ->
             if (!settings.openWorkspaceCreation) requireServerAdmin(dsl, p.userId)
             val ws = dsl.insertInto(WORKSPACES)
                 .set(WORKSPACES.NAME, name)
+                .set(WORKSPACES.DESCRIPTION, description)
+                .set(WORKSPACES.LISTED, r.listed)
+                .set(WORKSPACES.OPEN_JOIN, r.openJoin)
+                .set(WORKSPACES.AVATAR, avatar(r.avatarJpeg))
                 .set(WORKSPACES.CREATED_BY, p.userId)
                 .set(WORKSPACES.CREATED_AT, now())
                 .returning().fetchOne()!!
@@ -55,6 +68,37 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
             .where(WORKSPACE_GRANTS.USER_ID.eq(p.userId))
             .fetchGroups(WORKSPACE_GRANTS.WORKSPACE_ID, WORKSPACE_GRANTS.SCOPE)
         Workspaces.newBuilder().addAllWorkspaces(rows.map { it.toProto(grants[it.id].orEmpty()) }).build()
+    }
+
+    suspend fun discover(p: Principal, query: String, afterId: Long): WorkspaceDirectory = db.tx { dsl ->
+        if (p.user.isBot) throw forbidden("workspace discovery requires a user account")
+        val q = query.trim().take(100)
+        val rows = dsl.selectFrom(WORKSPACES).where(WORKSPACES.LISTED.isTrue, WORKSPACES.ID.gt(afterId),
+            WORKSPACES.NAME.containsIgnoreCase(q).or(WORKSPACES.DESCRIPTION.containsIgnoreCase(q)))
+            .orderBy(WORKSPACES.ID).limit(DIRECTORY_PAGE + 1).fetch()
+        val page = rows.take(DIRECTORY_PAGE)
+        WorkspaceDirectory.newBuilder().addAllWorkspaces(page.map { w ->
+            DiscoverableWorkspace.newBuilder().setId(w.id).setName(w.name).setDescription(w.description)
+                .setOpenJoin(w.openJoin).setAvatarJpeg(w.avatar?.let(ByteString::copyFrom) ?: ByteString.EMPTY).build()
+        }).setNextAfterId(if (rows.size > DIRECTORY_PAGE) page.last().id else 0L).build()
+    }
+
+    suspend fun joinListed(p: Principal, workspaceId: Long): Workspace {
+        if (p.user.isBot) throw forbidden("open participation requires a user account")
+        var joined = false
+        val ws = db.tx { dsl ->
+            val row = dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId), WORKSPACES.LISTED.isTrue)
+                .forNoKeyUpdate().fetchOne() ?: throw notFound("workspace not found")
+            val scopes = workspaceScopes(dsl, workspaceId, p.userId) ?: run {
+                if (!row.openJoin) throw forbidden("workspace requires an invite")
+                joinWorkspace(dsl, workspaceId, p.userId, Scopes.MEMBER_PRESET)
+                joined = true
+                Scopes.MEMBER_PRESET
+            }
+            row.toProto(scopes)
+        }
+        if (joined) announceJoined(db, hub, ws.id, p.userId)
+        return ws
     }
 
     suspend fun createInvite(p: Principal, workspaceId: Long, r: CreateInvite): Invite {
@@ -102,13 +146,15 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
             val workspaceId = dsl.select(INVITES.WORKSPACE_ID).from(INVITES)
                 .where(INVITES.CODE_HASH.eq(Tokens.hash(code))).fetchOne(INVITES.WORKSPACE_ID)
                 ?: throw notFound("invite not found")
+            val row = dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).forNoKeyUpdate().fetchOne()
+                ?: throw notFound("workspace not found")
             val scopes = workspaceScopes(dsl, workspaceId, p.userId) ?: run {
                 consumeInvite(dsl, code)
                 joinWorkspace(dsl, workspaceId, p.userId, Scopes.MEMBER_PRESET)
                 joined = true
                 Scopes.MEMBER_PRESET
             }
-            dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!.toProto(scopes)
+            row.toProto(scopes)
         }
         if (joined) announceJoined(db, hub, ws.id, p.userId)
         return ws
@@ -124,15 +170,22 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         val name = if (r.hasName()) r.name.trim().also { if (it.isEmpty() || it.length > 80) throw invalid("name must be 1 to 80 characters") } else null
         val (ws, everyone) = db.tx { dsl ->
             requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+            val row = dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).forNoKeyUpdate().fetchOne()!!
             if (r.hasModeratorDeletionEnabled()) {
                 if (settings.moderatorDeletion != ModeratorDeletion.WORKSPACE) throw forbidden("moderator deletion is controlled by the server")
-                dsl.update(WORKSPACES).set(WORKSPACES.MODERATOR_DELETION_ENABLED, r.moderatorDeletionEnabled)
-                    .where(WORKSPACES.ID.eq(workspaceId)).execute()
+                row.moderatorDeletionEnabled = r.moderatorDeletionEnabled
             }
-            if (name != null) dsl.update(WORKSPACES).set(WORKSPACES.NAME, name).where(WORKSPACES.ID.eq(workspaceId)).execute()
-            dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!.toProto(workspaceScopes(dsl, workspaceId, p.userId).orEmpty()) to workspaceAudience(dsl, workspaceId)
+            if (name != null) row.name = name
+            if (r.hasDescription()) row.description = description(r.description)
+            if (r.hasListed()) row.listed = r.listed
+            if (r.hasOpenJoin()) row.openJoin = r.openJoin
+            else if (!row.listed) row.openJoin = false
+            if (row.openJoin && !row.listed) throw invalid("open participation requires a listed workspace")
+            if (r.hasAvatarJpeg()) row.avatar = avatar(r.avatarJpeg)
+            row.store()
+            row.toProto(workspaceScopes(dsl, workspaceId, p.userId).orEmpty()) to workspaceAudience(dsl, workspaceId)
         }
-        if (name != null || r.hasModeratorDeletionEnabled()) hub.publish(everyone, ServerFrame.newBuilder()
+        hub.publish(everyone, ServerFrame.newBuilder()
             .setWorkspaceUpdated(WorkspaceUpdated.newBuilder().setWorkspaceId(workspaceId).setName(ws.name)
                 .setModeratorDeletionEnabled(ws.moderatorDeletionEnabled)).build())
         return ws
@@ -219,9 +272,34 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
     private fun WorkspacesRecord.toProto(scopes: Collection<String>): Workspace =
         Workspace.newBuilder().setId(id).setName(name).setCreatedAt(createdAt).addAllScopes(scopes.sorted())
             .setModeratorDeletionEnabled(settings.moderatorDeletion.allows(moderatorDeletionEnabled))
-            .setModeratorDeletionLocked(settings.moderatorDeletion != ModeratorDeletion.WORKSPACE).build()
+            .setModeratorDeletionLocked(settings.moderatorDeletion != ModeratorDeletion.WORKSPACE)
+            .setDescription(description).setListed(listed).setOpenJoin(openJoin)
+            .setAvatarJpeg(avatar?.let(ByteString::copyFrom) ?: ByteString.EMPTY).build()
+
+    private fun description(value: String): String = value.trim().also {
+        if ('\u0000' in it || it.encodeToByteArray().size > 500) throw invalid("description must be at most 500 UTF-8 bytes")
+    }
+
+    private fun avatar(bytes: ByteString): ByteArray? {
+        if (bytes.isEmpty) return null
+        if (bytes.size() > AVATAR_BYTES) throw invalid("avatar must be at most 16 KiB")
+        val clean = try {
+            MemoryCacheImageInputStream(bytes.newInput()).use { input ->
+                val reader = ImageIO.getImageReadersByFormatName("JPEG").next()
+                try {
+                    reader.setInput(input, true, true)
+                    if (reader.getWidth(0) > 128 || reader.getHeight(0) > 128) throw invalid("avatar must fit within 128 × 128 pixels")
+                    ByteArrayOutputStream().apply { ImageIO.write(reader.read(0), "JPEG", this) }.toByteArray()
+                } finally { reader.dispose() }
+            }
+        } catch (_: IOException) { throw invalid("avatar must be a valid JPEG") }
+        if (clean.size !in 1..AVATAR_BYTES) throw invalid("avatar must be at most 16 KiB")
+        return clean
+    }
 
     private companion object {
+        const val DIRECTORY_PAGE = 25
+        const val AVATAR_BYTES = 16 * 1024
         const val MAX_INVITE_USES = 10_000
         const val MAX_INVITE_EMAILS = 20
         const val DEFAULT_INVITE_SECONDS = 7L * 24 * 3600

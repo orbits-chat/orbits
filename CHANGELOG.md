@@ -5,6 +5,13 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-17
+
+- Workspace administrators can set a description, avatar, directory visibility and join policy at creation or later.
+- Signed-in users can search listed workspaces and join without an invite when the workspace permits it. Existing
+  workspaces remain unlisted and invite-only. Non-members see only directory metadata, not workspace contents.
+- Migration V24 adds workspace directory settings. Deploy the server before the updated web client.
+
 ## [0.1.2] - 2026-12-17
 
 - Administrator scopes no longer allow silent deletion of another author’s message. Moderator removal requires an

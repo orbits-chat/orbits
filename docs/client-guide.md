@@ -62,9 +62,15 @@ The REST route lists live in the header comments of `auth.proto` (accounts, work
 - `GET /v1/me` returns the user, email and server scopes. `GET /v1/workspaces` returns the workspaces with **your
   scopes in each**. Use the scopes to show or hide actions; the server enforces them anyway (D10).
 - Show **Create workspace** below the workspace list (and when the list is empty) if `Me.open_workspace_creation`
-  is true or `Me.scopes` includes `server:admin`. Submit `POST /v1/workspaces` with `CreateWorkspace{name}`,
-  then refresh the list and select the new workspace. An absent flag means false; joining an existing workspace
-  still requires an invite.
+  is true or `Me.scopes` includes `server:admin`. Submit `POST /v1/workspaces` with `CreateWorkspace`, then refresh
+  the list and select the new workspace. An absent creation flag means false. The creator can opt in to listing and
+  open participation, and add a description (up to 500 UTF-8 bytes) and a small JPEG avatar. A workspace admin can
+  later change these fields via `PUT /v1/workspaces/{id}`.
+- Signed-in users can browse `GET /v1/workspaces/discover?query=&after_id=`, starting at `after_id=0` and using
+  `next_after_id` for more results. It exposes only the name, description, avatar, ID, and join policy of listed
+  workspaces, not their member or channel lists. For a listed workspace that allows open participation, use
+  `POST /v1/workspaces/{id}/join`; all other workspaces require an invite. Unlisting a workspace disables open
+  participation without removing any members.
 - To remove someone else's message, send `Redact` with a non-blank `moderation_reason` (up to 240 characters).
   The conversation member must hold `messages:moderate` (directly or by admin role) and the workspace's effective
   `moderator_deletion_enabled` must be true. The reason is visible to all conversation members, including in E2EE.

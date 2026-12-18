@@ -108,6 +108,12 @@ fun Route.restRoutes(s: Services) {
                 long("after"), long("before"), q["cursor"].orEmpty(), q["limit"]?.toIntOrNull() ?: 0))
         }
     }
+    get("/v1/workspaces/discover") { call.rpc {
+        val p = call.principal(auth)
+        val q = call.request.queryParameters
+        ws.discover(p, q["query"].orEmpty(), q["after_id"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0L)
+    } }
+    post("/v1/workspaces/{id}/join") { call.rpc { ws.joinListed(call.principal(auth), call.id("id")) } }
     get("/v1/workspaces/{id}") { call.rpc { ws.get(call.principal(auth), call.id("id")) } }
     put("/v1/workspaces/{id}") { call.rpc(UpdateWorkspace.newBuilder()) { ws.update(call.principal(auth), call.id("id"), it.build()) } }
     delete("/v1/workspaces/{id}") { call.rpc(DeleteWorkspace.newBuilder()) { ws.delete(call.principal(auth), call.id("id"), it.build()); ok } }
