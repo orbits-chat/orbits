@@ -10,6 +10,7 @@ import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.ConversationsRecord
 import me.startupme.orbits.proto.v1.Content
+import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.Error
 import me.startupme.orbits.proto.v1.Event
 import me.startupme.orbits.proto.v1.Events
@@ -341,7 +342,7 @@ class Timeline(
         Plain.KindCase.MESSAGE -> {
             val m = plain.message
             validate(m.content, editing = false, bot = p.user.isBot)
-            checkMentions(dsl, c, m.content)
+            checkMentions(dsl, c, p.userId, m.content)
             if (m.threadRootSeq != 0L) {
                 val root = message(dsl, c.id, m.threadRootSeq) ?: throw invalid("thread root not found")
                 if (root.plain.message.threadRootSeq != 0L) throw invalid("threads cannot nest")
@@ -353,7 +354,7 @@ class Timeline(
             val target = message(dsl, c.id, plain.edit.targetSeq) ?: throw notFound("message not found")
             if (target.senderId != p.userId) throw forbidden("only the sender can edit a message")
             validate(plain.edit.content, editing = true, bot = p.user.isBot)
-            checkMentions(dsl, c, plain.edit.content)
+            checkMentions(dsl, c, p.userId, plain.edit.content)
             plain.edit.targetSeq
         }
         Plain.KindCase.DELETE -> {
@@ -435,12 +436,20 @@ class Timeline(
         }
     }
 
-    /** Mentioned users must belong to the conversation's workspace. */
-    private fun checkMentions(dsl: DSLContext, c: ConversationsRecord, content: Content) {
+    /** Mentioned users must be in the workspace; channel links cannot probe channels the sender hasn't joined. */
+    private fun checkMentions(dsl: DSLContext, c: ConversationsRecord, sender: Long, content: Content) {
         val users = content.mentionsList.filter { it.hasUserId() }.map { it.userId }.toSet()
-        if (users.isEmpty()) return
-        val found = dsl.fetchCount(WORKSPACE_MEMBERS, WORKSPACE_MEMBERS.WORKSPACE_ID.eq(c.workspaceId), WORKSPACE_MEMBERS.USER_ID.`in`(users))
-        if (found != users.size) throw invalid("a mentioned user is not in this workspace")
+        if (users.isNotEmpty()) {
+            val found = dsl.fetchCount(WORKSPACE_MEMBERS, WORKSPACE_MEMBERS.WORKSPACE_ID.eq(c.workspaceId), WORKSPACE_MEMBERS.USER_ID.`in`(users))
+            if (found != users.size) throw invalid("a mentioned user is not in this workspace")
+        }
+        val channels = content.mentionsList.filter { it.hasChannelId() }.map { it.channelId }.toSet()
+        if (channels.isNotEmpty()) {
+            val found = dsl.fetchCount(dsl.selectOne().from(CONVERSATIONS).join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(CONVERSATIONS.ID))
+                .where(CONVERSATIONS.WORKSPACE_ID.eq(c.workspaceId), CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()),
+                    CONVERSATIONS.ID.`in`(channels), MEMBERS.USER_ID.eq(sender)))
+            if (found != channels.size) throw invalid("a mentioned channel is not available")
+        }
     }
 
     private fun validate(c: Content, editing: Boolean, bot: Boolean) {

@@ -98,6 +98,18 @@ message ActionInvoked {
   string value = 3;
 }
 
+// POST /v1/link-preview; conversation members only, not available for E2EE.
+message LinkPreviewRequest {
+  int64 conversation_id = 1;
+  string url = 2;
+}
+
+message LinkPreview {
+  string title = 1;
+  string image_mime = 2;
+  bytes image = 3;
+}
+
 message Content {
   string text = 1;                       // UTF-8, emoji inline; lightweight markdown
   repeated Mention mentions = 2;
@@ -113,6 +125,7 @@ message Mention {
     int64 user_id = 1;
     bool channel = 2; // @channel: every member gets a mention notification
     bool here = 5;    // @here: members who are online; shown by connected clients, never pushed
+    int64 channel_id = 6; // #channel: navigates to a channel; does not send notifications
   }
   uint32 offset = 3; // UTF-8 byte range in text
   uint32 length = 4;

@@ -186,11 +186,13 @@ Every persistent thing is an `Event` in a conversation's timeline (`timeline.pro
   `User.display_name`, then `handle`. Cache members per workspace; `ProfileUpdated` pushes changes. Deleted accounts
   show as "Deleted user" with a `deleted-<id>` handle.
 - **Text** is UTF-8 with "lightweight markdown": render bold, italics, code, code blocks and links at most. **Never
-  render HTML** from messages, and only make `http(s)` and `mailto` links clickable.
-- **Mentions** (`Content.mentions`) pin a user id (or `@channel`, `@here`) to a UTF-8 byte range of `text`
-  (`offset`, `length`). Most platforms index strings in UTF-16 (JS, Kotlin, Java) or by grapheme (Swift): convert from
-  UTF-8 byte offsets when rendering and to them when sending. Render a mention with the user's current name,
-  not the text inside the range, so renames show.
+  render HTML** from messages, and only make `http(s)` and `mailto` links clickable. `POST /v1/link-preview`
+  accepts `LinkPreviewRequest{conversation_id,url}` from a member of a non-E2EE conversation. It returns a title
+  and optional raster image bytes, not markup. Never request a preview for a link in decrypted content.
+- **Mentions** (`Content.mentions`) pin a user id, channel id (`#channel`), or broadcast target (`@channel`, `@here`)
+  to a UTF-8 byte range (`offset`, `length`). Convert from byte offsets when rendering and to them when sending.
+  Use the current display name where available so renames show. A channel link opens a joined channel without
+  notifying its members; render the stored label as text when the target is not available to the viewer.
 - `Membership` events and `ConversationRemoved` change who is in a conversation. `Conversation.member_ids` is filled
   only for conversations of up to 50 members; page bigger ones with `ListConversationMembers`.
 - Threads in plain conversations: `GetThread{root_seq}` returns the root, its replies and everything targeting them.

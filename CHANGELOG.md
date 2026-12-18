@@ -5,6 +5,13 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-18
+
+- Added `#channel` mentions for joined channels. These links do not notify members, unlike `@channel`.
+- Added title and thumbnail previews for public HTTP(S) URLs in non-encrypted conversations. The server blocks
+  private destinations and does not accept preview requests for encrypted conversations.
+- No database migration is required.
+
 ## [0.1.4] - 2026-12-17
 
 - Workspace administrators can set a description, avatar, directory visibility and join policy at creation or later.

@@ -47,6 +47,7 @@ import me.startupme.orbits.proto.v1.CreateInvite
 import me.startupme.orbits.proto.v1.CreateUpload
 import me.startupme.orbits.proto.v1.CreateWorkspace
 import me.startupme.orbits.proto.v1.Error
+import me.startupme.orbits.proto.v1.LinkPreviewRequest
 import me.startupme.orbits.proto.v1.LoginRequest
 import me.startupme.orbits.proto.v1.Ok
 import me.startupme.orbits.proto.v1.SetPassword
@@ -98,6 +99,7 @@ fun Route.restRoutes(s: Services) {
         call.rpc(SetScopes.newBuilder()) { auth.setServerScopes(call.principal(auth), call.id("id"), it.build()); ok }
     }
 
+    post("/v1/link-preview") { call.rpc(LinkPreviewRequest.newBuilder()) { s.linkPreviews.get(call.principal(auth), it.build()) } }
     post("/v1/workspaces") { call.rpc(CreateWorkspace.newBuilder()) { ws.create(call.principal(auth), it.build()) } }
     get("/v1/workspaces") { call.rpc { ws.list(call.principal(auth)) } }
     get("/v1/search") {

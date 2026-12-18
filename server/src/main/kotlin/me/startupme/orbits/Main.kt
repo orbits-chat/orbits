@@ -149,6 +149,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val auth = Auth(db, settings, hub, notifier, mail)
     val uploads = UploadService(db, storage, settings.maxUploadBytes)
     val workspaces = WorkspaceService(db, hub, settings, notifier, uploads, mailer)
+    val linkPreviews = LinkPreviews(db)
     val bots = BotService(db, hub, webhooks)
     val marketplace = Marketplace(db, settings, webhooks)
     val apps = AppService(db, hub, bots, webhooks, notifier, marketplace)
