@@ -39,7 +39,8 @@ Every variable is listed in [configuration.md](configuration.md).
 | `orbits_webhook_total{result}` | Bot webhook deliveries: delivered, dropped |
 
 Worth alerting on: rising `FAILED` pushes or failed mails (credentials or provider trouble), GC pauses above ~200 ms.
-`/health` answers `ok` for load balancers.
+`GET /health` answers `ok` for load balancers. Its `X-Orbits-Version` response header reports the serving build
+version; it is not cached, so a smoke check can distinguish a rollout from a healthy older deployment.
 
 Outgoing pushes, mail and webhooks wait in the `outbox` table, so a restart loses none of them. A growing backlog
 (`select kind, count(*), min(created_at) from outbox group by kind`) means a provider or endpoint is failing; jobs are

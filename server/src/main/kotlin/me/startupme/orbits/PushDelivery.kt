@@ -48,7 +48,8 @@ object PushBody {
         val keys = reg.p256dh != null && reg.auth != null
         if (keys) return WebPushCrypto.encrypt(printer.print(payload).toByteArray(), reg.p256dh, reg.auth) to true
         val bare = payload.toBuilder().clearTitle().clearBody().clearSenderId().clearSenderName()
-            .clearWorkspaceName().clearConversationName().clearDirectMessage().build() // no content without encryption
+            .clearWorkspaceName().clearConversationName().clearDirectMessage().clearConversationKind()
+            .clearSenderAvatarUploadId().clearReplyTargetSeq().build() // no preview or reply action without encryption
         return printer.print(bare).toByteArray() to false
     }
 }

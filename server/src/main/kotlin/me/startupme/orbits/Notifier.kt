@@ -199,7 +199,7 @@ class Notifier(
         if (regs.isEmpty()) return emptyList()
         val out = mutableListOf<Push>()
         val users = regs.keys
-        val (settings, levels, names) = db.tx { dsl -> Triple(settingsOf(dsl, users), levelsOf(dsl, users, c), senderName(dsl, c.workspaceId, e.senderId)) }
+        val (settings, levels, sender) = db.tx { dsl -> Triple(settingsOf(dsl, users), levelsOf(dsl, users, c), senderPreview(dsl, c.workspaceId, e.senderId)) }
         val locales = db.tx { dsl -> localesOf(dsl, users) }
         val workspaceName = if (previews && !c.e2ee) db.tx { dsl ->
             dsl.select(WORKSPACES.NAME).from(WORKSPACES).where(WORKSPACES.ID.eq(c.workspaceId)).fetchOne(WORKSPACES.NAME).orEmpty()
@@ -219,7 +219,7 @@ class Notifier(
             val targets = regs.getValue(user).filter { silent || it.isFcm() || !hub.isActive(user) }
             if (targets.isEmpty()) continue
             val payload = payload(user, locales.getValue(user), if (kind == A5) Kind.MESSAGE else kind, c, e,
-                names, workspaceName, showPreview = previews && !c.e2ee && s?.hidePreviews != true, silent)
+                sender, workspaceName, showPreview = previews && !c.e2ee && s?.hidePreviews != true, silent)
             targets.forEach { out += Push(it.deviceId, payload, immediate = it.isFcm()) }
         }
         return out
@@ -268,17 +268,24 @@ class Notifier(
         }
     }
 
-    private suspend fun payload(user: Long, locale: String, kind: Kind, c: Conv, e: Event, sender: String,
+    private suspend fun payload(user: Long, locale: String, kind: Kind, c: Conv, e: Event, senderPreview: SenderPreview,
         workspaceName: String, showPreview: Boolean, silent: Boolean): PushPayload {
         val badge = db.tx { dsl -> badge(dsl, user, settingsOf(dsl, setOf(user))[user]) }
         val b = PushPayload.newBuilder()
             .setKind(kind).setWorkspaceId(c.workspaceId).setConversationId(c.id).setSeq(e.seq).setSenderId(e.senderId)
-            .setBadge(badge).setCollapseKey("c:${c.id}").setSilent(silent).setE2Ee(c.e2ee)
+            .setConversationKindValue(c.kind).setBadge(badge).setCollapseKey("c:${c.id}").setSilent(silent).setE2Ee(c.e2ee)
             .setHighPriority(kind == Kind.MENTION || kind == Kind.ACTION_REQUIRED)
+        val posted = !c.e2ee && e.hasPlain() && e.plain.hasMessage()
+        if (posted && !silent) b.threadRootSeq = e.plain.message.threadRootSeq
         if (showPreview && !silent) {
+            val sender = senderPreview.name
             b.workspaceName = workspaceName
             b.senderName = sender.take(80)
             b.directMessage = c.kind == Conversation.Kind.DM_VALUE
+            if (b.directMessage && posted && kind in REPLYABLE) {
+                b.senderAvatarUploadId = senderPreview.avatarUploadId
+                b.replyTargetSeq = e.seq
+            }
             b.conversationName = when {
                 c.kind == Conversation.Kind.CHANNEL_VALUE && c.name.isNotBlank() -> "#${c.name.take(80)}"
                 c.kind == Conversation.Kind.DM_VALUE -> sender.take(80)
@@ -343,11 +350,14 @@ class Notifier(
         return if (s.dndStart < s.dndEnd) minute >= s.dndStart && minute < s.dndEnd else minute >= s.dndStart || minute < s.dndEnd
     }
 
-    private fun senderName(dsl: DSLContext, workspaceId: Long, userId: Long): String =
-        dsl.select(WORKSPACE_PROFILES.DISPLAY_NAME, USERS.DISPLAY_NAME).from(USERS)
+    private data class SenderPreview(val name: String, val avatarUploadId: Long)
+
+    private fun senderPreview(dsl: DSLContext, workspaceId: Long, userId: Long): SenderPreview =
+        dsl.select(WORKSPACE_PROFILES.DISPLAY_NAME, USERS.DISPLAY_NAME, USERS.HANDLE, WORKSPACE_PROFILES.AVATAR_UPLOAD_ID).from(USERS)
             .leftJoin(WORKSPACE_PROFILES).on(WORKSPACE_PROFILES.USER_ID.eq(USERS.ID), WORKSPACE_PROFILES.WORKSPACE_ID.eq(workspaceId))
-            .where(USERS.ID.eq(userId)).fetchOne()
-            ?.let { it.value1()?.takeIf { n -> n.isNotEmpty() } ?: it.value2() } ?: ""
+            .where(USERS.ID.eq(userId)).fetchOne()?.let {
+                SenderPreview(it.value1()?.takeIf(String::isNotEmpty) ?: it.value2().orEmpty().ifEmpty { it.value3().orEmpty() }, it.value4() ?: 0L)
+            } ?: SenderPreview("", 0L)
 
     private fun mentionsOf(dsl: DSLContext, conversationId: Long, seq: Long): Set<Long> =
         dsl.select(EVENT_MENTIONS.USER_ID).from(EVENT_MENTIONS)
@@ -366,8 +376,10 @@ class Notifier(
         /** Internal marker for A5 (a channel message without a mention): only for users whose level is ALL. */
         val A5: Kind = Kind.KIND_UNSPECIFIED
 
-        /** Kinds about one message that reading it makes moot: these wait (notifications.md 2.1). */
-        val DELAYED = setOf(Kind.MESSAGE, Kind.MENTION, Kind.THREAD_REPLY, Kind.REACTION, Kind.ACTION_REQUIRED)
+        val REPLYABLE = setOf(Kind.MESSAGE, Kind.MENTION, Kind.THREAD_REPLY)
+
+        /** Kinds about one message that reading it makes moot (notifications.md 2.1). */
+        val DELAYED = REPLYABLE + setOf(Kind.REACTION, Kind.ACTION_REQUIRED)
     }
 }
 

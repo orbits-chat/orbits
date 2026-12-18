@@ -39,6 +39,7 @@ import me.startupme.orbits.proto.v1.SetPresence
 import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.SubmitCommit
 import me.startupme.orbits.proto.v1.UpdateNotificationSettings
+import java.sql.DriverManager
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -164,8 +165,27 @@ class NotifierTest {
             val (alice, bob) = t["alice"] to t["bob"]
             registerPush(bob)
             val dm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
-            rpc(alice, post(dm, "hi bob"))
+            // Set only the metadata reference; the push must never read the blob itself.
+            val avatar = 1234L
+            DriverManager.getConnection(System.getenv("ORBITS_TEST_DB_URL"), "orbits", "orbits").use { conn ->
+                conn.prepareStatement("insert into workspace_profiles (workspace_id, user_id, avatar_upload_id, updated_at) values (?, ?, ?, 0)").use {
+                    it.setLong(1, t.workspace.id); it.setLong(2, alice.user.id); it.setLong(3, avatar); it.executeUpdate()
+                }
+            }
+            val seq = rpc(alice, post(dm, "hi bob")).sendResult.seq
             val (devices, push) = rec.take().single()
+            assertEquals(Conversation.Kind.DM, push.conversationKind)
+            assertEquals(seq, push.replyTargetSeq)
+            assertEquals(avatar, push.senderAvatarUploadId)
+            val (bytes, encrypted) = PushBody.of(PushRegistrationsRecord(), push)
+            assertEquals(false, encrypted)
+            val bare = com.google.protobuf.util.JsonFormat.parser().let { parser -> PushPayload.newBuilder().apply { parser.merge(bytes.decodeToString(), this) }.build() }
+            assertEquals(0, bare.conversationKindValue)
+            assertTrue(!bare.directMessage && bare.senderName.isEmpty() && bare.workspaceName.isEmpty() && bare.conversationName.isEmpty())
+            assertEquals(0L, bare.replyTargetSeq)
+            assertEquals(0L, bare.senderAvatarUploadId)
+            assertEquals(0L, bare.senderId)
+            assertEquals("", bare.title)
             assertEquals(setOf(bob.deviceId), devices)
             assertEquals(Kind.MESSAGE, push.kind)
             assertEquals("alice", push.title)
@@ -202,6 +222,9 @@ class NotifierTest {
             val m = rec.take().single()
             assertEquals(setOf(bob.deviceId), m.first)
             assertEquals(Kind.MENTION, m.second.kind)
+            assertEquals(Conversation.Kind.CHANNEL, m.second.conversationKind)
+            assertEquals(0L, m.second.replyTargetSeq)
+            assertEquals(0L, m.second.senderAvatarUploadId)
             assertTrue(m.second.highPriority)
             assertEquals("alice in #general", m.second.title)
 
@@ -220,6 +243,25 @@ class NotifierTest {
     }
 
     @Test
+    fun `group DMs have previews but no direct message affordances`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob", "carol")
+            val (alice, bob, carol) = Triple(t["alice"], t["bob"], t["carol"])
+            registerPush(bob)
+            val group = rpc(alice, create(t, Conversation.Kind.GROUP, listOf(bob.user.id, carol.user.id), "team")).conversations.getConversations(0).id
+            rec.take()
+            rpc(alice, post(group, "hi team"))
+            val push = rec.take().single().second
+            assertEquals(Kind.MESSAGE, push.kind)
+            assertEquals("hi team", push.body)
+            assertEquals(Conversation.Kind.GROUP, push.conversationKind)
+            assertEquals(0L, push.replyTargetSeq)
+            assertEquals(0L, push.senderAvatarUploadId)
+        }
+    }
+
+    @Test
     fun `thread replies, reactions and mentions added by edits`() {
         val rec = Recorder()
         orbitsTest(settings, rec) {
@@ -233,6 +275,8 @@ class NotifierTest {
             val reply = rec.take().single()
             assertEquals(setOf(bob.deviceId), reply.first) // carol is not in the thread
             assertEquals(Kind.THREAD_REPLY, reply.second.kind)
+            assertEquals(root, reply.second.threadRootSeq)
+            assertEquals(0L, reply.second.replyTargetSeq)
 
             val react = ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(ch).setClientMsgId(ids.incrementAndGet())
                 .setPlain(Plain.newBuilder().setReaction(Reaction.newBuilder().setTargetSeq(root).setEmoji("👍"))))
@@ -264,7 +308,10 @@ class NotifierTest {
             val botAuth = AuthResult.newBuilder().setToken(bot.token).setUser(bot.bot.user).build()
             val dm = rpc(botAuth, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
             rpc(botAuth, post(dm, "Deploy?", blocks = listOf(Block.newBuilder().setButton(Button.newBuilder().setActionId("ok").setLabel("Yes")).build())))
-            assertEquals(Kind.ACTION_REQUIRED, rec.take().single().second.kind)
+            val action = rec.take().single().second
+            assertEquals(Kind.ACTION_REQUIRED, action.kind)
+            assertEquals(0L, action.replyTargetSeq)
+            assertEquals(0L, action.senderAvatarUploadId)
 
             val secret = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id), e2ee = true)).conversations.getConversations(0).id
             rpc(alice, ClientFrame.newBuilder().setSubmitCommit(SubmitCommit.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
@@ -281,6 +328,9 @@ class NotifierTest {
             assertEquals("", e2ee.conversationName)
             assertEquals("", e2ee.senderName)
             assertTrue(!e2ee.directMessage)
+            assertEquals(Conversation.Kind.DM, e2ee.conversationKind)
+            assertEquals(0L, e2ee.replyTargetSeq)
+            assertEquals(0L, e2ee.senderAvatarUploadId)
             rpc(alice, cipher(message = false)) // e.g. an encrypted reaction
             assertEquals(0, rec.take().size)
 
@@ -290,6 +340,8 @@ class NotifierTest {
             val hidden = rec.take().single().second
             assertTrue(listOf(hidden.title, hidden.body, hidden.workspaceName, hidden.conversationName, hidden.senderName).all { it.isEmpty() })
             assertTrue(!hidden.directMessage)
+            assertEquals(0L, hidden.replyTargetSeq)
+            assertEquals(0L, hidden.senderAvatarUploadId)
         }
     }
 

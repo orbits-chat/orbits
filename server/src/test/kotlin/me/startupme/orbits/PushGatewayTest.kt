@@ -3,6 +3,7 @@ package me.startupme.orbits
 import com.google.protobuf.ByteString
 import com.google.protobuf.Struct
 import com.sun.net.httpserver.HttpServer
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
@@ -125,6 +126,15 @@ class PushGatewayTest {
     }
 
     @Test
+    fun `health reports the serving build without changing the response body`() = orbitsTest {
+        val response = rest(HttpMethod.Get, "/health")
+        assertEquals(200, response.status.value)
+        assertEquals("ok", response.bodyAsText())
+        assertEquals(VERSION, response.headers["X-Orbits-Version"])
+        assertEquals("no-store", response.headers["Cache-Control"])
+    }
+
+    @Test
     fun `APNs and FCM pushes go through the gateway, encrypted end to end`() = Upstream().use { upstream ->
         withGateway(upstream.base) { gw ->
             orbitsTest(Settings(webhookAllowPrivate = true, pushGateways = mapOf(gw to "server-key-1")), dispatcher = null) {
@@ -151,6 +161,9 @@ class PushGatewayTest {
                 val toBob = decryptField(apns.body, "p", bobKeys)
                 assertEquals("alice", toBob.title)
                 assertEquals("hello from alice", toBob.body)
+                assertEquals(Conversation.Kind.DM, toBob.conversationKind)
+                assertTrue(toBob.seq > 0 && toBob.replyTargetSeq == toBob.seq)
+                assertTrue(apns.body.contains("\"sound\":\"default\""))
 
                 dmAndSend(t, alice, carol, "hi carol")
                 val fcm = upstream.next()
@@ -178,7 +191,10 @@ class PushGatewayTest {
                     assertTrue(!message.containsFields("notification")) // The app, not Firebase, opens the encrypted preview.
                     val envelope = message.getFieldsOrThrow(platform).structValue
                         .getFieldsOrThrow(if (platform == "android") "data" else "payload").structValue
-                    assertEquals("hello $platform", decryptField(jsonPrinter.print(envelope), "p", deviceKeys).body)
+                    val received = decryptField(jsonPrinter.print(envelope), "p", deviceKeys)
+                    assertEquals("hello $platform", received.body)
+                    assertEquals(Conversation.Kind.DM, received.conversationKind)
+                    assertTrue(received.seq > 0 && received.replyTargetSeq == received.seq)
                 }
 
                 // Apple says the token is dead: the core unregisters the device
