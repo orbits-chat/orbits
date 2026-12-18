@@ -48,7 +48,7 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
 
     suspend fun fetchManifest(url: String): AppManifest = withContext(Dispatchers.IO) {
         val uri = runCatching { URI(url) }.getOrNull()
-        if (uri?.scheme != "https" && !(uri?.scheme == "http" && settings.webhookAllowPrivate)) throw invalid("manifest_url must be https")
+        if (uri?.scheme != "https" && !(uri?.scheme == "http" && (settings.webhookAllowPrivate || webhooks.isTrusted(uri.host)))) throw invalid("manifest_url must be https")
         webhooks.validate(url) // SSRF guard: no private addresses unless the server allows them
         val response = runCatching {
             webhooks.guarded(url) {

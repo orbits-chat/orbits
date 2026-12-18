@@ -164,7 +164,7 @@ ORBITS_APPS_LLM_MODEL=your-model
 
 Caddy, for example: `chat.example.com { handle /apps* { reverse_proxy apps:3000 } handle { reverse_proxy orbits:8080 } }`.
 The server fetches the manifests through the public URL; if that resolves to a private address (a LAN install), also
-set `ORBITS_WEBHOOK_ALLOW_PRIVATE=true`. Orbits retries `ORBITS_SERVER_APPS` every minute until the apps answer.
+set `ORBITS_TRUSTED_HOSTS=chat.example.com` (or `ORBITS_WEBHOOK_ALLOW_PRIVATE=true` to allow every private address). Orbits retries `ORBITS_SERVER_APPS` every minute until the apps answer.
 
 ## 6a. Example apps (original plan)
 

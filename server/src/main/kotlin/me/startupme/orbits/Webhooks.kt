@@ -31,7 +31,7 @@ import javax.crypto.spec.SecretKeySpec
  * transaction: at least once, retried with backoff for about 1.5 hours, then dropped and logged.
  */
 // shortcut: targets are cached per node (set() on change); with several nodes, reload them from BOTS on each job.
-class Webhooks(private val db: Db, private val allowPrivate: Boolean, private val outbox: Outbox) : AutoCloseable {
+class Webhooks(private val db: Db, private val allowPrivate: Boolean, private val outbox: Outbox, private val trustedHosts: Set<String> = emptySet()) : AutoCloseable {
     private class Target(val url: String, val secret: String)
 
     private val log = LoggerFactory.getLogger(Webhooks::class.java)
@@ -62,15 +62,18 @@ class Webhooks(private val db: Db, private val allowPrivate: Boolean, private va
         checkAddress(uri!!.host)
     }
 
+    /** ORBITS_TRUSTED_HOSTS: hosts the operator vouches for, reached even on a private address (split DNS, hairpin NAT). */
+    fun isTrusted(host: String?) = host != null && host.lowercase().trimEnd('.') in trustedHosts
+
     private fun checkAddress(host: String) {
-        if (allowPrivate) return
+        if (allowPrivate || isTrusted(host)) return
         // Unguarded on purpose: a host with any private address is refused outright, not just filtered.
         val addresses = runCatching { InetAddress.getAllByName(host).toList() }.getOrElse { throw invalid("webhook host does not resolve") }
         if (addresses.any(::isPrivate)) throw invalid("webhook_url points to a private address")
     }
 
     /** Runs a request to [url] with its host guarded (SsrfGuard): the connection cannot land on a private address. */
-    fun <T> guarded(url: String, block: () -> T): T = if (allowPrivate) block() else SsrfGuard.during(URI(url).host, block)
+    fun <T> guarded(url: String, block: () -> T): T = if (allowPrivate || isTrusted(URI(url).host)) block() else SsrfGuard.during(URI(url).host, block)
 
     /** In the event's transaction: one job per recipient bot with a webhook, except the sender. */
     fun enqueue(dsl: DSLContext, recipients: Collection<Long>, senderId: Long, frame: ServerFrame) {

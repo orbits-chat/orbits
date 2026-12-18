@@ -26,6 +26,7 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_SEARCH` | `true` | message search ([docs/search.md](docs/search.md)); `false` stops indexing, and turning it on again backfills |
 | `ORBITS_APPS_IMAGE`, `ORBITS_APPS_LLM_BASE_URL`, `ORBITS_APPS_LLM_API_KEY`, `ORBITS_APPS_LLM_MODEL`, `ORBITS_APPS_ALLOW_PRIVATE` | edge image, none, false | the compose `apps` profile (first-party apps); see [marketplace.md](marketplace.md) |
 | `ORBITS_WEBHOOK_ALLOW_PRIVATE` | `false` | allow bot webhooks to private/loopback addresses |
+| `ORBITS_TRUSTED_HOSTS` | none | comma-separated hostnames reached even when they resolve to private addresses (split DNS), e.g. your apps' host; narrower than `ORBITS_WEBHOOK_ALLOW_PRIVATE` |
 | `ORBITS_DB_POOL` | `20` | |
 | `ORBITS_METRICS_TOKEN` | off | enables `/metrics` (Prometheus, Bearer token) |
 | `ORBITS_INSECURE_DEFAULTS` | `false` | allow the old development passwords (throwaway setups only) |

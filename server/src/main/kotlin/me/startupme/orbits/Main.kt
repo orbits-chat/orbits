@@ -78,6 +78,7 @@ fun main() {
             pushDelaySeconds = env["ORBITS_PUSH_DELAY_SECONDS"]?.toLong() ?: 10,
             defaultLocale = env["ORBITS_DEFAULT_LOCALE"]?.let { I18n.supported(it) ?: error("ORBITS_DEFAULT_LOCALE must be one of ${I18n.SUPPORTED}") } ?: "en",
             webhookAllowPrivate = env["ORBITS_WEBHOOK_ALLOW_PRIVATE"].toBoolean(),
+            trustedHosts = env["ORBITS_TRUSTED_HOSTS"].orEmpty().split(',').map { it.trim().lowercase().trimEnd('.') }.filter { it.isNotEmpty() }.toSet(),
             pushPreviews = env["ORBITS_PUSH_PREVIEWS"]?.toBoolean() ?: true,
             vapidSubject = env["ORBITS_VAPID_SUBJECT"] ?: "mailto:admin@localhost",
             publicUrl = (env["ORBITS_PUBLIC_URL"] ?: "http://localhost:$port").trimEnd('/'),
@@ -124,13 +125,14 @@ data class Settings(
     val metricsToken: String? = null,           // enables /metrics (Bearer)
     val pushGateways: Map<String, String> = emptyMap(), // allowed push gateways (url -> this server's key); the first is the default
     val webhookAllowPrivate: Boolean = false,   // allow outgoing requests to private/loopback addresses: bot webhooks, push endpoints, gateways on your own network
+    val trustedHosts: Set<String> = emptySet(), // hosts reached even on a private address (split DNS), e.g. your own apps' host
 )
 
 class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher: PushDispatcher? = null, gateway: GatewayClient? = null) {
     val hub = Hub().also { Metrics.connections(it) }
     init { I18n.defaultLocale = settings.defaultLocale }
     val outbox = Outbox(db)
-    val webhooks = Webhooks(db, settings.webhookAllowPrivate, outbox)
+    val webhooks = Webhooks(db, settings.webhookAllowPrivate, outbox, settings.trustedHosts)
     val vapid = loadVapid(db, settings.vapidSubject)
     private val gatewayClient = gateway ?: settings.pushGateways.takeIf { it.isNotEmpty() }?.let { HttpGatewayClient(it, it.keys.first()) }
     private val pushDelivery = PushDelivery(db, vapid, webhooks, gatewayClient)

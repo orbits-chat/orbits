@@ -192,4 +192,16 @@ class MarketplaceTest {
                 AddManifestApp.newBuilder().setManifestUrl(app.manifest("/y.json", "NotReverseDns")).build()).status.value)
         }
     }
+
+    @Test
+    fun `manifests on a private address are refused unless their host is trusted`() = FakeApp().use { app ->
+        val url = app.manifest("/summary/manifest.json", "me.startupme.summary")
+        val offer = AddManifestApp.newBuilder().setManifestUrl(url).build()
+        orbitsTest(Settings()) {
+            assertEquals(400, rest(HttpMethod.Post, "/v1/admin/catalog", team("alice").let { it["alice"].token }, offer).status.value)
+        }
+        orbitsTest(Settings(trustedHosts = setOf("127.0.0.1"))) {
+            assertEquals(200, rest(HttpMethod.Post, "/v1/admin/catalog", team("alice").let { it["alice"].token }, offer).status.value)
+        }
+    }
 }

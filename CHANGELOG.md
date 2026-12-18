@@ -5,6 +5,11 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-18
+
+- Added `ORBITS_TRUSTED_HOSTS`: hostnames the server reaches even when they resolve to private addresses (split DNS),
+  such as the host of your apps. Other private destinations stay blocked. No database migration is required.
+
 ## [0.1.5] - 2026-12-18
 
 - Added `#channel` mentions for joined channels. These links do not notify members, unlike `@channel`.
