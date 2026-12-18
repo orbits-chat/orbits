@@ -131,7 +131,11 @@ class NotifierTest {
             connect(bob.token)
             assertTrue(currentServices!!.hub.isActive(bob.user.id))
             rpc(alice, post(channel, "unread channel message"))
-            assertEquals("unread channel message", rec.take().single().second.body)
+            val push = rec.take().single().second
+            assertEquals("unread channel message", push.body)
+            assertEquals(t.workspace.name, push.workspaceName)
+            assertEquals("#dev", push.conversationName)
+            assertTrue(!push.directMessage)
         }
     }
 
@@ -166,6 +170,10 @@ class NotifierTest {
             assertEquals(Kind.MESSAGE, push.kind)
             assertEquals("alice", push.title)
             assertEquals("hi bob", push.body)
+            assertEquals(t.workspace.name, push.workspaceName)
+            assertEquals("alice", push.conversationName)
+            assertEquals("alice", push.senderName)
+            assertTrue(push.directMessage)
             assertEquals(1, push.badge)
             assertEquals("c:$dm", push.collapseKey)
 
@@ -269,13 +277,19 @@ class NotifierTest {
             assertTrue(e2ee.e2Ee)
             assertEquals("", e2ee.title)
             assertEquals("", e2ee.body)
+            assertEquals("", e2ee.workspaceName)
+            assertEquals("", e2ee.conversationName)
+            assertEquals("", e2ee.senderName)
+            assertTrue(!e2ee.directMessage)
             rpc(alice, cipher(message = false)) // e.g. an encrypted reaction
             assertEquals(0, rec.take().size)
 
             rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setHidePreviews(true).build()).parse(NotificationSettings.newBuilder())
             val plainDm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
             rpc(alice, post(plainDm, "private"))
-            assertEquals("" to "", rec.take().single().second.let { it.title to it.body })
+            val hidden = rec.take().single().second
+            assertTrue(listOf(hidden.title, hidden.body, hidden.workspaceName, hidden.conversationName, hidden.senderName).all { it.isEmpty() })
+            assertTrue(!hidden.directMessage)
         }
     }
 

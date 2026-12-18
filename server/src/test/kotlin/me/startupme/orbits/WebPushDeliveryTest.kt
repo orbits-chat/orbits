@@ -135,7 +135,7 @@ class WebPushDeliveryTest {
             register(bob, PushRegistration.Channel.UNIFIED_PUSH, "${push.base}/up/bob", null)
             register(carol, PushRegistration.Channel.WEB_PUSH, "${push.base}/wp/carol", null)
             val group = rpc(alice, ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
-                .setKind(Conversation.Kind.GROUP).addMemberIds(bob.user.id).addMemberIds(carol.user.id))).conversations.getConversations(0).id
+                .setKind(Conversation.Kind.GROUP).setName("private group").addMemberIds(bob.user.id).addMemberIds(carol.user.id))).conversations.getConversations(0).id
             rpc(alice, post(group, "a secret plan"))
 
             val pushes = listOf(push.next(), push.next()).associateBy { it.path }
@@ -146,6 +146,9 @@ class WebPushDeliveryTest {
             assertEquals(group, bare.conversationId)
             assertEquals("", bare.title)
             assertEquals("", bare.body)
+            assertEquals("", bare.workspaceName)
+            assertEquals("", bare.conversationName)
+            assertEquals("", bare.senderName)
             assertEquals(0, pushes.getValue("/wp/carol").body.size) // Web Push: no payload without encryption
         }
     }

@@ -11,6 +11,7 @@ import me.startupme.orbits.db.Tables.SESSIONS
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACE_GRANTS
 import me.startupme.orbits.db.Tables.WORKSPACE_PROFILES
+import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.tables.records.NotificationSettingsRecord
 import me.startupme.orbits.db.tables.records.PushRegistrationsRecord
 import me.startupme.orbits.proto.v1.PushRegistration.Channel
@@ -200,6 +201,9 @@ class Notifier(
         val users = regs.keys
         val (settings, levels, names) = db.tx { dsl -> Triple(settingsOf(dsl, users), levelsOf(dsl, users, c), senderName(dsl, c.workspaceId, e.senderId)) }
         val locales = db.tx { dsl -> localesOf(dsl, users) }
+        val workspaceName = if (previews && !c.e2ee) db.tx { dsl ->
+            dsl.select(WORKSPACES.NAME).from(WORKSPACES).where(WORKSPACES.ID.eq(c.workspaceId)).fetchOne(WORKSPACES.NAME).orEmpty()
+        } else ""
         for (user in users) {
             val kind = intents.getValue(user)
             val s = settings[user]
@@ -214,7 +218,8 @@ class Notifier(
             // Android decides whether this conversation is actually visible. Presence alone can't tell.
             val targets = regs.getValue(user).filter { silent || it.isFcm() || !hub.isActive(user) }
             if (targets.isEmpty()) continue
-            val payload = payload(user, locales.getValue(user), if (kind == A5) Kind.MESSAGE else kind, c, e, names, showPreview = previews && !c.e2ee && s?.hidePreviews != true, silent)
+            val payload = payload(user, locales.getValue(user), if (kind == A5) Kind.MESSAGE else kind, c, e,
+                names, workspaceName, showPreview = previews && !c.e2ee && s?.hidePreviews != true, silent)
             targets.forEach { out += Push(it.deviceId, payload, immediate = it.isFcm()) }
         }
         return out
@@ -263,13 +268,22 @@ class Notifier(
         }
     }
 
-    private suspend fun payload(user: Long, locale: String, kind: Kind, c: Conv, e: Event, sender: String, showPreview: Boolean, silent: Boolean): PushPayload {
+    private suspend fun payload(user: Long, locale: String, kind: Kind, c: Conv, e: Event, sender: String,
+        workspaceName: String, showPreview: Boolean, silent: Boolean): PushPayload {
         val badge = db.tx { dsl -> badge(dsl, user, settingsOf(dsl, setOf(user))[user]) }
         val b = PushPayload.newBuilder()
             .setKind(kind).setWorkspaceId(c.workspaceId).setConversationId(c.id).setSeq(e.seq).setSenderId(e.senderId)
             .setBadge(badge).setCollapseKey("c:${c.id}").setSilent(silent).setE2Ee(c.e2ee)
             .setHighPriority(kind == Kind.MENTION || kind == Kind.ACTION_REQUIRED)
         if (showPreview && !silent) {
+            b.workspaceName = workspaceName
+            b.senderName = sender.take(80)
+            b.directMessage = c.kind == Conversation.Kind.DM_VALUE
+            b.conversationName = when {
+                c.kind == Conversation.Kind.CHANNEL_VALUE && c.name.isNotBlank() -> "#${c.name.take(80)}"
+                c.kind == Conversation.Kind.DM_VALUE -> sender.take(80)
+                else -> c.name.take(80)
+            }
             val named = c.kind != Conversation.Kind.DM_VALUE && c.name.isNotEmpty()
             b.title = when {
                 kind == Kind.ADDED_TO_CONVERSATION -> if (named) I18n.t(locale, "Added to #{channel}", "channel" to c.name) else I18n.t(locale, "Added to a conversation")

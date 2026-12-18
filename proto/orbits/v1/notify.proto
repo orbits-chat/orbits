@@ -107,6 +107,10 @@ message PushPayload {
   bool silent = 10;           // update state, show nothing
   bool high_priority = 11;    // mentions and ACTION_REQUIRED
   bool e2ee = 12;             // decrypt the event (conversation_id, seq) to show anything
+  string workspace_name = 13;    // encrypted push metadata; omitted when previews are hidden or for E2EE
+  string conversation_name = 14; // channel name or the recipient's DM peer
+  string sender_name = 15;       // separate from the display-ready title
+  bool direct_message = 16;      // 1:1 DM preview; omitted when names are hidden
 }
 
 message VapidKey {
