@@ -322,6 +322,11 @@ class NotifierTest {
             rpc(alice, cipher(message = true))
             val e2ee = rec.take().single().second
             assertTrue(e2ee.e2Ee)
+            assertTrue(e2ee.allowLocalEncryptedPreview)
+            val (bareBytes, bareEncrypted) = PushBody.of(PushRegistrationsRecord(), e2ee)
+            assertEquals(false, bareEncrypted)
+            val bare = PushPayload.newBuilder().apply { jsonParser.merge(bareBytes.decodeToString(), this) }.build()
+            assertTrue(!bare.allowLocalEncryptedPreview)
             assertEquals("", e2ee.title)
             assertEquals("", e2ee.body)
             assertEquals("", e2ee.workspaceName)
@@ -335,6 +340,8 @@ class NotifierTest {
             assertEquals(0, rec.take().size)
 
             rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setHidePreviews(true).build()).parse(NotificationSettings.newBuilder())
+            rpc(alice, cipher(message = true))
+            assertTrue(!rec.take().single().second.allowLocalEncryptedPreview)
             val plainDm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
             rpc(alice, post(plainDm, "private"))
             val hidden = rec.take().single().second
@@ -342,6 +349,44 @@ class NotifierTest {
             assertTrue(!hidden.directMessage)
             assertEquals(0L, hidden.replyTargetSeq)
             assertEquals(0L, hidden.senderAvatarUploadId)
+        }
+    }
+
+    @Test
+    fun `preview opt out revokes an encrypted grant already queued for delivery`() {
+        val rec = Recorder()
+        orbitsTest(settings.copy(pushDelaySeconds = 60), rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val secret = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id), e2ee = true)).conversations.getConversations(0).id
+            rpc(alice, ClientFrame.newBuilder().setSubmitCommit(SubmitCommit.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
+                .setCommit(MlsCommit.newBuilder().setEpoch(0).setCommit(ByteString.copyFromUtf8("test commit")))))
+            rpc(alice, ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
+                .setCountsAsUnread(true).setCiphertext(Ciphertext.newBuilder().setEpoch(1).setMlsMessage(ByteString.copyFromUtf8("test ciphertext")))))
+            assertEquals(0, rec.take().size) // TRIGGER is done, the PUSH is queued but not due yet.
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().setHidePreviews(true).build()).parse(NotificationSettings.newBuilder())
+            currentServices!!.db.tx { it.update(me.startupme.orbits.db.Tables.OUTBOX).set(me.startupme.orbits.db.Tables.OUTBOX.DUE_AT, 0L).execute() }
+            assertTrue(!rec.take().single().second.allowLocalEncryptedPreview)
+        }
+    }
+
+    @Test
+    fun `server disabled previews never authorize a locally decrypted preview`() {
+        val rec = Recorder()
+        orbitsTest(settings.copy(pushPreviews = false), rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val secret = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id), e2ee = true)).conversations.getConversations(0).id
+            rpc(alice, ClientFrame.newBuilder().setSubmitCommit(SubmitCommit.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
+                .setCommit(MlsCommit.newBuilder().setEpoch(0).setCommit(ByteString.copyFromUtf8("test commit")))))
+            rec.take()
+            rpc(alice, ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(secret).setClientMsgId(ids.incrementAndGet())
+                .setCountsAsUnread(true).setCiphertext(Ciphertext.newBuilder().setEpoch(1).setMlsMessage(ByteString.copyFromUtf8("test ciphertext")))))
+            val notification = rec.take().single().second
+            assertTrue(notification.e2Ee)
+            assertTrue(!notification.allowLocalEncryptedPreview)
         }
     }
 

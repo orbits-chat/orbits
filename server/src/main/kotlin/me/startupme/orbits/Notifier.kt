@@ -219,7 +219,7 @@ class Notifier(
             val targets = regs.getValue(user).filter { silent || it.isFcm() || !hub.isActive(user) }
             if (targets.isEmpty()) continue
             val payload = payload(user, locales.getValue(user), if (kind == A5) Kind.MESSAGE else kind, c, e,
-                sender, workspaceName, showPreview = previews && !c.e2ee && s?.hidePreviews != true, silent)
+                sender, workspaceName, showPreview = previews && s?.hidePreviews != true, silent)
             targets.forEach { out += Push(it.deviceId, payload, immediate = it.isFcm()) }
         }
         return out
@@ -245,18 +245,24 @@ class Notifier(
         val reg = db.tx { dsl -> dsl.selectFrom(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.DEVICE_ID.eq(job.target)).fetchOne() }
             ?: return Outbox.Outcome.DONE // unregistered meanwhile
         var payload = PushPayload.parseFrom(job.payload)
-        if (payload.kind in DELAYED && (reg.isFcm() || pushDelayMillis > 0)) {
-            if (!reg.isFcm() && hub.isActive(reg.userId)) return Outbox.Outcome.DONE
-            val (lastRead, badge) = db.tx { dsl ->
-                dsl.select(MEMBERS.LAST_READ_SEQ).from(MEMBERS)
-                    .where(MEMBERS.CONVERSATION_ID.eq(payload.conversationId), MEMBERS.USER_ID.eq(reg.userId)).fetchOne(MEMBERS.LAST_READ_SEQ) to
-                    badge(dsl, reg.userId, settingsOf(dsl, setOf(reg.userId))[reg.userId])
+        val checkRead = payload.kind in DELAYED && (reg.isFcm() || pushDelayMillis > 0)
+        if (checkRead || payload.allowLocalEncryptedPreview) {
+            if (checkRead && !reg.isFcm() && hub.isActive(reg.userId)) return Outbox.Outcome.DONE
+            val (lastRead, currentBadge, previewAllowed) = db.tx { dsl ->
+                val seen = dsl.select(MEMBERS.LAST_READ_SEQ).from(MEMBERS)
+                    .where(MEMBERS.CONVERSATION_ID.eq(payload.conversationId), MEMBERS.USER_ID.eq(reg.userId)).fetchOne(MEMBERS.LAST_READ_SEQ)
+                val settings = settingsOf(dsl, setOf(reg.userId))[reg.userId]
+                Triple(seen, if (checkRead) badge(dsl, reg.userId, settings) else payload.badge, previews && settings?.hidePreviews != true)
             }
-            if (lastRead == null || lastRead >= payload.seq) {
+            val stillUnread = lastRead != null && lastRead < payload.seq
+            if (checkRead && !stillUnread) {
                 Metrics.count("orbits_push_total", "channel", "any", "result", "read_before_sent")
                 return Outbox.Outcome.DONE
             }
-            payload = payload.toBuilder().setBadge(badge).build()
+            // A queued grant can be revoked by a preference change or by loss of membership before delivery.
+            payload = payload.toBuilder().setBadge(currentBadge).apply {
+                if (!previewAllowed || !stillUnread) clearAllowLocalEncryptedPreview()
+            }.build()
         }
         val result = runCatching { dispatcher.deliver(reg, payload) }.getOrElse { log.info("push to device {} failed: {}", reg.deviceId, it.message); PushDelivery.Result.FAILED }
         Metrics.count("orbits_push_total", "channel", Channel.forNumber(reg.channel.toInt())?.name ?: "?", "result", result.name)
@@ -277,7 +283,9 @@ class Notifier(
             .setHighPriority(kind == Kind.MENTION || kind == Kind.ACTION_REQUIRED)
         val posted = !c.e2ee && e.hasPlain() && e.plain.hasMessage()
         if (posted && !silent) b.threadRootSeq = e.plain.message.threadRootSeq
-        if (showPreview && !silent) {
+        // Grant permission, never supply content. The receiving app must already have decrypted this event.
+        b.allowLocalEncryptedPreview = showPreview && !silent && c.e2ee && e.hasCiphertext() && kind == Kind.MESSAGE
+        if (showPreview && !c.e2ee && !silent) {
             val sender = senderPreview.name
             b.workspaceName = workspaceName
             b.senderName = sender.take(80)
