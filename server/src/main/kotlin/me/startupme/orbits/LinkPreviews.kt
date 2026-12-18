@@ -68,11 +68,12 @@ class LinkPreviews(private val db: Db) {
             val result = SsrfGuard.during(host) {
                 val addresses = InetAddress.getAllByName(host)
                 if (addresses.any(Webhooks::isPrivate)) return@during null
-                val req = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(4)).header("Accept", "text/html,image/*").GET().build()
+                val req = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(4)).header("Accept", "text/html,image/*")
+                    .header("User-Agent", "Mozilla/5.0 (compatible; OrbitsLinkPreview/1.0)").GET().build()
                 val job = http.sendAsync(req) { info ->
                     val mime = previewMime(info.headers().firstValue("content-type").orElse(""))
                     val html = mime == "text/html"
-                    val cap = if (info.statusCode() != 200) 0 else if (html) 256 * 1024 else if (mime in RASTER) 512 * 1024 else 0
+                    val cap = if (info.statusCode() != 200) 0 else if (html) 2 * 1024 * 1024 else if (mime in RASTER) 512 * 1024 else 0
                     PreviewBody(cap, html || cap == 0)
                 }
                 try { job.get(5, TimeUnit.SECONDS) } finally { job.cancel(true) }
@@ -97,7 +98,7 @@ class LinkPreviews(private val db: Db) {
 
 private fun previewMime(value: String) = value.substringBefore(';').lowercase().trim()
 
-/** Keep just the HTML prefix; oversized images are discarded rather than returned with truncated bytes. */
+/** Keep the HTML up to `</head>` (sites like YouTube put og tags ~800 KiB in); oversized images are discarded. */
 private class PreviewBody(private val cap: Int, private val prefix: Boolean) : HttpResponse.BodySubscriber<ByteArray> {
     private val result = CompletableFuture<ByteArray>()
     private val bytes = ByteArrayOutputStream()
@@ -113,7 +114,8 @@ private class PreviewBody(private val cap: Int, private val prefix: Boolean) : H
             val chunk = ByteArray(n)
             source.get(chunk)
             bytes.write(chunk)
-            if (source.hasRemaining() || (prefix && bytes.size() == cap)) {
+            val headDone = prefix && String(chunk, Charsets.ISO_8859_1).contains("</head", ignoreCase = true)
+            if (source.hasRemaining() || (prefix && bytes.size() == cap) || headDone) {
                 if (prefix) onComplete() else onError(IllegalArgumentException("preview image too large"))
                 upstream.cancel()
                 return

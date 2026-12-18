@@ -5,6 +5,8 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+- Link previews read pages up to `</head>` (max 2 MiB) and send a User-Agent, so YouTube and similar sites preview.
+
 ## [0.1.7] - 2026-12-18
 
 - The admin console creates and edits workspaces with all their settings: description, photo, directory listing and

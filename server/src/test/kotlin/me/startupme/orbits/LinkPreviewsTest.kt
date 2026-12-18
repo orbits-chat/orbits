@@ -19,6 +19,13 @@ class LinkPreviewsTest {
     }
 
     @Test
+    fun `finds og tags after a large inline script, as on YouTube`() {
+        val html = "<html><head><script>" + "var x = '<meta>';".repeat(60_000) + "</script>" +
+            "<meta property=\"og:title\" content=\"Video\"><meta property=\"og:image\" content=\"https://i.ytimg.com/vi/x/maxresdefault.jpg\"></head>"
+        assertEquals("Video" to "https://i.ytimg.com/vi/x/maxresdefault.jpg", previewMeta(html))
+    }
+
+    @Test
     fun `disallows URL credentials and non web ports`() {
         assertNull(previewUri("file:///etc/hosts"))
         assertNull(previewUri("https://me:secret@example.org/image"))
