@@ -85,6 +85,7 @@ fun main() {
             mail = MailSettings.fromEnv(env),
             digestDelayMinutes = env["ORBITS_DIGEST_DELAY_MINUTES"]?.toLong() ?: 60,
             pushGateways = gateways,
+            iosFcmApps = env["ORBITS_IOS_FCM_APPS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
             metricsToken = env["ORBITS_METRICS_TOKEN"]?.takeIf { it.isNotBlank() },
         )
         Services(db, storage, settings)
@@ -126,6 +127,7 @@ data class Settings(
     val pushGateways: Map<String, String> = emptyMap(), // allowed push gateways (url -> this server's key); the first is the default
     val webhookAllowPrivate: Boolean = false,   // allow outgoing requests to private/loopback addresses: bot webhooks, push endpoints, gateways on your own network
     val trustedHosts: Set<String> = emptySet(), // hosts reached even on a private address (split DNS), e.g. your own apps' host
+    val iosFcmApps: Set<String> = emptySet(), // app IDs whose default gateway has been configured for iOS FCM
 )
 
 class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher: PushDispatcher? = null, gateway: GatewayClient? = null) {

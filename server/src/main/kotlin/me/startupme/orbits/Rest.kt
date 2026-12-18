@@ -87,6 +87,12 @@ fun Route.restRoutes(s: Services) {
     get("/v1/users/{id}") { call.rpc { s.profiles.user(call.principal(auth), call.id("id"), null) } }
     get("/v1/devices") { call.rpc { auth.devices(call.principal(auth)) } }
     get("/v1/push/vapid-public-key") { call.rpc { s.notifications.vapidKey() } }
+    get("/v1/push/ios-fcm") { call.rpc {
+        call.principal(auth)
+        val id = call.request.queryParameters["app_id"]
+        if (id == null || s.settings.pushGateways.isEmpty() || id !in s.settings.iosFcmApps) throw notFound("iOS FCM is not enabled for this app")
+        ok
+    } }
     put("/v1/devices/current/push") { call.rpc(PushRegistration.newBuilder()) { s.notifications.register(call.principal(auth), it.build()); ok } }
     delete("/v1/devices/current/push") { call.rpc { s.notifications.unregister(call.principal(auth)); ok } }
     get("/v1/notification-settings") { call.rpc { s.notifications.settings(call.principal(auth)) } }

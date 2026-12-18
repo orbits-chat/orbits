@@ -65,4 +65,5 @@ message GatewayApp {
   string token_uri = 10;     // defaults to https://oauth2.googleapis.com/token
   // Overrides the APNs/FCM base URL (tests, proxies)
   string endpoint = 11;
+  bool fcm_apns = 12;        // FCM for an Apple app: relay the Orbits envelope in message.apns.payload
 }

@@ -7,6 +7,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.testing.ApplicationTestBuilder
+import kotlinx.coroutines.runBlocking
 import me.startupme.orbits.proto.v1.AuthResult
 import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.Content
@@ -85,6 +86,9 @@ class PushGatewayTest {
         GatewayApp.newBuilder().setId("me.orbits.android").setPlatform(PushPlatform.FCM).setProjectId("orbits-proj")
             .setClientEmail("push@orbits-proj.iam.gserviceaccount.com").setPrivateKey(pem(fcmKey.private.encoded))
             .setTokenUri("$upstream/token").setEndpoint(upstream).build(),
+        GatewayApp.newBuilder().setId("me.orbits.ios").setPlatform(PushPlatform.FCM).setProjectId("orbits-proj")
+            .setFcmApns(true).setClientEmail("push@orbits-proj.iam.gserviceaccount.com").setPrivateKey(pem(fcmKey.private.encoded))
+            .setTokenUri("$upstream/token").setEndpoint(upstream).build(),
     )
 
     /** Runs a gateway-only server (no database, no storage) on a free port. */
@@ -152,6 +156,7 @@ class PushGatewayTest {
                 assertEquals("/v1/projects/orbits-proj/messages:send", fcm.path)
                 assertEquals("Bearer ya29.fake", fcm.headers["authorization"])
                 assertTrue(fcm.body.contains("\"token\":\"fcm-token-carol\""))
+                assertTrue(fcm.body.contains("\"android\"") && !fcm.body.contains("\"apns\""))
                 assertEquals("hi carol", decryptField(fcm.body, "p", carolKeys).body)
 
                 // Apple says the token is dead: the core unregisters the device
@@ -162,6 +167,52 @@ class PushGatewayTest {
                 assertEquals("", rest(HttpMethod.Get, "/v1/devices", bob.token).parse(Devices.newBuilder()).devicesList.single().pushChannel)
             }
         }
+    }
+
+    @Test
+    fun `iOS FCM uses the APNs envelope for alerts and silent events`() = Upstream().use { upstream ->
+        val gateway = PushGateway(setOf("test"), apps(upstream.base))
+        val base = GatewayPush.newBuilder().setPlatform(PushPlatform.FCM).setAppId("me.orbits.ios").setToken("ios-token")
+            .setPayload(ByteString.copyFromUtf8("fixture")).setCollapseKey("c42").build()
+        fun envelope(silent: Boolean, encrypted: Boolean): Struct {
+            val result = runBlocking { gateway.push("test", base.toBuilder().setSilent(silent).setEncrypted(encrypted).build()) }
+            assertEquals(GatewayResult.Status.DELIVERED, result.status)
+            val hit = upstream.next()
+            assertEquals("/v1/projects/orbits-proj/messages:send", hit.path)
+            assertEquals("Bearer ya29.fake", hit.headers["authorization"])
+            val root = Struct.newBuilder().also { jsonParser.merge(hit.body, it) }.build()
+            val message = root.getFieldsOrThrow("message").structValue
+            assertEquals("ios-token", message.getFieldsOrThrow("token").stringValue)
+            assertTrue(!message.containsFields("android") && !message.containsFields("data"))
+            val apns = message.getFieldsOrThrow("apns").structValue
+            val headers = apns.getFieldsOrThrow("headers").structValue
+            assertEquals("me.orbits.ios", headers.getFieldsOrThrow("apns-topic").stringValue)
+            assertEquals(if (silent) "background" else "alert", headers.getFieldsOrThrow("apns-push-type").stringValue)
+            assertEquals(if (silent) "5" else "10", headers.getFieldsOrThrow("apns-priority").stringValue)
+            assertEquals("c42", headers.getFieldsOrThrow("apns-collapse-id").stringValue)
+            return apns.getFieldsOrThrow("payload").structValue
+        }
+        val alert = envelope(silent = false, encrypted = true)
+        assertEquals("fixture", Base64.getDecoder().decode(alert.getFieldsOrThrow("p").stringValue).decodeToString())
+        val alertAps = alert.getFieldsOrThrow("aps").structValue
+        assertEquals(1.0, alertAps.getFieldsOrThrow("mutable-content").numberValue)
+        assertTrue(alertAps.containsFields("alert"))
+        val silent = envelope(silent = true, encrypted = false)
+        assertEquals("fixture", Base64.getDecoder().decode(silent.getFieldsOrThrow("d").stringValue).decodeToString())
+        val silentAps = silent.getFieldsOrThrow("aps").structValue
+        assertEquals(1.0, silentAps.getFieldsOrThrow("content-available").numberValue)
+        assertTrue(!silentAps.containsFields("alert") && !silentAps.containsFields("mutable-content"))
+    }
+
+    @Test
+    fun `only enabled Apple app IDs advertise iOS FCM`() = orbitsTest(Settings(
+        pushGateways = mapOf("https://push.example.org" to "test"), iosFcmApps = setOf("me.orbits.ios"),
+    )) {
+        val alice = signup("alice")
+        val route = "/v1/push/ios-fcm?app_id="
+        assertEquals(401, rest(HttpMethod.Get, route + "me.orbits.ios").status.value)
+        assertEquals(404, rest(HttpMethod.Get, route + "me.orbits.android", alice.token).status.value)
+        rest(HttpMethod.Get, route + "me.orbits.ios", alice.token).parse(Ok.newBuilder())
     }
 
     @Test

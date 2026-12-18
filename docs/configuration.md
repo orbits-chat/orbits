@@ -39,7 +39,8 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_ROLES` | `core` | `core`, `push-gateway`, or `core,push-gateway` (one image, see docs/notifications.md) |
 | `ORBITS_PUSH_GATEWAYS` | none | gateways core may use for APNs/FCM: `https://push.example.org=<this server's key>,...`; first is the default |
 | `ORBITS_GATEWAY_KEYS` | none | push-gateway role: keys of the servers it accepts, comma-separated |
-| `ORBITS_GATEWAY_APPS` | none | push-gateway role: JSON file with APNs/FCM app credentials (`GatewayApps` in proto/orbits/v1/gateway.proto) |
+| `ORBITS_GATEWAY_APPS` | none | push-gateway role: JSON file with APNs/FCM app credentials (`GatewayApps` in proto/orbits/v1/gateway.proto); set `fcmApns: true` only on FCM entries for iOS |
+| `ORBITS_IOS_FCM_APPS` | none | core role: comma-separated iOS bundle IDs whose default gateway is ready for iOS FCM; leave empty until configured |
 
 Mail settings in detail: [mail.md](mail.md). Push gateway roles: [notifications.md](notifications.md) section 4.
 Languages: [i18n.md](i18n.md). Search: [search.md](search.md). Running in production: [operations.md](operations.md).
