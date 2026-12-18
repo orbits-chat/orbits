@@ -5,7 +5,12 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
+Server and web now share the 0.2.0 version.
+
 - Link previews read pages up to `</head>` (max 2 MiB) and send a User-Agent, so YouTube and similar sites preview.
+  No database migration is required.
 
 ## [0.1.7] - 2026-12-18
 
