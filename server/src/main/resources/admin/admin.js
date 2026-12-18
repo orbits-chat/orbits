@@ -409,20 +409,21 @@ const SERVER = {
   async workspaces() {
     crumbs(t('Server'), t('Workspaces'));
     const create = () => {
-      const name = h('input', { required: true, maxLength: 80 });
+      const f = workspaceFields();
       return openDialog({ title: t('Create workspace'), text: t('You become the admin of workspaces you create. Open any workspace to manage it as server admin.'),
-        body: field(t('Name'), name), submit: t('Create'),
-        ready: () => name.focus(),
-        onSubmit: async () => { await api('POST', '/v1/workspaces', { name: name.value.trim() }); await loadMe(); } })
+        body: f.body, submit: t('Create'), wide: true,
+        ready: () => f.name.focus(),
+        onSubmit: async () => { await api('POST', '/v1/workspaces', await f.value()); await loadMe(); } })
         .then(ok => ok && (toast(t('Workspace created')), route()));
     };
-    const list = await paged([t('Workspace'), { label: t('Members'), class: 'right' }, { label: t('Conversations'), class: 'right' }, t('Created'), ''],
+    const list = await paged([t('Workspace'), t('Who can join?'), { label: t('Members'), class: 'right' }, { label: t('Conversations'), class: 'right' }, t('Created'), ''],
       async after => {
         const r = await api('GET', `/v1/admin/workspaces?limit=100&after_id=${after}`);
         (r.workspaces || []).forEach(w => workspaceNames.set(w.id, w.name));
         return { items: r.workspaces || [], next: r.nextAfterId };
       },
       w => h('tr', {}, h('td', {}, h('a', { class: 'who', href: `#/ws/${w.id}/members` }, avatar(w.name, w.id, 'sq'), h('div', { class: 'names' }, h('b', {}, w.name)))),
+        h('td', {}, h('span', { class: 'badges' }, w.listed && badge(t('listed'), 'accent'), badge(w.openJoin ? t('Anyone signed in to this server') : t('Invite only')))),
         h('td', { class: 'right num' }, count(w.memberCount)), h('td', { class: 'right num' }, count(w.conversationCount)), h('td', { class: 'nowrap' }, day(w.createdAt)),
         h('td', { class: 'actions' }, h('a', { class: 'btn sm', href: `#/ws/${w.id}/members` }, t('Manage')))),
       empty('building', t('No workspaces yet'), t('Create the first one, then invite people to it.')));
@@ -633,17 +634,17 @@ const WORKSPACE = {
 
   async settings(wsId, name) {
     const policy = await api('GET', `/v1/workspaces/${wsId}`);
-    const rename = h('input', { value: name, required: true, maxLength: 80 });
+    const f = workspaceFields(policy);
     const moderation = h('input', { type: 'checkbox', 'aria-label': t('Allow moderator deletion'),
       checked: !!policy.moderatorDeletionEnabled, disabled: !!policy.moderatorDeletionLocked });
     return { body: h('div', {},
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('General')), h('p', {}, t('How the workspace appears to its members.'))),
         h('form', { class: 'panel', onsubmit: act(async () => {
-          const body = { name: rename.value.trim() };
+          const body = await f.value();
           if (!moderation.disabled) body.moderatorDeletionEnabled = moderation.checked;
           const w = await api('PUT', `/v1/workspaces/${wsId}`, body);
           workspaceNames.set(wsId, w.name); await loadMe();
-        }, t('Saved')) }, field(t('Name'), rename),
+        }, t('Saved')) }, f.body,
           field(t('Allow moderator deletion'), moderation, policy.moderatorDeletionLocked
             ? t('This setting is controlled by the server.') : t('Moderators must give a reason visible to the conversation.')),
           h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
@@ -655,6 +656,42 @@ const WORKSPACE = {
             .then(async ok => { if (!ok) return; workspaceNames.delete(wsId); await loadMe(); toast(t('Workspace deleted')); location.hash = ''; }) }, t('Delete workspace'))))) };
   },
 };
+
+/** Name, description, photo, listing and joining: the fields of CreateWorkspace and UpdateWorkspace. */
+function workspaceFields(ws = {}) {
+  const name = h('input', { value: ws.name || '', required: true, maxLength: 80 });
+  const description = h('textarea', { value: ws.description || '', rows: 3, maxLength: 500 });
+  const photo = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp' });
+  const removePhoto = h('input', { type: 'checkbox' });
+  const listed = h('input', { type: 'checkbox', checked: !!ws.listed });
+  const openOption = h('option', { value: 'open', disabled: !ws.listed }, t('Anyone signed in to this server'));
+  const join = h('select', {}, h('option', { value: 'invite' }, t('Invite only')), openOption);
+  join.value = ws.openJoin ? 'open' : 'invite';
+  listed.addEventListener('change', () => { openOption.disabled = !listed.checked; if (!listed.checked) join.value = 'invite'; });
+  const body = [field(t('Name'), name), field(t('Description'), description),
+    field(t('Workspace photo'), photo, ws.avatarJpeg && h('label', {}, removePhoto, ' ', t('Remove photo'))),
+    h('div', { class: 'field' }, h('label', {}, listed, ' ', t('List on this server'))),
+    field(t('Who can join?'), join, t('List the workspace to allow joining without an invite. Changing this setting does not remove existing members.'))];
+  const value = async () => {
+    const v = { name: name.value.trim(), description: description.value.trim(), listed: listed.checked, openJoin: listed.checked && join.value === 'open' };
+    if (photo.files[0]) v.avatarJpeg = await jpegAvatar(photo.files[0]);
+    else if (removePhoto.checked) v.avatarJpeg = '';
+    return v;
+  };
+  return { body, name, value };
+}
+
+/** A square JPEG within the server's 16 KiB and 128 × 128 limits, base64 for the JSON body. */
+async function jpegAvatar(file) {
+  if (file.size > 10 * 1024 * 1024) throw new Error(t('Choose an image under 10 MB.'));
+  const bmp = await createImageBitmap(file);
+  const side = Math.min(bmp.width, bmp.height), c = new OffscreenCanvas(96, 96);
+  c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 96, 96);
+  bmp.close();
+  const blob = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+  if (blob.size > 16 * 1024) throw new Error(t('Could not prepare the workspace photo.'));
+  return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+}
 
 function memberRow(wsId, m) {
   const self = m.user.id === me.user.id;

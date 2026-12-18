@@ -5,6 +5,12 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-18
+
+- The admin console creates and edits workspaces with all their settings: description, photo, directory listing and
+  who can join, so server admins can create public workspaces there. The server's workspace list shows which
+  workspaces are listed and open to join (`AdminWorkspace.listed`, `open_join`). No database migration is required.
+
 ## [0.1.6] - 2026-12-18
 
 - Added `ORBITS_TRUSTED_HOSTS`: hostnames the server reaches even when they resolve to private addresses (split DNS),

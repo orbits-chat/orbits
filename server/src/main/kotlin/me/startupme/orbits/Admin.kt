@@ -171,7 +171,7 @@ class AdminService(private val db: Db, private val hub: Hub, private val account
             .groupBy(CONVERSATIONS.WORKSPACE_ID).fetchMap(CONVERSATIONS.WORKSPACE_ID, DSL.count())
         AdminWorkspaces.newBuilder().addAllWorkspaces(rows.take(n).map { w ->
             AdminWorkspace.newBuilder().setId(w.id).setName(w.name).setMemberCount(members[w.id] ?: 0)
-                .setConversationCount(conversations[w.id] ?: 0).setCreatedBy(w.createdBy).setCreatedAt(w.createdAt).build()
+                .setConversationCount(conversations[w.id] ?: 0).setCreatedBy(w.createdBy).setCreatedAt(w.createdAt).setListed(w.listed).setOpenJoin(w.openJoin).build()
         }).setNextAfterId(if (rows.size > n) ids.last() else 0).build()
     }
 

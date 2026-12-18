@@ -356,5 +356,15 @@
  "Menu": "메뉴",
  "One place to run your orbits server.": "orbits 서버를 운영하는 한 곳.",
  "People, workspaces, bots and apps, with every change going through the same API your clients use.": "사람, 워크스페이스, 봇, 앱을 관리합니다. 모든 변경은 클라이언트가 쓰는 것과 같은 API를 거칩니다.",
- "Password": "비밀번호"
+ "Password": "비밀번호",
+ "Who can join?": "누가 참여할 수 있나요?",
+ "Anyone signed in to this server": "이 서버에 로그인한 누구나",
+ "Invite only": "초대로만 참여",
+ "Workspace photo": "워크스페이스 사진",
+ "Remove photo": "사진 지우기",
+ "List on this server": "이 서버의 목록에 공개",
+ "List the workspace to allow joining without an invite. Changing this setting does not remove existing members.": "목록에 공개해야 초대 없이 참여할 수 있습니다. 이 설정을 바꿔도 기존 멤버는 유지됩니다.",
+ "Choose an image under 10 MB.": "10MB 미만의 이미지를 선택하세요.",
+ "Could not prepare the workspace photo.": "워크스페이스 사진을 처리하지 못했습니다.",
+ "listed": "공개"
 }

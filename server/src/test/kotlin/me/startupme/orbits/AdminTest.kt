@@ -154,6 +154,11 @@ class AdminTest {
         assertEquals(1, stats.workspaces)
         val workspaces = rest(HttpMethod.Get, "/v1/admin/workspaces", alice.token).parse(AdminWorkspaces.newBuilder())
         assertEquals(2, workspaces.workspacesList.single().memberCount)
+        assertEquals(false, workspaces.workspacesList.single().listed)
+        rest(HttpMethod.Post, "/v1/workspaces", alice.token, me.startupme.orbits.proto.v1.CreateWorkspace.newBuilder().setName("public").setListed(true).setOpenJoin(true).build())
+            .parse(Workspace.newBuilder())
+        val public = rest(HttpMethod.Get, "/v1/admin/workspaces", alice.token).parse(AdminWorkspaces.newBuilder()).workspacesList.last()
+        assertTrue(public.listed && public.openJoin)
     }
 
     @Test

@@ -356,5 +356,15 @@
  "Menu": "メニュー",
  "One place to run your orbits server.": "orbits サーバーの運用を、ひとつの場所で。",
  "People, workspaces, bots and apps, with every change going through the same API your clients use.": "人、ワークスペース、ボット、アプリを管理します。すべての変更はクライアントと同じ API を通ります。",
- "Password": "パスワード"
+ "Password": "パスワード",
+ "Who can join?": "参加できるユーザー",
+ "Anyone signed in to this server": "このサーバーにログインしたすべてのユーザー",
+ "Invite only": "招待されたユーザーのみ",
+ "Workspace photo": "ワークスペースの画像",
+ "Remove photo": "写真を削除",
+ "List on this server": "このサーバーの一覧に公開",
+ "List the workspace to allow joining without an invite. Changing this setting does not remove existing members.": "招待なしで参加できるようにするには、一覧への公開が必要です。この設定を変更しても既存のメンバーは削除されません。",
+ "Choose an image under 10 MB.": "10 MB 未満の画像を選んでください。",
+ "Could not prepare the workspace photo.": "ワークスペースの画像を処理できませんでした。",
+ "listed": "公開"
 }

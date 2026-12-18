@@ -356,5 +356,15 @@
  "Menu": "Menü",
  "One place to run your orbits server.": "Ein Ort, um deinen orbits-Server zu betreiben.",
  "People, workspaces, bots and apps, with every change going through the same API your clients use.": "Personen, Workspaces, Bots und Apps – jede Änderung läuft über dieselbe API, die deine Clients nutzen.",
- "Password": "Passwort"
+ "Password": "Passwort",
+ "Who can join?": "Wer kann beitreten?",
+ "Anyone signed in to this server": "Alle auf diesem Server angemeldeten Personen",
+ "Invite only": "Nur auf Einladung",
+ "Workspace photo": "Bild des Arbeitsbereichs",
+ "Remove photo": "Foto entfernen",
+ "List on this server": "Auf diesem Server auffindbar machen",
+ "List the workspace to allow joining without an invite. Changing this setting does not remove existing members.": "Mache den Arbeitsbereich auffindbar, um den Beitritt ohne Einladung zu erlauben. Bestehende Mitglieder bleiben beim Ändern dieser Einstellung Mitglied.",
+ "Choose an image under 10 MB.": "Wähle ein Bild unter 10 MB.",
+ "Could not prepare the workspace photo.": "Das Bild des Arbeitsbereichs konnte nicht verarbeitet werden.",
+ "listed": "auffindbar"
 }

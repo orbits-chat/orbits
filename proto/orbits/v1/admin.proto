@@ -50,6 +50,8 @@ message AdminWorkspace {
   uint32 conversation_count = 4;
   int64 created_by = 5;
   int64 created_at = 6;
+  bool listed = 7;              // in the workspace directory
+  bool open_join = 8;           // signed-in accounts join without an invite
 }
 
 message AdminWorkspaces {

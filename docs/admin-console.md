@@ -5,8 +5,8 @@ separately. Sign in with an orbits account. What you see follows your scopes (D1
 
 | Account holds | Sees |
 |---|---|
-| `server:admin` | **Server**: stats; users (search, suspend, set password, grant or drop `server:admin`, delete); every workspace (create, open any of them); every registered app (suspend: its bots stop working and nobody can install it; delete). Plus everything below for every workspace |
-| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), installed apps (uninstall), settings (rename, delete) |
+| `server:admin` | **Server**: stats; users (search, suspend, set password, grant or drop `server:admin`, delete); every workspace (create with name, description, photo, directory listing and open participation; see which are listed; open any of them); every registered app (suspend: its bots stop working and nobody can install it; delete). Plus everything below for every workspace |
+| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, moderator deletion, delete) |
 | `members:invite` / `members:remove` | That workspace's members, plus invites or the remove button |
 | any account | **Developers** (`/developers` lands here): register OAuth apps; per app: settings, an install-link builder (PKCE, token exchange command), installations, webhook test and 7-day log, new secrets, delete. **API reference**: a guide for app authors (install flow, calling the API, webhook signature checks in Node and Python, scopes, limits) and the `.proto` files this server was built with, copied in at build time so they always match |
 
