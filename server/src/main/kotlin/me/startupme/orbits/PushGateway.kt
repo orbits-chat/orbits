@@ -46,7 +46,10 @@ import java.util.Base64
  */
 class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
     private val log = LoggerFactory.getLogger(PushGateway::class.java)
-    private val apps = apps.associateBy { it.platform to it.id }
+    private val apps = apps.groupBy { it.platform to it.id }.mapValues { (key, entries) ->
+        require(entries.size == 1) { "duplicate push gateway entry for ${key.first} ${key.second}" }
+        entries.single()
+    }
     private val http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(10)).build()
     private val perServer = TokenBucket(500.0, 2000.0)
     private val perToken = TokenBucket(5.0, 20.0)
@@ -80,18 +83,13 @@ class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
     private suspend fun apns(app: GatewayApp, p: GatewayPush): GatewayResult {
         val data = Base64.getEncoder().encodeToString(p.payload.toByteArray())
         val field = if (p.encrypted) "p" else "d" // p: RFC 8291 ciphertext for the Notification Service Extension
-        val aps = if (p.silent) """{"content-available":1}"""
-        else """{"alert":{"title":"orbits","body":"New message"},"mutable-content":1,"sound":"default"}"""
+        val headers = apnsHeaders(app, p)
         val base = app.endpoint.ifEmpty { if (app.sandbox) "https://api.sandbox.push.apple.com" else "https://api.push.apple.com" }
         val request = HttpRequest.newBuilder(URI("$base/3/device/${URLEncoder.encode(p.token, Charsets.UTF_8)}"))
             .timeout(Duration.ofSeconds(15))
             .header("authorization", "bearer ${apnsJwt(app)}")
-            .header("apns-topic", app.topic.ifEmpty { app.id })
-            .header("apns-push-type", if (p.silent) "background" else "alert")
-            .header("apns-priority", if (p.silent) "5" else "10")
-            .header("apns-expiration", (now() / 1000 + ttl(p)).toString())
-            .apply { if (p.collapseKey.isNotEmpty()) header("apns-collapse-id", p.collapseKey.take(64)) }
-            .POST(HttpRequest.BodyPublishers.ofString("""{"aps":$aps,"$field":"$data"}"""))
+            .apply { headers.forEach { (name, value) -> header(name, value) } }
+            .POST(HttpRequest.BodyPublishers.ofString(apnsPayload(p, field, data)))
             .build()
         val response = http.send(request, HttpResponse.BodyHandlers.ofString())
         return when (response.statusCode()) {
@@ -120,8 +118,22 @@ class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
     private suspend fun fcm(app: GatewayApp, p: GatewayPush): GatewayResult {
         val data = Base64.getEncoder().encodeToString(p.payload.toByteArray())
         val field = if (p.encrypted) "p" else "d"
-        val body = """{"message":{"token":${json(p.token)},"data":{"$field":"$data"},"android":{"priority":"${if (p.highPriority) "HIGH" else "NORMAL"}",""" +
-            (if (p.collapseKey.isNotEmpty()) """"collapse_key":${json(p.collapseKey)},""" else "") + """"ttl":"${ttl(p)}s"}}}"""
+        val envelope = """{"$field":"$data"}"""
+        val android = buildList {
+            add("\"priority\":${json(if (p.highPriority) "HIGH" else "NORMAL")}")
+            add("\"ttl\":${json("${ttl(p)}s")}")
+            if (p.collapseKey.isNotEmpty()) add("\"collapse_key\":${json(p.collapseKey)}")
+            if (app.fcmApns) add("\"data\":$envelope")
+        }.joinToString(",", prefix = "\"android\":{", postfix = "}")
+        val platform = if (app.fcmApns) {
+            // A bundle ID and package name can be identical in the same Firebase project.
+            // FCM routes the appropriate block using the registration token's platform.
+            val headers = apnsHeaders(app, p).entries.joinToString(",") { (name, value) -> "${json(name)}:${json(value)}" }
+            """$android,"apns":{"headers":{$headers},"payload":${apnsPayload(p, field, data)}}"""
+        } else {
+            """"data":$envelope,$android"""
+        }
+        val body = """{"message":{"token":${json(p.token)},$platform}}"""
         val base = app.endpoint.ifEmpty { "https://fcm.googleapis.com" }
         val request = HttpRequest.newBuilder(URI("$base/v1/projects/${app.projectId}/messages:send"))
             .timeout(Duration.ofSeconds(15))
@@ -160,6 +172,20 @@ class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
     }
 
     // ---- helpers
+
+    private fun apnsHeaders(app: GatewayApp, p: GatewayPush) = buildMap {
+        put("apns-topic", app.topic.ifEmpty { app.id })
+        put("apns-push-type", if (p.silent) "background" else "alert")
+        put("apns-priority", if (p.silent) "5" else "10")
+        put("apns-expiration", (now() / 1000 + ttl(p)).toString())
+        if (p.collapseKey.isNotEmpty()) put("apns-collapse-id", p.collapseKey.take(64))
+    }
+
+    private fun apnsPayload(p: GatewayPush, field: String, data: String): String {
+        val aps = if (p.silent) """{"content-available":1}"""
+        else """{"alert":{"title":"orbits","body":"New message"},"mutable-content":1,"sound":"default"}"""
+        return """{"aps":$aps,"$field":"$data"}"""
+    }
 
     private fun ttl(p: GatewayPush) = if (p.ttlSeconds > 0) p.ttlSeconds else if (p.silent) 3600 else 86400
 

@@ -287,6 +287,10 @@ PUT /v1/devices/current/push  PushRegistration{channel, address, app_id, gateway
 | iOS / macOS | `APNS` | the device token, hex | the bundle id | generate them |
 
 - For APNs and FCM the server hands the push to a **push gateway** that holds the app's Apple/Firebase credentials.
+  iOS may register an FCM token for its bundle ID when authenticated `GET /v1/push/ios-fcm?app_id=<bundle-id>` returns `Ok`.
+  A `404` means use direct APNs. The server advertises only bundle IDs explicitly enabled by its operator.
+  Android keeps using `FCM` with the package name, independently of that check. When iOS and Android use an identical ID
+  in the same Firebase project, one gateway entry supports both apps; Firebase selects the payload using the token.
   `gateway_url` empty means the server's default; only gateways the server admin listed are accepted. Custom app
   builds need their own gateway ([notifications.md](notifications.md) section 4).
 - **Keys** (RFC 8291): generate a P-256 key pair and 16 random bytes of auth secret per device, keep the private key
@@ -304,7 +308,8 @@ left out):
 |---|---|---|
 | Web Push | the browser decrypts | `event.data.json()` |
 | UnifiedPush | the raw RFC 8291 body (with keys), or plain JSON (without) | decrypt, then JSON |
-| FCM | data message: `p` = base64 RFC 8291 body, or `d` = base64 content-free JSON | base64, decrypt `p`, then JSON |
+| FCM (Android) | data message: `p` = base64 RFC 8291 body, or `d` = base64 content-free JSON | base64, decrypt `p`, then JSON |
+| FCM (iOS) | APNs envelope below, in FCM HTTP v1 `message.apns.payload` on the gateway | same as APNs |
 | APNs | `{"aps": {...}, "p": base64 ...}` or `"d"`; visible pushes carry `mutable-content: 1` | in the Notification Service Extension: base64, decrypt `p`, JSON |
 
 The decryption (RFC 8291 with RFC 8188 `aes128gcm`, a single record of up to 4096 bytes) is about 30 lines. The

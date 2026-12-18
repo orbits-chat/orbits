@@ -120,7 +120,7 @@ E2EE (MLS) inside the extension, and that is needed for E2EE whatever the push f
 | **UnifiedPush** | Android without Google services, self-hosters | Open protocol, same encryption as Web Push | 1 |
 | Email (SMTP) | D1, D2, D3, F1 | Optional SMTP settings | 1 |
 | APNs | iOS, macOS | Needs the app's Apple key, so goes through a push gateway | 2 |
-| FCM | Android with Google services | Needs the app's Firebase project, so goes through a push gateway | 2 |
+| FCM | Android with Google services; optionally iOS via FCM → APNs | Needs the app's Firebase project, so goes through a push gateway | 2 |
 
 ## 4. Push gateway: a role of the same binary
 
@@ -187,8 +187,17 @@ table, and a job whose worker died runs again when its lease ends.
    (`ORBITS_GATEWAY_KEYS`), rate limits per server and per device token, results DELIVERED / INVALID_TOKEN (core
    unregisters the device) / RETRY_LATER / REJECTED. App credentials come from a JSON file (`ORBITS_GATEWAY_APPS`,
    see `GatewayApps` in gateway.proto; FCM fields match a service account JSON). Encrypted payloads travel as `p`
-   (APNs: with `mutable-content` for the Notification Service Extension; FCM: a data message), content-free ones
+   (APNs: with `mutable-content` for the Notification Service Extension; FCM Android: a data message), content-free ones
    as `d`. Gateway-only nodes start without a database.
    **Core may only use gateways the admin listed** (`ORBITS_PUSH_GATEWAYS=url=key,...`, the first is the default),
    because the server's gateway key is sent along: a device can pick one of them, never an arbitrary URL.
+   For Android, register the package in Firebase, register the device token with the core as `FCM` and its package
+   name as `app_id`, and configure a matching `FCM` gateway entry with the Firebase `projectId`, `clientEmail`, and
+   service-account `privateKey`. Android does not use `ORBITS_IOS_FCM_APPS` or need an APNs key.
+   For iOS over FCM, upload the APNs authentication key to the Firebase iOS app and set `fcmApns: true` on the
+   matching `FCM` gateway entry. When iOS and Android share an ID, register both in the **same Firebase project**
+   and use **one** `FCM` entry for that ID. FCM selects `message.android.data` or `message.apns.payload` for the
+   target token; both carry only the existing `p`/`d` envelope. Duplicate entries for the same `(platform, id)` are
+   rejected at startup. For iOS, advertise configured bundles in `ORBITS_IOS_FCM_APPS` on the core. Keep a direct
+   `APNS` entry for iOS clients that haven't switched. Do not include credential files in Git or app builds.
 6. **(done in step 2)** Mention counts per conversation, indexed for plain conversations.

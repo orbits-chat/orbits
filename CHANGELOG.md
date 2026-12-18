@@ -5,6 +5,14 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-18
+
+- Push gateways can relay iOS alerts and silent updates through FCM while preserving Android data messages, including
+  when both apps share one app ID and Firebase project. Duplicate gateway entries now fail at startup instead of
+  silently overwriting each other.
+- iOS FCM is opt-in per bundle via `ORBITS_IOS_FCM_APPS` on the core and `fcmApns` on the gateway. Existing direct APNs
+  and Android-only FCM configurations need no changes. No database migration is required.
+
 ## [0.2.0] - 2026-12-18
 
 Server and web now share the 0.2.0 version.
