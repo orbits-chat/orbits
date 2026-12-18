@@ -117,6 +117,25 @@ class NotifierTest {
     }
 
     @Test
+    fun `FCM does not wait or suppress an unread channel message while the recipient is online`() {
+        val rec = Recorder()
+        orbitsTest(settings.copy(pushDelaySeconds = 60), rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            rest(HttpMethod.Put, "/v1/devices/current/push", bob.token, PushRegistration.newBuilder().setChannel(PushRegistration.Channel.FCM)
+                .setAddress("fcm-token-bob").setAppId("me.startupme.orbits.stg").build()).parse(Ok.newBuilder())
+            val channel = rpc(alice, create(t, Conversation.Kind.CHANNEL, listOf(bob.user.id), "dev")).conversations.getConversations(0).id
+            rec.take()
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().putConversations(channel, NotificationLevel.ALL).build())
+                .parse(NotificationSettings.newBuilder())
+            connect(bob.token)
+            assertTrue(currentServices!!.hub.isActive(bob.user.id))
+            rpc(alice, post(channel, "unread channel message"))
+            assertEquals("unread channel message", rec.take().single().second.body)
+        }
+    }
+
+    @Test
     fun `pushes are in the recipient's language`() {
         val rec = Recorder()
         orbitsTest(settings, rec) {

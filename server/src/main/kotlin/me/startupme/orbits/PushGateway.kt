@@ -119,10 +119,10 @@ class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
         val data = Base64.getEncoder().encodeToString(p.payload.toByteArray())
         val field = if (p.encrypted) "p" else "d"
         val envelope = """{"$field":"$data"}"""
+        // Keep Android data messages non-collapsible so a newer push cannot replace a pending alert.
         val android = buildList {
-            add("\"priority\":${json(if (p.highPriority) "HIGH" else "NORMAL")}")
+            add("\"priority\":${json(if (p.silent) "NORMAL" else "HIGH")}")
             add("\"ttl\":${json("${ttl(p)}s")}")
-            if (p.collapseKey.isNotEmpty()) add("\"collapse_key\":${json(p.collapseKey)}")
             if (app.fcmApns) add("\"data\":$envelope")
         }.joinToString(",", prefix = "\"android\":{", postfix = "}")
         val platform = if (app.fcmApns) {

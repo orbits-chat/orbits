@@ -59,13 +59,13 @@ everything live over its WebSocket. Notifications are for the devices and people
 ## 2. Policies that apply to every notification
 
 ### 2.1 Suppression while active
-No push while the user is *active*: connected on any device with presence ONLINE. Clients set presence to AWAY after
-a few idle minutes (~2, Slack-style), which releases pushes; offline users always get them. Silent kinds (E1, E2) and
-D1 are never suppressed.
+Web Push, UnifiedPush and APNs conversation alerts are suppressed while the user is connected on any device with
+presence ONLINE. Silent kinds (E1, E2) and D1 are not suppressed by presence.
 
-Message pushes (A1-A6, B2) also **wait `ORBITS_PUSH_DELAY_SECONDS`** (default 10). When the wait is over the push is
-dropped if the user read the conversation past that message on any device, or is active again; otherwise it goes
-out with a freshly computed badge. Account, membership and silent pushes go at once.
+Non-FCM message pushes (A1-A6, B2) **wait `ORBITS_PUSH_DELAY_SECONDS`** (default 10). When the wait is over the push is dropped
+if the user has read through the message or is active again; otherwise it goes out with a freshly computed badge.
+FCM on Android does not wait or check presence: unread alerts go out immediately as high-priority, non-collapsible
+messages, and the app suppresses messages already read or visible. Account, membership and silent pushes go at once.
 
 ### 2.2 User settings
 - Per conversation: all messages, mentions only (DMs: all), or nothing.

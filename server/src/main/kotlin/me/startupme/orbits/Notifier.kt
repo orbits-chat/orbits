@@ -13,6 +13,7 @@ import me.startupme.orbits.db.Tables.WORKSPACE_GRANTS
 import me.startupme.orbits.db.Tables.WORKSPACE_PROFILES
 import me.startupme.orbits.db.tables.records.NotificationSettingsRecord
 import me.startupme.orbits.db.tables.records.PushRegistrationsRecord
+import me.startupme.orbits.proto.v1.PushRegistration.Channel
 import me.startupme.orbits.proto.v1.BadgeMode
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.Event
@@ -50,12 +51,14 @@ class Notifier(
     private val pushDelayMillis: Long = 0, // message pushes wait this long, and are dropped if read meanwhile
 ) : AutoCloseable {
     data class Conv(val id: Long, val workspaceId: Long, val kind: Int, val name: String, val e2ee: Boolean)
-    data class Push(val deviceId: Long, val payload: PushPayload)
+    data class Push(val deviceId: Long, val payload: PushPayload, val immediate: Boolean = false)
+
+    private fun PushRegistrationsRecord.isFcm() = channel.toInt() == Channel.FCM_VALUE
 
     private val log = LoggerFactory.getLogger(Notifier::class.java)
 
     private fun enqueue(dsl: DSLContext, push: Push) =
-        outbox.enqueue(dsl, Outbox.Kind.PUSH, push.deviceId, push.payload.toByteArray(), if (push.payload.kind in DELAYED) pushDelayMillis else 0)
+        outbox.enqueue(dsl, Outbox.Kind.PUSH, push.deviceId, push.payload.toByteArray(), if (!push.immediate && push.payload.kind in DELAYED) pushDelayMillis else 0)
 
     /** Waits until queued decisions and the pushes they queued are done (tests). */
     suspend fun drain() = outbox.drain()
@@ -207,10 +210,12 @@ class Notifier(
                 if (kind == A5 && level != NotificationLevel.ALL_VALUE) continue
                 if (kind == Kind.REACTION && s?.reactions != true) continue
                 if (quiet(s)) continue
-                if (hub.isActive(user)) continue // they see it live; clients set AWAY after a few idle minutes
             }
+            // Android decides whether this conversation is actually visible. Presence alone can't tell.
+            val targets = regs.getValue(user).filter { silent || it.isFcm() || !hub.isActive(user) }
+            if (targets.isEmpty()) continue
             val payload = payload(user, locales.getValue(user), if (kind == A5) Kind.MESSAGE else kind, c, e, names, showPreview = previews && !c.e2ee && s?.hidePreviews != true, silent)
-            regs.getValue(user).forEach { out += Push(it.deviceId, payload) }
+            targets.forEach { out += Push(it.deviceId, payload, immediate = it.isFcm()) }
         }
         return out
     }
@@ -235,9 +240,8 @@ class Notifier(
         val reg = db.tx { dsl -> dsl.selectFrom(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.DEVICE_ID.eq(job.target)).fetchOne() }
             ?: return Outbox.Outcome.DONE // unregistered meanwhile
         var payload = PushPayload.parseFrom(job.payload)
-        if (payload.kind in DELAYED && pushDelayMillis > 0) {
-            // Waited: if they read it on any device or are looking now, the push is noise. Else the badge is refreshed.
-            if (hub.isActive(reg.userId)) return Outbox.Outcome.DONE
+        if (payload.kind in DELAYED && (reg.isFcm() || pushDelayMillis > 0)) {
+            if (!reg.isFcm() && hub.isActive(reg.userId)) return Outbox.Outcome.DONE
             val (lastRead, badge) = db.tx { dsl ->
                 dsl.select(MEMBERS.LAST_READ_SEQ).from(MEMBERS)
                     .where(MEMBERS.CONVERSATION_ID.eq(payload.conversationId), MEMBERS.USER_ID.eq(reg.userId)).fetchOne(MEMBERS.LAST_READ_SEQ) to
@@ -250,7 +254,7 @@ class Notifier(
             payload = payload.toBuilder().setBadge(badge).build()
         }
         val result = runCatching { dispatcher.deliver(reg, payload) }.getOrElse { log.info("push to device {} failed: {}", reg.deviceId, it.message); PushDelivery.Result.FAILED }
-        Metrics.count("orbits_push_total", "channel", me.startupme.orbits.proto.v1.PushRegistration.Channel.forNumber(reg.channel.toInt())?.name ?: "?", "result", result.name)
+        Metrics.count("orbits_push_total", "channel", Channel.forNumber(reg.channel.toInt())?.name ?: "?", "result", result.name)
         return when (result) {
             PushDelivery.Result.OK -> Outbox.Outcome.DONE
             PushDelivery.Result.GONE -> { onGone(reg); Outbox.Outcome.DONE }

@@ -158,6 +158,8 @@ class PushGatewayTest {
                 assertEquals("Bearer ya29.fake", fcm.headers["authorization"])
                 assertTrue(fcm.body.contains("\"token\":\"fcm-token-carol\""))
                 assertTrue(fcm.body.contains("\"android\"") && !fcm.body.contains("\"apns\""))
+                assertTrue(fcm.body.contains("\"priority\":\"HIGH\""))
+                assertTrue(!fcm.body.contains("\"collapse_key\""))
                 assertEquals("hi carol", decryptField(fcm.body, "p", carolKeys).body)
 
                 // The actual DEV/STG layout: an Android package and iOS bundle can share the same ID.
@@ -208,7 +210,7 @@ class PushGatewayTest {
             val android = message.getFieldsOrThrow("android").structValue
             assertEquals(if (silent) "NORMAL" else "HIGH", android.getFieldsOrThrow("priority").stringValue)
             assertEquals(if (silent) "3600s" else "86400s", android.getFieldsOrThrow("ttl").stringValue)
-            assertEquals("c42", android.getFieldsOrThrow("collapse_key").stringValue)
+            assertTrue(!android.containsFields("collapse_key"))
             val key = if (encrypted) "p" else "d"
             val androidData = android.getFieldsOrThrow("data").structValue
             assertEquals("fixture", Base64.getDecoder().decode(androidData.getFieldsOrThrow(key).stringValue).decodeToString())
