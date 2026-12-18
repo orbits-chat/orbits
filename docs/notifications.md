@@ -191,9 +191,13 @@ table, and a job whose worker died runs again when its lease ends.
    as `d`. Gateway-only nodes start without a database.
    **Core may only use gateways the admin listed** (`ORBITS_PUSH_GATEWAYS=url=key,...`, the first is the default),
    because the server's gateway key is sent along: a device can pick one of them, never an arbitrary URL.
-   For iOS over FCM, upload the APNs authentication key to the bundle's Firebase iOS app. Add the bundle ID as a separate
-   `FCM` gateway entry with `fcmApns: true`, its Firebase `projectId`, `clientEmail` and service-account `privateKey`.
-   The gateway sends the normal APNs headers and payload via FCM `message.apns`, including silent updates and `p`/`d`.
-   Once configured, include that bundle in `ORBITS_IOS_FCM_APPS` on the core server. It is not advertised by default.
-   Keep a direct `APNS` entry for clients or servers that haven't switched. Do not include credential files in Git or app builds.
+   For Android, register the package in Firebase, register the device token with the core as `FCM` and its package
+   name as `app_id`, and configure a matching `FCM` gateway entry with the Firebase `projectId`, `clientEmail`, and
+   service-account `privateKey`. Android does not use `ORBITS_IOS_FCM_APPS` or need an APNs key.
+   For iOS over FCM, upload the APNs authentication key to the Firebase iOS app and set `fcmApns: true` on the
+   matching `FCM` gateway entry. When iOS and Android share an ID, register both in the **same Firebase project**
+   and use **one** `FCM` entry for that ID. FCM selects `message.android.data` or `message.apns.payload` for the
+   target token; both carry only the existing `p`/`d` envelope. Duplicate entries for the same `(platform, id)` are
+   rejected at startup. For iOS, advertise configured bundles in `ORBITS_IOS_FCM_APPS` on the core. Keep a direct
+   `APNS` entry for iOS clients that haven't switched. Do not include credential files in Git or app builds.
 6. **(done in step 2)** Mention counts per conversation, indexed for plain conversations.

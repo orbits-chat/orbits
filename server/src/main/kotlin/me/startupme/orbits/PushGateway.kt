@@ -46,7 +46,10 @@ import java.util.Base64
  */
 class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
     private val log = LoggerFactory.getLogger(PushGateway::class.java)
-    private val apps = apps.associateBy { it.platform to it.id }
+    private val apps = apps.groupBy { it.platform to it.id }.mapValues { (key, entries) ->
+        require(entries.size == 1) { "duplicate push gateway entry for ${key.first} ${key.second}" }
+        entries.single()
+    }
     private val http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).connectTimeout(Duration.ofSeconds(10)).build()
     private val perServer = TokenBucket(500.0, 2000.0)
     private val perToken = TokenBucket(5.0, 20.0)
@@ -115,12 +118,20 @@ class PushGateway(private val serverKeys: Set<String>, apps: List<GatewayApp>) {
     private suspend fun fcm(app: GatewayApp, p: GatewayPush): GatewayResult {
         val data = Base64.getEncoder().encodeToString(p.payload.toByteArray())
         val field = if (p.encrypted) "p" else "d"
+        val envelope = """{"$field":"$data"}"""
+        val android = buildList {
+            add("\"priority\":${json(if (p.highPriority) "HIGH" else "NORMAL")}")
+            add("\"ttl\":${json("${ttl(p)}s")}")
+            if (p.collapseKey.isNotEmpty()) add("\"collapse_key\":${json(p.collapseKey)}")
+            if (app.fcmApns) add("\"data\":$envelope")
+        }.joinToString(",", prefix = "\"android\":{", postfix = "}")
         val platform = if (app.fcmApns) {
+            // A bundle ID and package name can be identical in the same Firebase project.
+            // FCM routes the appropriate block using the registration token's platform.
             val headers = apnsHeaders(app, p).entries.joinToString(",") { (name, value) -> "${json(name)}:${json(value)}" }
-            """"apns":{"headers":{$headers},"payload":${apnsPayload(p, field, data)}}"""
+            """$android,"apns":{"headers":{$headers},"payload":${apnsPayload(p, field, data)}}"""
         } else {
-            """"data":{"$field":"$data"},"android":{"priority":"${if (p.highPriority) "HIGH" else "NORMAL"}",""" +
-                (if (p.collapseKey.isNotEmpty()) """"collapse_key":${json(p.collapseKey)},""" else "") + """"ttl":"${ttl(p)}s"}"""
+            """"data":$envelope,$android"""
         }
         val body = """{"message":{"token":${json(p.token)},$platform}}"""
         val base = app.endpoint.ifEmpty { "https://fcm.googleapis.com" }

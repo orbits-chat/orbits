@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -127,7 +128,7 @@ class PushGatewayTest {
     fun `APNs and FCM pushes go through the gateway, encrypted end to end`() = Upstream().use { upstream ->
         withGateway(upstream.base) { gw ->
             orbitsTest(Settings(webhookAllowPrivate = true, pushGateways = mapOf(gw to "server-key-1")), dispatcher = null) {
-                val t = team("alice", "bob", "carol")
+                val t = team("alice", "bob", "carol", "devandroid", "devios")
                 val (alice, bob, carol) = Triple(t["alice"], t["bob"], t["carol"])
                 val bobKeys = DeviceKeys()
                 val carolKeys = DeviceKeys()
@@ -159,6 +160,25 @@ class PushGatewayTest {
                 assertTrue(fcm.body.contains("\"android\"") && !fcm.body.contains("\"apns\""))
                 assertEquals("hi carol", decryptField(fcm.body, "p", carolKeys).body)
 
+                // The actual DEV/STG layout: an Android package and iOS bundle can share the same ID.
+                val sharedAppId = "me.orbits.ios"
+                for ((name, platform) in listOf("devandroid" to "android", "devios" to "apns")) {
+                    val device = t[name]
+                    val deviceKeys = DeviceKeys()
+                    val token = "$platform-shared-id-token"
+                    register(device, PushRegistration.Channel.FCM, token, sharedAppId, deviceKeys).parse(Ok.newBuilder())
+                    dmAndSend(t, alice, device, "hello $platform")
+                    val hit = upstream.next()
+                    assertEquals("/v1/projects/orbits-proj/messages:send", hit.path)
+                    assertEquals("Bearer ya29.fake", hit.headers["authorization"])
+                    val message = Struct.newBuilder().also { jsonParser.merge(hit.body, it) }.build().getFieldsOrThrow("message").structValue
+                    assertEquals(token, message.getFieldsOrThrow("token").stringValue)
+                    assertTrue(!message.containsFields("notification")) // The app, not Firebase, opens the encrypted preview.
+                    val envelope = message.getFieldsOrThrow(platform).structValue
+                        .getFieldsOrThrow(if (platform == "android") "data" else "payload").structValue
+                    assertEquals("hello $platform", decryptField(jsonPrinter.print(envelope), "p", deviceKeys).body)
+                }
+
                 // Apple says the token is dead: the core unregisters the device
                 upstream.apnsStatus.set(410)
                 dmAndSend(t, alice, bob, "still there?")
@@ -170,12 +190,13 @@ class PushGatewayTest {
     }
 
     @Test
-    fun `iOS FCM uses the APNs envelope for alerts and silent events`() = Upstream().use { upstream ->
+    fun `shared FCM app ID preserves both Android data and APNs alert or silent envelopes`() = Upstream().use { upstream ->
         val gateway = PushGateway(setOf("test"), apps(upstream.base))
         val base = GatewayPush.newBuilder().setPlatform(PushPlatform.FCM).setAppId("me.orbits.ios").setToken("ios-token")
             .setPayload(ByteString.copyFromUtf8("fixture")).setCollapseKey("c42").build()
         fun envelope(silent: Boolean, encrypted: Boolean): Struct {
-            val result = runBlocking { gateway.push("test", base.toBuilder().setSilent(silent).setEncrypted(encrypted).build()) }
+            val result = runBlocking { gateway.push("test", base.toBuilder()
+                .setSilent(silent).setEncrypted(encrypted).setHighPriority(!silent).build()) }
             assertEquals(GatewayResult.Status.DELIVERED, result.status)
             val hit = upstream.next()
             assertEquals("/v1/projects/orbits-proj/messages:send", hit.path)
@@ -183,7 +204,14 @@ class PushGatewayTest {
             val root = Struct.newBuilder().also { jsonParser.merge(hit.body, it) }.build()
             val message = root.getFieldsOrThrow("message").structValue
             assertEquals("ios-token", message.getFieldsOrThrow("token").stringValue)
-            assertTrue(!message.containsFields("android") && !message.containsFields("data"))
+            assertTrue(!message.containsFields("data"))
+            val android = message.getFieldsOrThrow("android").structValue
+            assertEquals(if (silent) "NORMAL" else "HIGH", android.getFieldsOrThrow("priority").stringValue)
+            assertEquals(if (silent) "3600s" else "86400s", android.getFieldsOrThrow("ttl").stringValue)
+            assertEquals("c42", android.getFieldsOrThrow("collapse_key").stringValue)
+            val key = if (encrypted) "p" else "d"
+            val androidData = android.getFieldsOrThrow("data").structValue
+            assertEquals("fixture", Base64.getDecoder().decode(androidData.getFieldsOrThrow(key).stringValue).decodeToString())
             val apns = message.getFieldsOrThrow("apns").structValue
             val headers = apns.getFieldsOrThrow("headers").structValue
             assertEquals("me.orbits.ios", headers.getFieldsOrThrow("apns-topic").stringValue)
@@ -202,6 +230,15 @@ class PushGatewayTest {
         val silentAps = silent.getFieldsOrThrow("aps").structValue
         assertEquals(1.0, silentAps.getFieldsOrThrow("content-available").numberValue)
         assertTrue(!silentAps.containsFields("alert") && !silentAps.containsFields("mutable-content"))
+    }
+
+    @Test
+    fun `duplicate FCM entries for the same app cannot silently override one another`() {
+        val configured = apps("http://127.0.0.1:1")
+        val appleAndAndroid = configured.last()
+        assertFailsWith<IllegalArgumentException> {
+            PushGateway(setOf("test"), configured + appleAndAndroid.toBuilder().setFcmApns(false).build())
+        }
     }
 
     @Test
