@@ -5,6 +5,15 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+- FCM message alerts no longer wait or rely on online presence alone; already-read messages are still dropped.
+- Encrypted push previews carry separate workspace, conversation and sender names for clients that can display them.
+  One-to-one plaintext DMs can offer a quick reply and a locally cached avatar; channel and group alerts do not.
+  Plaintext thread alerts include a thread target. Older clients and content-free delivery still work.
+- `/health` keeps its `ok` body and also reports the serving version in `X-Orbits-Version` for rollout checks.
+- No database migration or push credential changes are required.
+
 ## [0.2.1] - 2026-12-18
 
 - Push gateways can relay iOS alerts and silent updates through FCM while preserving Android data messages, including

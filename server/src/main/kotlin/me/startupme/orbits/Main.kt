@@ -1,6 +1,7 @@
 package me.startupme.orbits
 
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.http.content.staticResources
@@ -24,6 +25,12 @@ import kotlin.time.Duration.Companion.seconds
 /** One binary, roles chosen at start (docs/notifications.md section 4): core, push-gateway, or both. */
 /** Set by the image build (Dockerfile ARG VERSION); "dev" elsewhere. */
 val VERSION: String = System.getenv("ORBITS_VERSION")?.takeIf { it.isNotBlank() } ?: "dev"
+
+private suspend fun ApplicationCall.respondHealth() {
+    response.header("X-Orbits-Version", VERSION)
+    response.header("Cache-Control", "no-store")
+    respondText("ok")
+}
 
 fun main() {
     val env = System.getenv()
@@ -96,7 +103,7 @@ fun main() {
 
 fun Application.module(services: Services?, gateway: PushGateway?, metricsToken: String? = services?.settings?.metricsToken) {
     install(MicrometerMetrics) { registry = Metrics.registry }
-    if (services != null) orbits(services) else routing { get("/health") { call.respondText("ok") } }
+    if (services != null) orbits(services) else routing { get("/health") { call.respondHealth() } }
     if (gateway != null) routing { gatewayRoutes(gateway) }
     routing { metricsRoute(metricsToken) }
 }
@@ -181,7 +188,7 @@ fun Application.orbits(s: Services) {
     launch { s.marketplace.offerConfigured() } // ORBITS_SERVER_APPS
     monitor.subscribe(io.ktor.server.application.ApplicationStopping) { s.outbox.close() } // unfinished jobs run after restart
     routing {
-        get("/health") { call.respondText("ok") }
+        get("/health") { call.respondHealth() }
         if (s.settings.demo) staticResources("/demo", "demo") // protocol demo page, uses only the public API
         // Admin console: static files on the public API only. Strict CSP: no inline code, nothing from elsewhere, never framed.
         staticResources("/i18n", "i18n") // translation catalogs for the web pages (I18n.kt)

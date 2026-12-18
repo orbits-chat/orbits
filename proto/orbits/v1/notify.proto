@@ -3,6 +3,8 @@ syntax = "proto3";
 
 package orbits.v1;
 
+import "orbits/v1/timeline.proto";
+
 option java_package = "me.startupme.orbits.proto.v1";
 option java_multiple_files = true;
 
@@ -111,6 +113,10 @@ message PushPayload {
   string conversation_name = 14; // channel name or the recipient's DM peer
   string sender_name = 15;       // separate from the display-ready title
   bool direct_message = 16;      // 1:1 DM preview; omitted when names are hidden
+  Conversation.Kind conversation_kind = 17; // omitted in content-free delivery, old payloads and account notices
+  int64 thread_root_seq = 18; // navigation for a posted plaintext thread reply
+  int64 sender_avatar_upload_id = 19; // preview-enabled plaintext DM only; local cache key, not a URL
+  int64 reply_target_seq = 20; // actual plaintext DM message, not an edit or reaction; 0 disables quick reply
 }
 
 message VapidKey {

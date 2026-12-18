@@ -88,6 +88,10 @@ same key.
   while connected.
 - **Plain conversations: with a preview** (sender name, conversation name, the first ~200 characters).
 - An admin setting turns previews off server-wide. Users can hide previews on their devices (2.2).
+- Encrypted push envelopes include `conversation_kind` so clients need not infer it from the title. Plain posted thread
+  replies include `thread_root_seq` for navigation. Only preview-enabled plaintext 1:1 DM posts carry `reply_target_seq`
+  and, when set, `sender_avatar_upload_id` (a local cache key, not a URL). Older or content-free payloads do not enable
+  DM-only actions.
 
 ### 2.5 Payloads are encrypted to the device
 A preview must not be readable by the push relay, Apple or Google. Every push payload is encrypted to the receiving
