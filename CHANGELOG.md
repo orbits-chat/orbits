@@ -5,6 +5,13 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
+- Encrypted message alerts can authorize clients to show a recent preview already opened on that device.
+  The server sends only permission, never MLS message content. Server-wide or recipient preview settings still apply,
+  including preferences changed while a push is queued. Clients without this feature keep their existing behavior.
+- No database migration or push credential changes are required.
+
 ## [0.3.0] - 2026-12-18
 
 - FCM message alerts no longer wait or rely on online presence alone; already-read messages are still dropped.

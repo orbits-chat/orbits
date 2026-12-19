@@ -85,7 +85,10 @@ same key.
   wakes up, decrypts locally and decides itself whether to show it, applying mention detection and the user's settings
   after decryption. The server cannot see mentions in E2EE conversations and does not get hints for them (D7).
   To bound the cost, E2EE pushes go to DMs and groups of up to 50 members. Bigger E2EE channels rely on the WebSocket
-  while connected.
+  while connected. `allow_local_encrypted_preview` permits a device to use a recent preview it already decrypted,
+  but only when server and recipient previews are both allowed through delivery and the envelope is encrypted to that
+  device. Clients that implement this field use a generic alert when it is missing or false; the server still never
+  supplies MLS text or an attachment name.
 - **Plain conversations: with a preview** (sender name, conversation name, the first ~200 characters).
 - An admin setting turns previews off server-wide. Users can hide previews on their devices (2.2).
 - Encrypted push envelopes include `conversation_kind` so clients need not infer it from the title. Plain posted thread
