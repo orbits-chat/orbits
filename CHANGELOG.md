@@ -5,6 +5,8 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
 - "Send feedback": `POST /v1/feedback` (auth.proto `SendFeedback`) keeps feedback with its signed-in sender and relays
   it through the outbox to `ORBITS_FEEDBACK_URL` with `ORBITS_FEEDBACK_TOKEN`. Off unless configured; `Me.feedback_enabled`
   tells clients. Five per account at once, then one a minute.
