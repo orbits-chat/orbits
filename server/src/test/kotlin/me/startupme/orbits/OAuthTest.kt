@@ -17,6 +17,14 @@ import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.CreateApp
 import me.startupme.orbits.proto.v1.CreateConversation
+import me.startupme.orbits.proto.v1.CreateWorkspace
+import me.startupme.orbits.proto.v1.GetHistory
+import me.startupme.orbits.proto.v1.ListConversations
+import me.startupme.orbits.proto.v1.Membership
+import me.startupme.orbits.proto.v1.RemoveMember
+import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.UpdateConversation
+import me.startupme.orbits.proto.v1.Workspace
 import me.startupme.orbits.proto.v1.Installations
 import me.startupme.orbits.proto.v1.OAuthError
 import me.startupme.orbits.proto.v1.OAuthToken
@@ -143,6 +151,64 @@ class OAuthTest {
         client.submitForm("/oauth/token", parameters {
             append("grant_type", "authorization_code"); append("code", code); append("redirect_uri", redirect)
         }) { header("Authorization", "Basic $basic") }.token()
+    }
+
+    private suspend fun ApplicationTestBuilder.rpc(token: String, req: ClientFrame.Builder): ServerFrame =
+        rest(HttpMethod.Post, "/v1/rpc", token, req.setReqId(1).build()).parse(ServerFrame.newBuilder()).build()
+
+    private suspend fun ApplicationTestBuilder.channel(token: String, ws: Long, name: String, encrypted: Boolean = false): Long =
+        rpc(token, ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(ws)
+            .setKind(Conversation.Kind.CHANNEL).setName(name).setE2Ee(encrypted))).conversations.conversationsList.single().id
+
+    @Test
+    fun `the approved channel is joined at install and a reinstall does not join twice`() = orbitsTest {
+        val t = team("alice")
+        val alice = t["alice"]
+        val ws = t.workspace.id
+        val app = register(alice.token)
+        val general = channel(alice.token, ws, "general")
+        channel(alice.token, ws, "other")
+        val req = authorizeRequest(app, ws).toBuilder().setInitialChannelId(general).build()
+        val first = exchange(app, approve(alice.token, req)).token()
+        val again = exchange(app, approve(alice.token, req)).token()
+        assertEquals(general, again.initialChannelId)
+        assertEquals(first.botUserId, again.botUserId)
+        val convs = rpc(again.accessToken, ClientFrame.newBuilder().setListConversations(ListConversations.newBuilder().setWorkspaceId(ws)))
+        assertEquals(listOf(general), convs.conversations.conversationsList.map { it.id })
+        val history = rpc(again.accessToken, ClientFrame.newBuilder().setGetHistory(GetHistory.newBuilder().setConversationId(general)))
+        val event = history.events.eventsList.single()
+        assertEquals(Membership.Change.JOINED, event.membership.change)
+        assertEquals(first.botUserId, event.membership.userId)
+        assertEquals(alice.user.id, event.membership.actorId)
+    }
+
+    @Test
+    fun `only a joined plaintext channel in the approved workspace can be picked and it is rechecked on exchange`() = orbitsTest {
+        val t = team("alice", "bob")
+        val alice = t["alice"]
+        val ws = t.workspace.id
+        val app = register(alice.token)
+        val other = rest(HttpMethod.Post, "/v1/workspaces", alice.token, CreateWorkspace.newBuilder().setName("other").build())
+            .parse(Workspace.newBuilder()).id
+        val outside = channel(alice.token, other, "outside")
+        val encrypted = channel(alice.token, ws, "secret", encrypted = true)
+        val left = channel(alice.token, ws, "left")
+        assertTrue(rpc(alice.token, ClientFrame.newBuilder().setRemoveMember(RemoveMember.newBuilder()
+            .setConversationId(left).setUserId(alice.user.id))).hasOk())
+        val dm = rpc(alice.token, ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(ws)
+            .setKind(Conversation.Kind.DM).addMemberIds(t["bob"].user.id))).conversations.conversationsList.single().id
+        val archived = channel(alice.token, ws, "archive-me")
+        fun req(id: Long) = authorizeRequest(app, ws).toBuilder().setInitialChannelId(id).build()
+        for (id in listOf(outside, encrypted, left, dm)) {
+            assertEquals(400, rest(HttpMethod.Post, "/v1/oauth/authorize", alice.token, req(id)).status.value)
+        }
+        val code = approve(alice.token, req(archived))
+        assertTrue(rpc(alice.token, ClientFrame.newBuilder().setUpdateConversation(UpdateConversation.newBuilder()
+            .setConversationId(archived).setArchived(true))).conversations.conversationsList.single().archived)
+        assertEquals(400, rest(HttpMethod.Post, "/v1/oauth/authorize", alice.token, req(archived)).status.value)
+        assertEquals("invalid_grant", exchange(app, code).oauthError())
+        val installs = rest(HttpMethod.Get, "/v1/workspaces/$ws/apps", alice.token).parse(Installations.newBuilder())
+        assertEquals(0, installs.installationsCount)
     }
 
     @Test

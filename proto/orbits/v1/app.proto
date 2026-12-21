@@ -24,6 +24,8 @@ option java_multiple_files = true;
 //   POST   /oauth/token                    client auth   standard form body -> OAuthToken | OAuthError (JSON)
 //   GET    /v1/workspaces/{id}/apps        member        -> Installations
 //   DELETE /v1/workspaces/{id}/apps/{app}  workspace:admin -> Ok
+//   POST   /v1/workspaces/{id}/apps/{app}/settings workspace:admin -> AppSettingsLink
+//   POST   /v1/apps/settings/redeem       installation bot  RedeemAppSettings -> AppSettingsSession
 //
 // Browser flow: send the admin to /oauth/authorize?client_id=..&redirect_uri=..&scope=a%20b&state=..
 // [&code_challenge=..&code_challenge_method=S256]. On approval they land on redirect_uri?code=..&state=..;
@@ -73,6 +75,7 @@ message AuthorizeRequest {
   string state = 5;
   string code_challenge = 6;
   string code_challenge_method = 7;  // "S256" when code_challenge is set
+  int64 initial_channel_id = 8;      // optional member channel in this workspace; must be active and plaintext
 }
 
 message AuthorizeResult {
@@ -88,6 +91,7 @@ message OAuthToken {
   int64 bot_user_id = 5;
   int64 installer_user_id = 6;
   int64 app_id = 7;
+  int64 initial_channel_id = 8; // channel joined on this approval, if chosen; not a restriction on future membership
 }
 
 message OAuthError {
@@ -106,6 +110,19 @@ message Installation {
 
 message Installations {
   repeated Installation installations = 1;
+}
+
+message AppSettingsLink {
+  string url = 1; // app settings_url with server, workspace_id and a short-lived settings_code
+}
+
+message RedeemAppSettings {
+  string code = 1; // single use; redeem server-to-server with that installation's bot token
+}
+
+message AppSettingsSession {
+  int64 workspace_id = 1;
+  int64 user_id = 2; // the administrator whose access was checked
 }
 
 // Unset fields do not change. New scopes apply to new installs; existing installations keep what was approved.
@@ -163,6 +180,7 @@ message AppManifest {
   repeated string categories = 13;
   string version = 14;
   string registration_key = 15;  // base64 Ed25519 public key (32 bytes) that signs RegisterApp
+  string settings_url = 16;      // optional, on the manifest origin; no query or fragment
 
   message Publisher {
     string name = 1;
@@ -204,6 +222,7 @@ message CatalogEntry {
   bool installed = 8;            // installed in the workspace asked about
   bool installable = 9;          // the caller may install it there
   string install_url = 10;       // where to send the admin to install it there
+  bool settings_available = 11;  // active install that declares a settings_url; for workspace admins
 }
 
 message Catalog {

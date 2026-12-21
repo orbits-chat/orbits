@@ -44,6 +44,7 @@ import me.startupme.orbits.proto.v1.UpdateWorkspace
 import me.startupme.orbits.proto.v1.UpdateNotificationSettings
 import me.startupme.orbits.proto.v1.UpdateProfile
 import me.startupme.orbits.proto.v1.OAuthError
+import me.startupme.orbits.proto.v1.RedeemAppSettings
 import me.startupme.orbits.proto.v1.CreateBot
 import me.startupme.orbits.proto.v1.CreateInvite
 import me.startupme.orbits.proto.v1.CreateUpload
@@ -181,6 +182,14 @@ fun Route.restRoutes(s: Services) {
     post("/v1/oauth/authorize") { call.rpc(AuthorizeRequest.newBuilder()) { apps.authorize(call.principal(auth), it.build()) } }
     get("/v1/workspaces/{id}/apps") { call.rpc { apps.installations(call.principal(auth), call.id("id")) } }
     delete("/v1/workspaces/{id}/apps/{app}") { call.rpc { apps.uninstall(call.principal(auth), call.id("id"), call.id("app")); ok } }
+    post("/v1/workspaces/{id}/apps/{app}/settings") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc { apps.settingsLink(call.principal(auth), call.id("id"), call.id("app")) }
+    }
+    post("/v1/apps/settings/redeem") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc(RedeemAppSettings.newBuilder()) { apps.redeemSettings(call.principal(auth), it.code) }
+    }
     post("/oauth/token") { call.oauthToken(apps) }
     // Marketplace (app.proto, docs/marketplace.md)
     post("/oauth/register") { call.rpc(RegisterApp.newBuilder()) { s.marketplace.register(it.build(), call.request.origin.remoteHost) } }

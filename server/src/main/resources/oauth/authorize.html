@@ -35,8 +35,12 @@
     <div class="muted" id="appDesc"></div>
     <p data-i18n>wants to be installed in your workspace as a bot, with permission to:</p>
     <ul id="scopes"></ul>
-    <label class="muted" data-i18n>Workspace (you must be its admin)</label>
+    <label for="workspace" class="muted" data-i18n>Workspace (you must be its admin)</label>
     <select id="workspace"></select>
+    <label for="channel" class="muted" data-i18n>First channel (optional)</label>
+    <select id="channel" aria-describedby="channel-help channel-status"></select>
+    <p class="muted" id="channel-help" data-i18n>The app will join this channel and can read its messages, including history. Only unencrypted channels you belong to are listed.</p>
+    <p class="muted" id="channel-status" role="status"></p>
     <p class="muted"><span data-i18n>Signed in as</span> <b id="me"></b>. <span data-i18n>After approving you go to</span> <code id="redirect"></code></p>
     <div class="row"><button id="deny" type="button" data-i18n>Cancel</button><button id="approve" type="button" data-i18n>Allow</button></div>
   </div>
@@ -113,13 +117,55 @@ async function start() {
   $('#redirect').textContent = new URL(params.redirectUri).origin;
   $('#consent').hidden = false;
 
+  let channelRequest = 0;
+  async function loadChannels() {
+    const request = ++channelRequest;
+    const workspaceId = $('#workspace').value;
+    const select = $('#channel');
+    const status = $('#channel-status');
+    select.replaceChildren(new Option(t('No channel'), ''));
+    select.disabled = true;
+    $('#approve').disabled = true;
+    status.textContent = t('Loading channels…');
+    try {
+      const channels = [];
+      let cursor = '';
+      do {
+        const frame = await api('POST', '/v1/rpc', { reqId: '1', listConversations: { workspaceId, cursor, limit: 100 } });
+        if (request !== channelRequest) return;
+        if (frame.error) throw new Error(frame.error.message);
+        channels.push(...(frame.conversations?.conversations || []).filter(c => c.kind === 'CHANNEL' && !c.e2ee && !c.archived));
+        cursor = frame.conversations?.nextCursor || '';
+      } while (cursor);
+      channels.sort((a, b) => a.name.localeCompare(b.name));
+      for (const c of channels) select.add(new Option('#' + c.name, c.id));
+      select.disabled = !channels.length;
+      status.textContent = channels.length ? '' : t('No eligible channels in this workspace.');
+    } catch {
+      if (request === channelRequest) status.textContent = t('Could not load channels. You can still install without choosing one.');
+    } finally {
+      if (request === channelRequest) $('#approve').disabled = false;
+    }
+  }
+  $('#workspace').onchange = loadChannels;
+  void loadChannels();
+
   $('#deny').onclick = () => back({ error: 'access_denied', state: params.state });
   $('#approve').onclick = async () => {
     $('#approve').disabled = true;
+    $('#workspace').disabled = true;
+    const initialChannelId = $('#channel').value;
+    $('#channel').disabled = true;
     try {
-      const r = await api('POST', '/v1/oauth/authorize', { ...params, scopes, workspaceId: $('#workspace').value });
+      const r = await api('POST', '/v1/oauth/authorize', { ...params, scopes, workspaceId: $('#workspace').value,
+        ...(initialChannelId && { initialChannelId }) });
       location.assign(r.redirectUrl);
-    } catch (e) { $('#approve').disabled = false; $('#error').textContent = e.message; }
+    } catch (e) {
+      $('#workspace').disabled = false;
+      $('#channel').disabled = $('#channel').options.length <= 1;
+      $('#approve').disabled = false;
+      $('#error').textContent = e.message;
+    }
   };
 }
 

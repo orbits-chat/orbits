@@ -168,6 +168,25 @@ class Conversations(
         if (bots.isNotEmpty()) addMembers(p, AddMembers.newBuilder().setConversationId(r.conversationId).addAllUserIds(bots).build())
     }
 
+    internal fun initialAppChannel(dsl: DSLContext, workspaceId: Long, channelId: Long, actorId: Long, lock: Boolean = false): ConversationsRecord {
+        val query = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(channelId), CONVERSATIONS.WORKSPACE_ID.eq(workspaceId),
+            CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), CONVERSATIONS.E2EE.isFalse, CONVERSATIONS.ARCHIVED.isFalse)
+        val channel = (if (lock) query.forUpdate() else query).fetchOne()
+        if (channel == null || !dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(channelId), MEMBERS.USER_ID.eq(actorId))) {
+            throw invalid("choose an active, unencrypted channel you belong to in this workspace")
+        }
+        return channel
+    }
+
+    internal fun joinInstalledApp(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, botId: Long) {
+        if (insertMember(dsl, channel.id, botId) == 0) return
+        if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(channel.id)) > MAX_MEMBERS) throw invalid("too many members")
+        timeline.appJoined(dsl, channel, actorId, deviceId, botId)
+        val audience = memberIds(dsl, channel.id)
+        val frame = updated(load(dsl, listOf(channel.id), null).single())
+        afterCommit { hub.publish(audience, frame) }
+    }
+
     /** Leave (yourself) or remove someone (channels:manage). */
     suspend fun removeMember(p: Principal, r: RemoveMember) {
         val self = r.userId == p.userId
@@ -293,10 +312,9 @@ class Conversations(
         if (name.length > 80) throw invalid("name is too long")
     }
 
-    private fun insertMember(dsl: DSLContext, conversationId: Long, userId: Long) {
+    private fun insertMember(dsl: DSLContext, conversationId: Long, userId: Long): Int =
         dsl.insertInto(MEMBERS).set(MEMBERS.CONVERSATION_ID, conversationId).set(MEMBERS.USER_ID, userId)
             .set(MEMBERS.JOINED_AT, now()).onConflictDoNothing().execute()
-    }
 
     private companion object {
         const val MAX_MEMBERS = 1000

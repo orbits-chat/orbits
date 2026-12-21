@@ -76,6 +76,13 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
         val origin = origin(url)
         val own = m.redirectUrisList + listOfNotNull(m.installUrl.ifEmpty { null }, m.webhookUrl.ifEmpty { null })
         if (own.any { runCatching { origin(it) }.getOrNull() != origin }) throw invalid("install_url, redirect_uris and webhook_url must be on the manifest's origin $origin")
+        if (m.settingsUrl.isNotEmpty()) {
+            val page = runCatching { URI(m.settingsUrl) }.getOrNull()
+            if (page == null || page.host == null || page.rawUserInfo != null || page.rawQuery != null || page.rawFragment != null ||
+                origin(m.settingsUrl) != origin || m.settingsUrl.length > 2000) {
+                throw invalid("settings_url must be on the manifest's origin without a query or fragment")
+            }
+        }
         if (m.registrationKey.isNotEmpty() && runCatching { Base64.getDecoder().decode(m.registrationKey) }.getOrNull()?.size != 32) {
             throw invalid("registration_key must be a base64 Ed25519 public key (32 bytes)")
         }
@@ -213,12 +220,13 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
             requireWorkspaceReader(dsl, workspaceId, p.userId)
             val admin = isWorkspaceAdmin(dsl, workspaceId, p.userId)
             val installed = dsl.select(INSTALLATIONS.APP_ID).from(INSTALLATIONS).where(INSTALLATIONS.WORKSPACE_ID.eq(workspaceId)).fetchSet(INSTALLATIONS.APP_ID)
-            val rows = dsl.selectFrom(APPS).where(APPS.SUSPENDED_AT.isNull, APPS.LEVEL.`in`(AppLevel.SERVER_VALUE.toShort(), AppLevel.WORKSPACE_VALUE.toShort(), AppLevel.GLOBAL_VALUE.toShort())
+            val rows = dsl.selectFrom(APPS).where(APPS.LEVEL.`in`(AppLevel.SERVER_VALUE.toShort(), AppLevel.WORKSPACE_VALUE.toShort(), AppLevel.GLOBAL_VALUE.toShort())
                 .or(APPS.ID.`in`(installed)).or(APPS.OWNER_ID.eq(p.userId))).fetch()
                 .filter { it.id in installed || it.level.toInt() != AppLevel.WORKSPACE_VALUE || it.workspaceId == workspaceId }
-            val entries = rows.map { a ->
+            val entries = rows.filter { it.suspendedAt == null || it.id in installed }.map { a ->
                 entry(a, verified = a.manifestId in verified, featured = listed.any { it.manifest.id == a.manifestId && it.featured },
-                    installed = a.id in installed, installable = admin && installable(dsl, a, workspaceId, p.userId, verified), workspaceId = workspaceId)
+                    installed = a.id in installed, installable = a.suspendedAt == null && admin && installable(dsl, a, workspaceId, p.userId, verified),
+                    workspaceId = workspaceId, showSettings = admin)
             }.filter { it.installed || it.installable || it.app.level == AppLevel.SERVER || it.app.level == AppLevel.WORKSPACE }
             // Global apps not registered here yet: installable when the policy lets them in.
             val known = rows.mapNotNull { it.manifestId }.toSet()
@@ -302,12 +310,23 @@ class Marketplace(private val db: Db, private val settings: Settings, private va
         }
     }
 
-    private fun entry(a: AppsRecord, verified: Boolean = false, featured: Boolean = false, installed: Boolean = false, installable: Boolean, workspaceId: Long?): CatalogEntry {
-        val manifest = a.manifest?.let { text -> runCatching { AppManifest.newBuilder().also { json.merge(text, it) }.build() }.getOrNull() }
+    private fun manifestOf(a: AppsRecord) = a.manifest?.let { text ->
+        runCatching { AppManifest.newBuilder().also { json.merge(text, it) }.build() }.getOrNull()
+    }
+
+    internal fun settingsLink(a: AppsRecord, workspaceId: Long, code: String): String {
+        val url = manifestOf(a)?.settingsUrl?.takeIf { it.isNotEmpty() } ?: throw notFound("app has no settings page")
+        return AppService.withQuery(url, "server" to settings.publicUrl, "workspace_id" to workspaceId.toString(), "settings_code" to code)
+    }
+
+    private fun entry(a: AppsRecord, verified: Boolean = false, featured: Boolean = false, installed: Boolean = false,
+                      installable: Boolean, workspaceId: Long?, showSettings: Boolean = false): CatalogEntry {
+        val manifest = manifestOf(a)
         return CatalogEntry.newBuilder().setLevel(AppLevel.forNumber(a.level.toInt())).setApp(a.toProto())
             .setManifestUrl(a.manifestUrl ?: "").apply { manifest?.let { setManifest(it) } }
             .setVerified(verified).setFeatured(featured).setInstalled(installed).setInstallable(installable)
             .setOffered(a.level.toInt() == AppLevel.SERVER_VALUE)
+            .setSettingsAvailable(showSettings && installed && a.suspendedAt == null && !manifest?.settingsUrl.isNullOrEmpty())
             .setInstallUrl(manifest?.let { installUrl(it, workspaceId) } ?: "").build()
     }
 

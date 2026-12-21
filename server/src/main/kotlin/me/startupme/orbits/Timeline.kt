@@ -191,11 +191,18 @@ class Timeline(
         before: (DSLContext, ConversationsRecord) -> Unit = { _, _ -> },
     ): SendResult = append(p, conversationId, Random.nextLong(1, Long.MAX_VALUE), actorMustBeMember) { dsl, c ->
         before(dsl, c)
-        Draft(null, { membership = Membership.newBuilder().setChange(change).setUserId(userId).setActorId(p.userId).build() }) {
-            after?.invoke(dsl, c)
-            emptyList()
-        }
+        membershipDraft(change, userId, p.userId) { after?.invoke(dsl, c); emptyList() }
     }
+
+    /** The member row and this event are committed with the installation. */
+    internal fun appJoined(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, botId: Long) {
+        val (event, members) = writeEvent(dsl, channel, actorId, deviceId, Random.nextLong(1, Long.MAX_VALUE),
+            membershipDraft(Membership.Change.JOINED, botId, actorId), mutableListOf())
+        afterCommit { publishEvent(event, members) }
+    }
+
+    private fun membershipDraft(change: Membership.Change, userId: Long, actorId: Long, after: (Long) -> List<String> = { emptyList() }) =
+        Draft(null, { membership = Membership.newBuilder().setChange(change).setUserId(userId).setActorId(actorId).build() }, after = after)
 
     private suspend fun append(
         p: Principal, conversationId: Long, clientMsgId: Long, actorMustBeMember: Boolean = true,
@@ -229,52 +236,57 @@ class Timeline(
             val c = if (actorMustBeMember) requireMember(dsl, conversationId, p.userId)
                 else dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(conversationId)).fetchOne() ?: throw notFound("conversation not found")
             if (c.archived) throw invalid("conversation is archived")
-            val draft = prepare(dsl, c)
-
-            // The row lock taken here serializes appends per conversation until commit.
-            val createdAt = now()
-            val seq = dsl.update(CONVERSATIONS).set(CONVERSATIONS.LAST_SEQ, CONVERSATIONS.LAST_SEQ.plus(1))
-                .set(CONVERSATIONS.LAST_ACTIVITY_AT, createdAt)
-                .where(CONVERSATIONS.ID.eq(c.id))
-                .returning(CONVERSATIONS.LAST_SEQ).fetchOne()!!.lastSeq
-            val event = Event.newBuilder()
-                .setConversationId(c.id)
-                .setSeq(seq)
-                .setSenderId(p.userId)
-                .setSenderDeviceId(p.deviceId)
-                .setCreatedAt(createdAt)
-                .setClientMsgId(clientMsgId)
-                .apply(draft.fill)
-                .build()
-            dsl.insertInto(EVENTS)
-                .set(EVENTS.CONVERSATION_ID, c.id)
-                .set(EVENTS.SEQ, seq)
-                .set(EVENTS.SENDER_DEVICE_ID, p.deviceId)
-                .set(EVENTS.CLIENT_MSG_ID, clientMsgId)
-                .set(EVENTS.TARGET_SEQ, draft.target)
-                .set(EVENTS.THREAD_ROOT_SEQ, draft.threadRoot)
-                .set(EVENTS.SENDER_ID, p.userId)
-                .set(EVENTS.CREATED_AT, createdAt)
-                .set(EVENTS.MESSAGE, draft.countsAsMessage)
-                .set(EVENTS.PAYLOAD, event.toByteArray())
-                .execute()
-            search.onAppend(dsl, c, event)
-            deletedKeys += draft.after(seq)
-            val members = memberIds(dsl, c.id)
-            // Outgoing work is queued in this transaction: it happens exactly when the event exists.
-            webhooks.enqueue(dsl, members, p.userId, ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build())
-            notifier.enqueue(dsl, event, c.id, draft.countsAsMessage)
-            event to members
+            writeEvent(dsl, c, p.userId, p.deviceId, clientMsgId, prepare(dsl, c), deletedKeys)
         }
         uploads.deleteObjects(deletedKeys)
-        // Published after commit, so concurrent sends may arrive out of seq order; clients fill gaps with Sync.
-        if (members != null) {
-            val frame = ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build()
-            hub.publish(members, frame)
-            Metrics.count("orbits_events_total", "kind", event.bodyCase.name.lowercase())
-        }
+        if (members != null) publishEvent(event, members)
         return SendResult.newBuilder()
             .setConversationId(event.conversationId).setSeq(event.seq).setCreatedAt(event.createdAt).build()
+    }
+
+    private fun writeEvent(dsl: DSLContext, c: ConversationsRecord, actorId: Long, deviceId: Long, clientMsgId: Long,
+                           draft: Draft, deletedKeys: MutableList<String>): Pair<Event, List<Long>> {
+        // The row lock taken here serializes appends per conversation until commit.
+        val createdAt = now()
+        val seq = dsl.update(CONVERSATIONS).set(CONVERSATIONS.LAST_SEQ, CONVERSATIONS.LAST_SEQ.plus(1))
+            .set(CONVERSATIONS.LAST_ACTIVITY_AT, createdAt)
+            .where(CONVERSATIONS.ID.eq(c.id))
+            .returning(CONVERSATIONS.LAST_SEQ).fetchOne()!!.lastSeq
+        val event = Event.newBuilder()
+            .setConversationId(c.id)
+            .setSeq(seq)
+            .setSenderId(actorId)
+            .setSenderDeviceId(deviceId)
+            .setCreatedAt(createdAt)
+            .setClientMsgId(clientMsgId)
+            .apply(draft.fill)
+            .build()
+        dsl.insertInto(EVENTS)
+            .set(EVENTS.CONVERSATION_ID, c.id)
+            .set(EVENTS.SEQ, seq)
+            .set(EVENTS.SENDER_DEVICE_ID, deviceId)
+            .set(EVENTS.CLIENT_MSG_ID, clientMsgId)
+            .set(EVENTS.TARGET_SEQ, draft.target)
+            .set(EVENTS.THREAD_ROOT_SEQ, draft.threadRoot)
+            .set(EVENTS.SENDER_ID, actorId)
+            .set(EVENTS.CREATED_AT, createdAt)
+            .set(EVENTS.MESSAGE, draft.countsAsMessage)
+            .set(EVENTS.PAYLOAD, event.toByteArray())
+            .execute()
+        search.onAppend(dsl, c, event)
+        deletedKeys += draft.after(seq)
+        val members = memberIds(dsl, c.id)
+        // Outgoing work is queued in this transaction: it happens exactly when the event exists.
+        webhooks.enqueue(dsl, members, actorId, ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build())
+        notifier.enqueue(dsl, event, c.id, draft.countsAsMessage)
+        return event to members
+    }
+
+    private fun publishEvent(event: Event, members: List<Long>) {
+        // Published after commit, so concurrent sends may arrive out of seq order; clients fill gaps with Sync.
+        val frame = ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build()
+        hub.publish(members, frame)
+        Metrics.count("orbits_events_total", "kind", event.bodyCase.name.lowercase())
     }
 
     /** Plain delete: wipes the message and its edits; returns the object keys of its attachments. */

@@ -46,6 +46,7 @@ Serve JSON over https on your own origin, for example `https://apps.example.com/
   "homepage_url": "https://apps.example.com/notes",
   "privacy_url": "https://apps.example.com/privacy",
   "install_url": "https://apps.example.com/notes/install",
+  "settings_url": "https://apps.example.com/notes/settings",
   "redirect_uris": ["https://apps.example.com/notes/callback"],
   "scopes": ["channels:create"],
   "categories": ["productivity"],
@@ -134,7 +135,36 @@ From here it is the ordinary install flow, the same as for a hand-registered app
 
 The console's *Developers › API reference* has the API, the WebSocket and webhook details.
 
-## 5. Get listed
+## 5. Provide a settings page (optional)
+
+Declare a `settings_url` on the manifest's origin, without a query or fragment. Once the app is installed, a
+workspace admin can open it from **Apps → App catalog**. The browser lands at that URL with `server`, `workspace_id`,
+and `settings_code` query parameters. The code expires after one minute and can be used once by that installation.
+
+Look up the named installation in your own storage first. Do not send credentials to an arbitrary `server` URL from
+an incoming request. With the installation's stored bot token, redeem the code **from your app server**:
+
+```js
+// `installation` is a stored record for this app, matched by server and workspace ID.
+const r = await fetch(`${installation.server}/v1/apps/settings/redeem`, {
+  method: 'POST', redirect: 'error',
+  headers: { authorization: `Bearer ${installation.botToken}`,
+    'content-type': 'application/json', accept: 'application/json' },
+  body: JSON.stringify({ code: settingsCode }),
+})
+if (!r.ok) throw new Error('Open the app settings again from the orbits admin console.')
+const { workspaceId, userId } = await r.json()
+if (workspaceId !== installation.workspaceId || !userId) throw new Error('Wrong installation')
+// Create a short-lived app session for this user and workspace and redirect to a URL without the code.
+```
+
+The orbits server checks that the approving user can still administer the workspace at redemption. Your app protects
+subsequent reads and writes with its own short-lived session (with CSRF protection if using cookies). Do not log
+settings codes or expose bot tokens to the browser. See `orbits-apps/src/core/web.mjs` for a working reference.
+For an already registered app, refresh the manifest on the orbits server (offer it again or update the workspace's
+manifest) to expose the new button; users do not need to reinstall it.
+
+## 6. Get listed
 
 - **On one server:** give its admin your manifest URL. They add it under *Server › Apps › Marketplace*, and every
   workspace admin there can install it. A workspace admin can also add it for their workspace only.

@@ -74,6 +74,10 @@ admin presses Install (console or the app's own page)
 - A manifest change (new scopes, name) is picked up when the app registers again; new scopes still need a new
   install approval (D8 rule: approved scopes never grow silently).
 - Hand-registered apps (`POST /v1/apps`, the developer section) keep working and are the way to develop an app.
+- On the consent screen, the approver can choose a first channel from their active, unencrypted channels in the
+  selected workspace. At token exchange the bot joins that channel and can read its history. The token response
+  includes `initial_channel_id` when chosen. This is an initial membership, not a limit on future membership.
+  Leaving the selection blank adds no channel; reinstalling does not remove the bot from its existing channels.
 
 ## 3. Three catalogs
 

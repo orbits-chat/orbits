@@ -377,6 +377,10 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => route().catch(fail));
+// Install links open in another tab. Update the catalog when the admin returns.
+window.addEventListener('focus', () => {
+  if (/^#\/ws\/\d+\/apps$/.test(location.hash) && !document.querySelector('dialog[open]') && !$('#main').classList.contains('loading')) route().catch(fail);
+});
 
 // ---- server (server:admin)
 
@@ -619,15 +623,23 @@ const WORKSPACE = {
   async apps(wsId) {
     const [r, catalog] = await Promise.all([api('GET', `/v1/workspaces/${wsId}/apps`), api('GET', `/v1/workspaces/${wsId}/catalog`)]);
     const installed = r.installations || [];
-    const available = (catalog.entries || []).filter(e => !e.installed && e.installable);
+    const entries = (catalog.entries || []).filter(e => e.installed || e.installable);
     const admin = can(wsId, 'workspace:admin');
     return { body: h('div', {},
-      section(t('Available'), t('Apps you can install here. Installing opens the app\'s consent screen.'),
+      section(t('App catalog'), t('Apps available or already installed in this workspace.'),
         admin && h('button', { class: 'btn', onclick: () => addByManifest(t('Add an app for this workspace only'), t('Only this workspace will see it. Server admins can offer apps to every workspace.'), `/v1/workspaces/${wsId}/catalog`) },
           icon('plus'), t('Add by manifest URL')),
-        available.length ? h('div', { class: 'catalog' }, available.map(e => appCard(e, e.installUrl
-          ? h('a', { class: 'btn sm primary', href: e.installUrl, target: '_blank', rel: 'noopener' }, t('Install'), icon('external'))
-          : h('span', { class: 'muted small' }, t('Installed from the app\'s own page')))))
+        entries.length ? h('div', { class: 'catalog' }, entries.map(e => appCard(e, e.installed
+          ? h('div', { class: 'actions-row' }, badge(t('App installed'), 'ok'), admin && e.settingsAvailable &&
+            h('button', { class: 'btn sm', onclick: async ev => {
+              const button = ev.currentTarget;
+              button.disabled = true;
+              try { location.assign((await api('POST', `/v1/workspaces/${wsId}/apps/${e.app.id}/settings`)).url); }
+              catch (error) { fail(error); button.disabled = false; }
+            } }, t('Open app settings'), icon('external')))
+          : e.installUrl
+            ? h('a', { class: 'btn sm primary', href: e.installUrl, target: '_blank', rel: 'noopener' }, t('Install'), icon('external'))
+            : h('span', { class: 'muted small' }, t('Installed from the app\'s own page')))))
           : h('div', { class: 'table-wrap' }, empty('store', t('No apps to install yet'), t('No apps to install yet. Server admins offer apps under Server > Apps.')))),
       section(t('Installed apps'), t('Apps are installed through their OAuth consent screen. Each installation is a bot in this workspace.'), null,
         table([t('App'), t('Permissions'), t('Bot'), t('Installed'), ''], installed.map(i => h('tr', {},

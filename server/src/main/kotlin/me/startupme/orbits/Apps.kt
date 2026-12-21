@@ -4,6 +4,7 @@ import io.ktor.websocket.CloseReason
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.startupme.orbits.db.Tables.APPS
+import me.startupme.orbits.db.Tables.APP_SETTINGS_CODES
 import me.startupme.orbits.db.Tables.BOTS
 import me.startupme.orbits.db.Tables.INSTALLATIONS
 import me.startupme.orbits.db.Tables.OAUTH_CODES
@@ -16,6 +17,8 @@ import me.startupme.orbits.db.tables.records.OauthCodesRecord
 import me.startupme.orbits.proto.v1.App
 import me.startupme.orbits.proto.v1.AppCreated
 import me.startupme.orbits.proto.v1.Apps
+import me.startupme.orbits.proto.v1.AppSettingsLink
+import me.startupme.orbits.proto.v1.AppSettingsSession
 import me.startupme.orbits.proto.v1.AuthorizeRequest
 import me.startupme.orbits.proto.v1.AuthorizeResult
 import me.startupme.orbits.proto.v1.AdminApp
@@ -38,7 +41,7 @@ class OAuthFailure(val error: String, val description: String, val status: Int =
 /** Third-party apps installed with OAuth 2.0 authorization code + optional PKCE (app.proto). */
 class AppService(
     private val db: Db, private val hub: Hub, private val bots: BotService, private val webhooks: Webhooks, private val notifier: Notifier,
-    private val marketplace: Marketplace,
+    private val marketplace: Marketplace, private val conversations: Conversations,
 ) {
     private val log = org.slf4j.LoggerFactory.getLogger(AppService::class.java)
 
@@ -173,11 +176,15 @@ class AppService(
         db.tx { dsl ->
             val app = byClientId(dsl, r.clientId) ?: throw notFound("unknown client_id")
             val scopes = r.scopesList.toSet().ifEmpty { app.scopeSet() }
+            val channel = r.initialChannelId.takeUnless { it == 0L }
+            channel?.let { conversations.initialAppChannel(dsl, r.workspaceId, it, p.userId) }
             dsl.insertInto(OAUTH_CODES)
                 .set(OAUTH_CODES.CODE_HASH, Tokens.hash(code))
                 .set(OAUTH_CODES.APP_ID, app.id)
                 .set(OAUTH_CODES.WORKSPACE_ID, r.workspaceId)
                 .set(OAUTH_CODES.USER_ID, p.userId)
+                .set(OAUTH_CODES.INITIAL_CHANNEL_ID, channel)
+                .set(OAUTH_CODES.APPROVER_DEVICE_ID, p.deviceId.takeIf { channel != null })
                 .set(OAUTH_CODES.REDIRECT_URI, r.redirectUri)
                 .set(OAUTH_CODES.SCOPES, scopes.sorted().joinToString(" "))
                 .set(OAUTH_CODES.CODE_CHALLENGE, r.codeChallenge.ifEmpty { null })
@@ -213,7 +220,19 @@ class AppService(
         }
         var replaced: Long? = null
         val result = db.tx { dsl ->
+            val channel = grant.initialChannelId?.let { id ->
+                try {
+                    requireWorkspaceScope(dsl, grant.workspaceId, grant.userId, Scopes.WORKSPACE_ADMIN)
+                    conversations.initialAppChannel(dsl, grant.workspaceId, id, grant.userId, lock = true)
+                } catch (_: ApiError) {
+                    throw OAuthFailure("invalid_grant", "the approved channel is no longer available; approve the install again")
+                }
+            }
             install(dsl, app, grant) { replaced = it }.also {
+                if (channel != null) {
+                    try { conversations.joinInstalledApp(dsl, channel, grant.userId, grant.approverDeviceId!!, it.botUserId) }
+                    catch (e: ApiError) { throw OAuthFailure("invalid_grant", e.message) }
+                }
                 if (replaced == null) notifier.queueAppInstalled(dsl, grant.workspaceId, app.name)
                 dsl.insertInto(OAUTH_USED_CODES).set(OAUTH_USED_CODES.CODE_HASH, codeHash)
                     .set(OAUTH_USED_CODES.TOKEN_HASH, Tokens.hash(it.accessToken)).set(OAUTH_USED_CODES.USED_AT, now()).execute()
@@ -228,6 +247,31 @@ class AppService(
     suspend fun installations(p: Principal, workspaceId: Long): Installations = db.tx { dsl ->
         requireWorkspaceReader(dsl, workspaceId, p.userId)
         installationsWhere(dsl, INSTALLATIONS.WORKSPACE_ID.eq(workspaceId))
+    }
+
+    suspend fun settingsLink(p: Principal, workspaceId: Long, appId: Long): AppSettingsLink = db.tx { dsl ->
+        if (p.user.isBot) throw forbidden("only a person can open app settings")
+        requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+        val install = dsl.selectFrom(INSTALLATIONS).where(INSTALLATIONS.APP_ID.eq(appId), INSTALLATIONS.WORKSPACE_ID.eq(workspaceId)).fetchOne()
+            ?: throw notFound("app is not installed here")
+        val app = dsl.selectFrom(APPS).where(APPS.ID.eq(appId), APPS.SUSPENDED_AT.isNull).fetchOne()
+            ?: throw notFound("app is unavailable")
+        val code = Tokens.new()
+        val url = marketplace.settingsLink(app, workspaceId, code)
+        dsl.insertInto(APP_SETTINGS_CODES).set(APP_SETTINGS_CODES.CODE_HASH, Tokens.hash(code))
+            .set(APP_SETTINGS_CODES.BOT_USER_ID, install.botUserId).set(APP_SETTINGS_CODES.USER_ID, p.userId)
+            .set(APP_SETTINGS_CODES.EXPIRES_AT, now() + 60_000L).execute()
+        AppSettingsLink.newBuilder().setUrl(url).build()
+    }
+
+    suspend fun redeemSettings(p: Principal, code: String): AppSettingsSession = db.tx { dsl ->
+        val install = dsl.selectFrom(INSTALLATIONS).where(INSTALLATIONS.BOT_USER_ID.eq(p.userId)).fetchOne()
+            ?: throw forbidden("an app installation must redeem the settings code")
+        val grant = dsl.deleteFrom(APP_SETTINGS_CODES).where(APP_SETTINGS_CODES.CODE_HASH.eq(Tokens.hash(code)),
+            APP_SETTINGS_CODES.BOT_USER_ID.eq(p.userId), APP_SETTINGS_CODES.EXPIRES_AT.gt(now())).returning().fetchOne()
+            ?: throw notFound("settings link has expired or was already used")
+        requireWorkspaceScope(dsl, install.workspaceId, grant.userId, Scopes.WORKSPACE_ADMIN)
+        AppSettingsSession.newBuilder().setWorkspaceId(install.workspaceId).setUserId(grant.userId).build()
     }
 
     /** Where the caller's app is installed. */
@@ -280,6 +324,7 @@ class AppService(
     suspend fun cleanup() = db.tx { dsl ->
         dsl.deleteFrom(OAUTH_CODES).where(OAUTH_CODES.EXPIRES_AT.lt(now())).execute()
         dsl.deleteFrom(OAUTH_USED_CODES).where(OAUTH_USED_CODES.USED_AT.lt(now() - 24 * 3600_000L)).execute()
+        dsl.deleteFrom(APP_SETTINGS_CODES).where(APP_SETTINGS_CODES.EXPIRES_AT.lt(now())).execute()
     }
 
     /** A code that was already exchanged came back: whoever has it may also have its token, so that token goes. */
@@ -316,7 +361,7 @@ class AppService(
         return OAuthToken.newBuilder()
             .setAccessToken(token).setTokenType("bearer").setScope(scopes.sorted().joinToString(" "))
             .setWorkspaceId(grant.workspaceId).setBotUserId(botId).setInstallerUserId(grant.userId).setAppId(app.id)
-            .build()
+            .setInitialChannelId(grant.initialChannelId ?: 0L).build()
     }
 
     private fun owned(dsl: DSLContext, p: Principal, appId: Long): AppsRecord =

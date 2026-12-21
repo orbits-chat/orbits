@@ -9,6 +9,8 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import me.startupme.orbits.proto.v1.AddManifestApp
 import me.startupme.orbits.proto.v1.AppCreated
 import me.startupme.orbits.proto.v1.AppLevel
+import me.startupme.orbits.proto.v1.AppSettingsLink
+import me.startupme.orbits.proto.v1.AppSettingsSession
 import me.startupme.orbits.proto.v1.AuthResult
 import me.startupme.orbits.proto.v1.AuthorizeRequest
 import me.startupme.orbits.proto.v1.AuthorizeResult
@@ -17,8 +19,10 @@ import me.startupme.orbits.proto.v1.CatalogEntry
 import me.startupme.orbits.proto.v1.CreateApp
 import me.startupme.orbits.proto.v1.CreateWorkspace
 import me.startupme.orbits.proto.v1.Ok
+import me.startupme.orbits.proto.v1.OAuthToken
 import me.startupme.orbits.proto.v1.RegisterApp
 import me.startupme.orbits.proto.v1.RegisteredApp
+import me.startupme.orbits.proto.v1.RedeemAppSettings
 import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.Workspace
 import java.net.InetSocketAddress
@@ -46,8 +50,9 @@ class MarketplaceTest {
         }
         val base = "http://127.0.0.1:${server.address.port}"
 
-        fun manifest(path: String, id: String, name: String = "Summary", key: String = publicKey, redirect: String = "$base/callback"): String {
-            pages[path] = """{"manifest_version":1,"id":"$id","name":"$name","description":"sums up","install_url":"$base/install",
+        fun manifest(path: String, id: String, name: String = "Summary", key: String = publicKey, redirect: String = "$base/callback",
+                     settings: String = ""): String {
+            pages[path] = """{"manifest_version":1,"id":"$id","name":"$name","description":"sums up","install_url":"$base/install","settings_url":"$settings",
                 "redirect_uris":["$redirect"],"scopes":["channels:create"],"categories":["ai"],"registration_key":"$key"}"""
             return base + path
         }
@@ -78,9 +83,12 @@ class MarketplaceTest {
     @Test
     fun `an app offered by the server registers itself with a signature, and workspace admins install it`() = FakeApp().use { app ->
         orbitsTest(settings) {
-            val t = team("alice", "carol")
+            val t = team("alice", "carol", "bob")
             val carol = workspaceAdmin(t, "carol")
-            val url = app.manifest("/summary/manifest.json", "me.startupme.summary")
+            val invalidUrl = app.manifest("/wrong.json", "me.startupme.wrong", settings = "https://elsewhere.test/settings")
+            assertEquals(400, rest(HttpMethod.Post, "/v1/admin/catalog", t["alice"].token,
+                AddManifestApp.newBuilder().setManifestUrl(invalidUrl).build()).status.value)
+            val url = app.manifest("/summary/manifest.json", "me.startupme.summary", settings = "${app.base}/settings")
 
             assertEquals(403, register(app.sign(url)).status.value) // not offered here yet (policy: approved)
             val offered = rest(HttpMethod.Post, "/v1/admin/catalog", t["alice"].token, AddManifestApp.newBuilder().setManifestUrl(url).build())
@@ -112,6 +120,19 @@ class MarketplaceTest {
             assertTrue(entry.installed && entry.installable)
             assertTrue(entry.installUrl.startsWith("${app.base}/install?server=") && entry.installUrl.endsWith("&workspace_id=${t.workspace.id}"))
             assertEquals("Summary", entry.manifest.name)
+            assertTrue(entry.settingsAvailable)
+            val path = "/v1/workspaces/${t.workspace.id}/apps/${entry.app.id}/settings"
+            assertEquals(403, rest(HttpMethod.Post, path, t["bob"].token).status.value)
+            val link = rest(HttpMethod.Post, path, carol.token).parse(AppSettingsLink.newBuilder()).url
+            assertTrue(link.startsWith("${app.base}/settings?server=") && "workspace_id=${t.workspace.id}" in link)
+            val settingsCode = RedeemAppSettings.newBuilder().setCode(link.substringAfter("settings_code=")).build()
+            val redeemPath = "/v1/apps/settings/redeem"
+            val botToken = OAuthToken.newBuilder().also { jsonParser.merge(token.bodyAsText(), it) }.accessToken
+            assertEquals(403, rest(HttpMethod.Post, redeemPath, carol.token, settingsCode).status.value)
+            val session = rest(HttpMethod.Post, redeemPath, botToken, settingsCode).parse(AppSettingsSession.newBuilder())
+            assertEquals(carol.user.id, session.userId)
+            assertEquals(t.workspace.id, session.workspaceId)
+            assertEquals(404, rest(HttpMethod.Post, redeemPath, botToken, settingsCode).status.value)
 
             // registering again rotates the secret; another origin cannot take the id
             val again = register(app.sign(url, at = request.timestamp + 1)).parse(RegisteredApp.newBuilder()).build()
