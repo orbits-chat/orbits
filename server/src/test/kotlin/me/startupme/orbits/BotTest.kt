@@ -252,6 +252,22 @@ class BotTest {
     }
 
     @Test
+    fun `mentioning a bot in a channel it is not in adds it, so it sees the mention`() = orbitsTest {
+        val t = team("alice")
+        val agent = bot(t, "agent")
+        val (a, _) = connect(t["alice"].token)
+        val (g, _) = connect(agent.token)
+        val conv = a.request(ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder()
+            .setWorkspaceId(t.workspace.id).setKind(Conversation.Kind.CHANNEL).setName("general"))).conversations.getConversations(0).id
+        val mention = Content.newBuilder().setText("@Agent hi")
+            .addMentions(me.startupme.orbits.proto.v1.Mention.newBuilder().setUserId(agent.bot.user.id).setOffset(0).setLength(6))
+        assertTrue(a.request(ClientFrame.newBuilder().setSend(send(conv, mention))).hasSendResult())
+        var got = g.push(ServerFrame.BodyCase.EVENTS).events.getEvents(0)
+        while (!got.plain.hasMessage()) got = g.push(ServerFrame.BodyCase.EVENTS).events.getEvents(0)
+        assertEquals("@Agent hi", got.plain.message.content.text)
+    }
+
+    @Test
     fun `fire and forget requests get no response`() = orbitsTest {
         val t = team("alice")
         val (a, _) = connect(t["alice"].token)

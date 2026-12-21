@@ -1,5 +1,6 @@
 package me.startupme.orbits
 
+import me.startupme.orbits.db.Tables.BOTS
 import me.startupme.orbits.db.Tables.CONVERSATIONS
 import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.db.Tables.EVENT_MENTIONS
@@ -26,6 +27,7 @@ import me.startupme.orbits.proto.v1.MarkRead
 import me.startupme.orbits.proto.v1.Membership
 import me.startupme.orbits.proto.v1.ReadState
 import me.startupme.orbits.proto.v1.RemoveMember
+import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
 import me.startupme.orbits.proto.v1.UpdateConversation
 import org.jooq.DSLContext
@@ -144,6 +146,26 @@ class Conversations(
             timeline.membership(p, r.conversationId, Membership.Change.JOINED, user) { dsl, c -> insertMember(dsl, c.id, user) }
         }
         return publishUpdated(r.conversationId, p.userId)
+    }
+
+    /**
+     * A person mentioning a bot (an installed app) in a channel or group it is not in adds it first, as Slack does:
+     * otherwise the bot never sees the mention and nothing happens. Not in E2EE conversations (a bot cannot read them).
+     */
+    suspend fun addMentionedBots(p: Principal, r: Send) {
+        if (p.user.isBot || !r.hasPlain() || !r.plain.hasMessage()) return
+        val mentioned = r.plain.message.content.mentionsList.filter { it.hasUserId() }.map { it.userId }.toSet()
+        if (mentioned.isEmpty()) return
+        val bots = db.tx { dsl ->
+            val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(r.conversationId)).fetchOne() ?: return@tx emptyList()
+            if (c.e2ee || c.archived || c.kind.toInt() == Conversation.Kind.DM_VALUE) return@tx emptyList()
+            if (!dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId))) return@tx emptyList()
+            dsl.select(BOTS.USER_ID).from(BOTS).where(
+                BOTS.WORKSPACE_ID.eq(c.workspaceId), BOTS.USER_ID.`in`(mentioned),
+                BOTS.USER_ID.notIn(dsl.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id))),
+            ).fetch(BOTS.USER_ID)
+        }
+        if (bots.isNotEmpty()) addMembers(p, AddMembers.newBuilder().setConversationId(r.conversationId).addAllUserIds(bots).build())
     }
 
     /** Leave (yourself) or remove someone (channels:manage). */

@@ -5,6 +5,10 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+- Mentioning a bot (an installed app) in a channel or group it is not in adds it to the conversation before the
+  message is stored, so the bot sees the mention. Before, such mentions were silently lost and apps looked broken.
+  Not in DMs or E2EE conversations; bots mentioning bots add nobody.
+
 ## [0.5.0] - 2026-12-21
 
 - The admin console can mark the server as public, independently of sign-up and workspace visibility. It defaults off.

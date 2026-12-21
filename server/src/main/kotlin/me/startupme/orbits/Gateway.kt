@@ -114,7 +114,10 @@ class Gateway(
         try {
             if (f.opCase != ClientFrame.OpCase.AUTH) auth.limits.check(p.userId, f.opCase)
             when (f.opCase) {
-                ClientFrame.OpCase.SEND -> out.sendResult = timeline.send(p, f.send)
+                ClientFrame.OpCase.SEND -> {
+                    conversations.addMentionedBots(p, f.send)
+                    out.sendResult = timeline.send(p, f.send)
+                }
                 ClientFrame.OpCase.SYNC -> out.events = timeline.sync(p, f.sync)
                 ClientFrame.OpCase.GET_HISTORY -> out.events = timeline.history(p, f.getHistory)
                 ClientFrame.OpCase.CREATE_CONVERSATION -> out.conversations =
