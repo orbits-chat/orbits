@@ -35,6 +35,7 @@ import me.startupme.orbits.proto.v1.AddManifestApp
 import me.startupme.orbits.proto.v1.DeleteAccount
 import me.startupme.orbits.proto.v1.RegisterApp
 import me.startupme.orbits.proto.v1.DeleteWorkspace
+import me.startupme.orbits.proto.v1.SendFeedback
 import me.startupme.orbits.proto.v1.SetSuspension
 import me.startupme.orbits.proto.v1.ServerPolicy
 import me.startupme.orbits.proto.v1.UpdateApp
@@ -77,6 +78,7 @@ fun Route.restRoutes(s: Services) {
     delete("/v1/me/blocks/{id}") { call.rpc { s.userBlocks.update(call.principal(auth), call.id("id"), block = false) } }
     put("/v1/me") { call.rpc(UpdateMe.newBuilder()) { s.profiles.updateMe(call.principal(auth), it.build()) } }
     post("/v1/me/email/verification") { call.rpc { s.mail.resendVerification(call.principal(auth)); ok } }
+    post("/v1/feedback") { call.rpc(SendFeedback.newBuilder()) { s.feedback.send(call.principal(auth), it.build()); ok } }
     get("/v1/auth/verify-email") {
         val ok = s.mail.verify(call.request.queryParameters["token"].orEmpty())
         val locale = I18n.fromAcceptLanguage(call.request.headers[HttpHeaders.AcceptLanguage]) ?: I18n.defaultLocale

@@ -94,6 +94,10 @@ fun main() {
             pushGateways = gateways,
             iosFcmApps = env["ORBITS_IOS_FCM_APPS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
             metricsToken = env["ORBITS_METRICS_TOKEN"]?.takeIf { it.isNotBlank() },
+            feedbackUrl = env["ORBITS_FEEDBACK_URL"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
+                require(it.startsWith("https://") || it.startsWith("http://")) { "ORBITS_FEEDBACK_URL must be an http(s) URL" }
+            },
+            feedbackToken = env["ORBITS_FEEDBACK_TOKEN"]?.trim()?.takeIf { it.isNotEmpty() },
         )
         Services(db, storage, settings)
     } else null
@@ -135,12 +139,15 @@ data class Settings(
     val webhookAllowPrivate: Boolean = false,   // allow outgoing requests to private/loopback addresses: bot webhooks, push endpoints, gateways on your own network
     val trustedHosts: Set<String> = emptySet(), // hosts reached even on a private address (split DNS), e.g. your own apps' host
     val iosFcmApps: Set<String> = emptySet(), // app IDs whose default gateway has been configured for iOS FCM
+    val feedbackUrl: String? = null,            // "Send feedback" goes here (Feedback.kt); null = off
+    val feedbackToken: String? = null,          // sent to feedbackUrl as a Bearer token
 )
 
 class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher: PushDispatcher? = null, gateway: GatewayClient? = null) {
     val hub = Hub().also { Metrics.connections(it) }
     init { I18n.defaultLocale = settings.defaultLocale }
     val outbox = Outbox(db)
+    val feedback = FeedbackService(db, outbox, settings)
     val webhooks = Webhooks(db, settings.webhookAllowPrivate, outbox, settings.trustedHosts)
     val vapid = loadVapid(db, settings.vapidSubject)
     private val gatewayClient = gateway ?: settings.pushGateways.takeIf { it.isNotEmpty() }?.let { HttpGatewayClient(it, it.keys.first()) }
@@ -155,6 +162,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
         outbox.handle(Outbox.Kind.PUSH) { job, _ -> notifier.runPush(job, pushes) { pushDelivery.forget(it) } }
         outbox.handle(Outbox.Kind.MAIL, mailer::run)
         outbox.handle(Outbox.Kind.WEBHOOK, webhooks::run)
+        outbox.handle(Outbox.Kind.FEEDBACK) { job, last -> feedback.run(job, last) }
     }
     val mail = AccountMail(db, hub, mailer, settings.publicUrl, settings.digestDelayMinutes * 60_000)
     val auth = Auth(db, settings, hub, notifier, mail)

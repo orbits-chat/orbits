@@ -126,6 +126,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
             .setLocale(I18n.localeOf(user.locale))
             .setOpenWorkspaceCreation(settings.openWorkspaceCreation)
             .setPublicServer(isPublicServer(dsl))
+            .setFeedbackEnabled(settings.feedbackUrl != null)
             .build()
     }
 

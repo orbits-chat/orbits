@@ -24,6 +24,7 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   POST   /v1/auth/password-reset         (no auth) PasswordResetRequest -> Ok (always, so it reveals no accounts)
 //   POST   /v1/auth/password-reset/confirm (no auth) PasswordResetConfirm -> Ok (signs out every device)
 //   Mail features need SMTP (ORBITS_SMTP_*); without it emails stay unverified and admins reset passwords.
+//   POST   /v1/feedback                                  SendFeedback    -> Ok   (404 unless Me.feedback_enabled)
 //   GET    /v1/users/{id}                  shares a workspace            -> User
 //   GET    /v1/users/by-handle/{handle}    shares a workspace            -> User
 //   GET    /v1/devices                                                   -> Devices
@@ -89,6 +90,16 @@ message Me {
   string locale = 5;          // the language of mail and notifications for this account
   bool open_workspace_creation = 6; // if false, only server admins can create workspaces
   bool public_server = 7; // can add personal blocks; independent of signup policy
+  bool feedback_enabled = 8; // POST /v1/feedback is on: the operator set ORBITS_FEEDBACK_URL
+}
+
+// Feedback about the app or the server. The server keeps it with the sender's account and relays it to the operator's
+// feedback service (ORBITS_FEEDBACK_URL); the sender is the signed-in account, never a field.
+message SendFeedback {
+  string text = 1;           // 1 to 5000 characters
+  int64 workspace_id = 2;    // where it was sent from, if the sender is a member; optional
+  string client = 3;         // e.g. "web", "desktop", "ios", "android"
+  string client_version = 4;
 }
 
 // GET /v1/me/blocks; PUT and DELETE /v1/me/blocks/{id} return the updated list.

@@ -29,6 +29,8 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_TRUSTED_HOSTS` | none | comma-separated hostnames reached even when they resolve to private addresses (split DNS), e.g. your apps' host; narrower than `ORBITS_WEBHOOK_ALLOW_PRIVATE` |
 | `ORBITS_DB_POOL` | `20` | |
 | `ORBITS_METRICS_TOKEN` | off | enables `/metrics` (Prometheus, Bearer token) |
+| `ORBITS_FEEDBACK_URL` | off | turns on "Send feedback" in clients (`POST /v1/feedback`): each feedback is kept in the `feedback` table with its signed-in sender and POSTed here as JSON `{text, author_name, author_handle, meta}` (retried on 429/5xx); the body fits the orbits dev console's `/api/vocs`. An operator setting, so private addresses are allowed |
+| `ORBITS_FEEDBACK_TOKEN` | none | sent to `ORBITS_FEEDBACK_URL` as `Authorization: Bearer` |
 | `ORBITS_INSECURE_DEFAULTS` | `false` | allow the old development passwords (throwaway setups only) |
 | `ORBITS_PUBLIC_URL` | `http://localhost:8080` | how people reach the server (links in mails) |
 | `ORBITS_MAIL_PROVIDER`, `ORBITS_MAIL_FROM`, ... | off | mail via SMTP or 11 mail APIs, fallback provider, custom templates: see [docs/mail.md](docs/mail.md) |

@@ -35,6 +35,7 @@ class Outbox(val db: Db) : AutoCloseable {
         MAIL(3, 6),
         WEBHOOK(4, 8),
         TRIGGER(5, 5),  // decide pushes for retract, read elsewhere, app installed, scopes changed, new device
+        FEEDBACK(6, 8), // relay one feedback to ORBITS_FEEDBACK_URL (Feedback.kt)
     }
 
     enum class Outcome { DONE, RETRY, DROP }

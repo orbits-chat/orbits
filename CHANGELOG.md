@@ -5,6 +5,11 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+- "Send feedback": `POST /v1/feedback` (auth.proto `SendFeedback`) keeps feedback with its signed-in sender and relays
+  it through the outbox to `ORBITS_FEEDBACK_URL` with `ORBITS_FEEDBACK_TOKEN`. Off unless configured; `Me.feedback_enabled`
+  tells clients. Five per account at once, then one a minute.
+- Flyway V26 adds the `feedback` table.
+
 ## [0.5.1] - 2026-12-21
 
 - Mentioning a bot (an installed app) in a channel or group it is not in adds it to the conversation before the
