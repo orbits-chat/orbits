@@ -5,6 +5,14 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-21
+
+- The workspace app catalog marks installed apps and offers an Open app settings button for apps that declare a
+  `settings_url` in their manifest. Refresh previously registered manifests to expose the button without reinstalling.
+- App consent can optionally add the bot to an active, unencrypted channel the approving admin has joined. The bot
+  can read existing messages in that channel.
+- Flyway V27 and V28 store the selected channel and single-use settings codes. Back up the database before upgrading.
+
 ## [0.6.0] - 2026-12-21
 
 - "Send feedback": `POST /v1/feedback` (auth.proto `SendFeedback`) keeps feedback with its signed-in sender and relays
