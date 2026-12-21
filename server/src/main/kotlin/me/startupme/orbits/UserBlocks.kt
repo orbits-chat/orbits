@@ -1,0 +1,56 @@
+package me.startupme.orbits
+
+import me.startupme.orbits.db.Tables.SERVER_POLICY
+import me.startupme.orbits.db.Tables.USER_BLOCKS
+import me.startupme.orbits.db.Tables.USERS
+import me.startupme.orbits.db.tables.records.ConversationsRecord
+import me.startupme.orbits.proto.v1.BlockedUsers
+import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.ServerPolicy
+import org.jooq.DSLContext
+
+class UserBlocks(private val db: Db) {
+    suspend fun policy(p: Principal, update: ServerPolicy? = null): ServerPolicy = db.tx { dsl ->
+        requireServerAdmin(dsl, p.userId)
+        if (update != null) dsl.update(SERVER_POLICY).set(SERVER_POLICY.PUBLIC_SERVER, update.publicServer).execute()
+        ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).build()
+    }
+
+    suspend fun list(p: Principal): BlockedUsers = db.tx { list(it, p.userId) }
+
+    suspend fun update(p: Principal, userId: Long, block: Boolean): BlockedUsers = db.tx { dsl ->
+        if (block) {
+            if (!isPublicServer(dsl)) throw forbidden("new blocks are not enabled on this server")
+            if (userId == p.userId) throw invalid("you cannot block yourself")
+            if (sharedWorkspaceUsers(dsl, p.userId, setOf(userId)).isEmpty() ||
+                !dsl.fetchExists(USERS, USERS.ID.eq(userId), USERS.DELETED_AT.isNull)) throw notFound("user not found")
+            dsl.insertInto(USER_BLOCKS, USER_BLOCKS.BLOCKER_ID, USER_BLOCKS.BLOCKED_ID)
+                .values(p.userId, userId).onConflictDoNothing().execute()
+        } else {
+            dsl.deleteFrom(USER_BLOCKS).where(USER_BLOCKS.BLOCKER_ID.eq(p.userId), USER_BLOCKS.BLOCKED_ID.eq(userId)).execute()
+        }
+        list(dsl, p.userId)
+    }
+
+    private fun list(dsl: DSLContext, userId: Long): BlockedUsers = BlockedUsers.newBuilder().addAllUsers(
+        dsl.select(USERS.asterisk()).from(USER_BLOCKS).join(USERS).on(USERS.ID.eq(USER_BLOCKS.BLOCKED_ID))
+            .where(USER_BLOCKS.BLOCKER_ID.eq(userId)).orderBy(USERS.ID).fetchInto(USERS).map { it.toProto() }
+    ).build()
+}
+
+fun isPublicServer(dsl: DSLContext): Boolean = dsl.select(SERVER_POLICY.PUBLIC_SERVER).from(SERVER_POLICY).fetchSingle().value1()
+
+fun blocks(dsl: DSLContext, viewer: Long, sender: Long): Boolean =
+    dsl.fetchExists(USER_BLOCKS, USER_BLOCKS.BLOCKER_ID.eq(viewer), USER_BLOCKS.BLOCKED_ID.eq(sender))
+
+fun requireDmAllowed(dsl: DSLContext, userId: Long, otherId: Long) {
+    val a = USER_BLOCKS.BLOCKER_ID
+    val b = USER_BLOCKS.BLOCKED_ID
+    if (dsl.fetchExists(USER_BLOCKS, a.eq(userId).and(b.eq(otherId)).or(a.eq(otherId).and(b.eq(userId)))))
+        throw forbidden("direct messaging is unavailable")
+}
+
+fun requireDmAllowed(dsl: DSLContext, c: ConversationsRecord, userId: Long) {
+    if (c.kind.toInt() == Conversation.Kind.DM_VALUE)
+        memberIds(dsl, c.id).filter { it != userId }.forEach { requireDmAllowed(dsl, userId, it) }
+}

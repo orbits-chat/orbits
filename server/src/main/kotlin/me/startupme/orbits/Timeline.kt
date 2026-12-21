@@ -48,6 +48,7 @@ class Timeline(
                 } else r.plain
                 append(p, r.conversationId, r.clientMsgId) { dsl, c ->
                     if (c.e2ee) throw invalid("conversation is end-to-end encrypted")
+                    if (!body.hasDelete()) requireDmAllowed(dsl, c, p.userId)
                     val thread = if (body.hasMessage() && body.message.threadRootSeq != 0L) body.message.threadRootSeq else null
                     val target = validate(dsl, p, c, body)
                     // Mentions to index: all of a message's; only those an edit adds (A7).
@@ -72,6 +73,7 @@ class Timeline(
                 uploads.check(p, r.conversationId, ids)
                 append(p, r.conversationId, r.clientMsgId) { dsl, c ->
                     if (!c.e2ee) throw invalid("conversation is not encrypted")
+                    requireDmAllowed(dsl, c, p.userId)
                     // A message for an older epoch may be undecryptable for members who already moved on.
                     if (r.ciphertext.epoch != c.mlsEpoch) throw ApiError(Error.Code.EPOCH_CONFLICT, "current epoch is ${c.mlsEpoch}")
                     Draft(null, { ciphertext = r.ciphertext }, countsAsMessage = r.countsAsUnread) { seq ->

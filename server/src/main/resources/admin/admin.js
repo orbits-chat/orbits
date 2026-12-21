@@ -383,7 +383,8 @@ window.addEventListener('hashchange', () => route().catch(fail));
 const SERVER = {
   async overview() {
     crumbs(t('Server'), t('Overview'));
-    const s = await api('GET', '/v1/admin/stats');
+    const [s, policy] = await Promise.all([api('GET', '/v1/admin/stats'), api('GET', '/v1/admin/server-policy')]);
+    const publicServer = h('input', { type: 'checkbox', checked: !!policy.publicServer });
     const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
     return h('div', {},
       pageHead(t('Overview'), t('How this server is used right now.'), s.version && badge(/^\d/.test(s.version) ? 'v' + s.version : s.version, 'mono')),
@@ -391,6 +392,11 @@ const SERVER = {
         stat('users', count(s.users), t('people')), stat('bot', count(s.bots), t('bots')), stat('ban', count(s.suspended), t('suspended')),
         stat('building', count(s.workspaces), t('workspaces')), stat('chat', count(s.conversations), t('conversations')), stat('events', count(s.events), t('events')),
         stat('plug', count(s.connections), t('connections (this node)')), stat('file', bytes(s.uploadBytes), t('stored files')), stat('bell', count(s.pushRegistrations), t('push registrations'))),
+      section(t('Public server'), null, null,
+        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked }), t('Saved')) },
+          h('label', {}, publicServer, ' ', t('Public server')),
+          h('p', { class: 'muted' }, t('Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.')),
+          h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       section(t('Monitoring'), null, null,
         h('p', { class: 'muted' }, t('Detailed metrics: /metrics for Prometheus (ORBITS_METRICS_TOKEN). See docs/operations.md.'))));
   },

@@ -245,6 +245,10 @@ class Notifier(
         val reg = db.tx { dsl -> dsl.selectFrom(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.DEVICE_ID.eq(job.target)).fetchOne() }
             ?: return Outbox.Outcome.DONE // unregistered meanwhile
         var payload = PushPayload.parseFrom(job.payload)
+        if (!payload.silent && payload.senderId != 0L && db.tx { dsl ->
+                blocks(dsl, reg.userId, payload.senderId) ||
+                    (payload.conversationKind == Conversation.Kind.DM && blocks(dsl, payload.senderId, reg.userId))
+            }) return Outbox.Outcome.DONE
         val checkRead = payload.kind in DELAYED && (reg.isFcm() || pushDelayMillis > 0)
         if (checkRead || payload.allowLocalEncryptedPreview) {
             if (checkRead && !reg.isFcm() && hub.isActive(reg.userId)) return Outbox.Outcome.DONE

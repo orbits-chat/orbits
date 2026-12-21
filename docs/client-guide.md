@@ -80,6 +80,16 @@ The REST route lists live in the header comments of `auth.proto` (accounts, work
 - Language: send the app's UI language as `SignupRequest.locale` and with `PUT /v1/me {locale}` when the user changes
   it (`en`, `ko`, `ja`, `de`). Pushes and mail then arrive in that language ([i18n.md](i18n.md)).
 
+### Personal blocks
+
+- `Me.public_server` allows adding personal blocks. `GET /v1/me/blocks` lists only your blocked users.
+  `PUT /v1/me/blocks/{user_id}` adds a user from a shared workspace (no body); `DELETE` removes a block. Both return
+  `BlockedUsers`. Existing blocks stay effective, listable and removable if the server is switched to private.
+- A block in either direction makes new and existing one-to-one DMs unavailable for posting. Existing history is
+  retained. Shared channels and groups are unchanged server-side; don't render messages, previews or search hits
+  from blocked senders in these conversations. Keep processing their timeline events and MLS state normally and
+  keep a content-free placeholder for a hidden root when it anchors visible replies.
+
 ## 4. The WebSocket connection
 
 ```

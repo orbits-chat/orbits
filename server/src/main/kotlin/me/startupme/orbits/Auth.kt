@@ -125,6 +125,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
             .addAllScopes(serverScopes(dsl, p.userId).sorted())
             .setLocale(I18n.localeOf(user.locale))
             .setOpenWorkspaceCreation(settings.openWorkspaceCreation)
+            .setPublicServer(isPublicServer(dsl))
             .build()
     }
 

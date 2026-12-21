@@ -81,6 +81,8 @@
  "Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.": "워크스페이스의 모든 대화, 메시지, 파일, 봇, 앱 설치, 초대가 삭제됩니다. 되돌릴 수 없습니다.",
  "Delete forever": "영구 삭제",
  "Save": "저장",
+ "Public server": "공개 서버",
+ "Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.": "개인 차단을 허용합니다. 이 설정을 꺼도 기존 차단은 유지됩니다. 가입 가능 여부는 바뀌지 않습니다.",
  "Cancel": "취소",
  "Remove @{handle} from this workspace?": "@{handle}을(를) 이 워크스페이스에서 내보낼까요?",
  "Remove": "내보내기",

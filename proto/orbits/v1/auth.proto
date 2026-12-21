@@ -88,6 +88,12 @@ message Me {
   repeated string scopes = 4; // server scopes
   string locale = 5;          // the language of mail and notifications for this account
   bool open_workspace_creation = 6; // if false, only server admins can create workspaces
+  bool public_server = 7; // can add personal blocks; independent of signup policy
+}
+
+// GET /v1/me/blocks; PUT and DELETE /v1/me/blocks/{id} return the updated list.
+message BlockedUsers {
+  repeated User users = 1;
 }
 
 message Device {

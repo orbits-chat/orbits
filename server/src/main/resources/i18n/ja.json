@@ -81,6 +81,8 @@
  "Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.": "ワークスペース内のすべての会話、メッセージ、ファイル、ボット、アプリのインストール、招待が削除されます。元に戻せません。",
  "Delete forever": "完全に削除",
  "Save": "保存",
+ "Public server": "公開サーバー",
+ "Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.": "個人ブロックを許可します。オフにしても既存のブロックは有効です。登録できるユーザーは変わりません。",
  "Cancel": "キャンセル",
  "Remove @{handle} from this workspace?": "@{handle} をこのワークスペースから外しますか？",
  "Remove": "外す",

@@ -55,6 +55,7 @@ class Conversations(
             if (r.kind == Conversation.Kind.CHANNEL) requireWorkspaceScope(dsl, r.workspaceId, p.userId, Scopes.CHANNELS_CREATE)
             requireWorkspaceMembers(dsl, r.workspaceId, others)
             if (dmKey != null) {
+                requireDmAllowed(dsl, p.userId, others.single())
                 val old = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
                     .where(CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId), CONVERSATIONS.DM_KEY.eq(dmKey)).forUpdate().fetchOne(CONVERSATIONS.ID)
                 if (old != null) {

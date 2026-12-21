@@ -5,6 +5,15 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+- The admin console can mark the server as public, independently of sign-up and workspace visibility. It defaults off.
+- On a public server, users can personally block people they share a workspace with. Either direction of a block
+  disables new one-to-one DMs and posting to existing DMs, including E2EE. Pushes from blocked senders are skipped.
+  Shared conversation history is retained; conforming clients hide blocked senders locally. Users can list or remove
+  existing blocks even if the server stops being public.
+- Flyway V25 adds server policy and personal block storage. Back up the database before upgrading.
+
 ## [0.4.0] - 2026-12-19
 
 - Encrypted message alerts can authorize clients to show a recent preview already opened on that device.

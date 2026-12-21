@@ -27,6 +27,12 @@ switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays
 - **No JavaScript build.** These are plain ES modules in `server/src/main/resources/admin`, so the Gradle build stays
   the only build. If the console ever outgrows that, a build step can be added to the Dockerfile.
 
+## Public server policy
+
+In **Server → Overview**, a server admin can set **Public server**. This setting is persisted, defaults off, and
+is independent of sign-up restrictions and each workspace's directory settings. It allows users to add personal
+blocks; switching it off stops new blocks without removing or disabling existing ones.
+
 ## Security
 
 - `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,

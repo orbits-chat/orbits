@@ -35,6 +35,7 @@ import me.startupme.orbits.proto.v1.PushRegistration
 import me.startupme.orbits.proto.v1.Reaction
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.ServerPolicy
 import me.startupme.orbits.proto.v1.SetPresence
 import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.SubmitCommit
@@ -239,6 +240,12 @@ class NotifierTest {
             val only = rec.take().single()
             assertEquals(setOf(carol.deviceId), only.first) // bob muted it; carol wants everything
             assertEquals(Kind.MESSAGE, only.second.kind)
+
+            rest(HttpMethod.Put, "/v1/admin/server-policy", alice.token, ServerPolicy.newBuilder().setPublicServer(true).build())
+            rest(HttpMethod.Put, "/v1/me/blocks/${alice.user.id}", bob.token)
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().putConversations(ch, NotificationLevel.ALL).build())
+            rpc(alice, post(ch, "@channel blocked for Bob", mentions = listOf(Mention.newBuilder().setChannel(true).build())))
+            assertEquals(setOf(carol.deviceId), rec.take().flatMap { it.first }.toSet())
         }
     }
 

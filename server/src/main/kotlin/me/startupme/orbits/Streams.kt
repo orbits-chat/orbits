@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
  * relayed and never stored. StreamEnd turns the final text into an ordinary message.
  */
 class Streams(private val db: Db, private val hub: Hub, private val timeline: Timeline) {
-    private class Live(val owner: Session, val members: List<Long>, val e2ee: Boolean) {
+    private class Live(val owner: Session, val members: List<Long>, val e2ee: Boolean, val dmPeer: Long?) {
         @Volatile var lastActivity = now()
         @Volatile var cancelled = false
     }
@@ -23,18 +23,22 @@ class Streams(private val db: Db, private val hub: Hub, private val timeline: Ti
     suspend fun start(s: Session, r: StreamStart) {
         if (r.streamId == 0L) throw invalid("stream_id is required")
         if (live.values.count { it.owner === s } >= MAX_PER_CONNECTION) throw invalid("too many open streams")
-        val (members, e2ee) = db.tx { dsl ->
+        val stream = db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, s.principal.userId)
-            memberIds(dsl, c.id) to c.e2ee
+            val members = memberIds(dsl, c.id)
+            val peer = if (c.kind.toInt() == me.startupme.orbits.proto.v1.Conversation.Kind.DM_VALUE) members.firstOrNull { it != s.principal.userId } else null
+            if (peer != null) requireDmAllowed(dsl, s.principal.userId, peer)
+            Live(s, members, c.e2ee, peer)
         }
-        if (live.putIfAbsent(r.conversationId to r.streamId, Live(s, members, e2ee)) != null) throw invalid("stream_id is in use")
-        hub.publish(members - s.principal.userId, ServerFrame.newBuilder()
+        if (live.putIfAbsent(r.conversationId to r.streamId, stream) != null) throw invalid("stream_id is in use")
+        hub.publish(stream.members - s.principal.userId, ServerFrame.newBuilder()
             .setStreamStart(r.toBuilder().setSenderId(s.principal.userId)).build())
     }
 
-    fun delta(s: Session, r: StreamDelta) {
+    suspend fun delta(s: Session, r: StreamDelta) {
         val stream = owned(s, r.conversationId, r.streamId)
         if (stream.cancelled) throw invalid("stream was cancelled")
+        stream.dmPeer?.let { peer -> db.tx { requireDmAllowed(it, s.principal.userId, peer) } }
         // E2EE conversations relay each delta as its own MLS ciphertext.
         if (stream.e2ee != r.hasCiphertext() || (!r.hasText() && !r.hasCiphertext())) throw invalid(if (stream.e2ee) "ciphertext is required" else "text is required")
         val size = if (r.hasText()) r.textBytes.size() else r.ciphertext.mlsMessage.size()

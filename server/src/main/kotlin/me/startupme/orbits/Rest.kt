@@ -36,6 +36,7 @@ import me.startupme.orbits.proto.v1.DeleteAccount
 import me.startupme.orbits.proto.v1.RegisterApp
 import me.startupme.orbits.proto.v1.DeleteWorkspace
 import me.startupme.orbits.proto.v1.SetSuspension
+import me.startupme.orbits.proto.v1.ServerPolicy
 import me.startupme.orbits.proto.v1.UpdateApp
 import me.startupme.orbits.proto.v1.UpdateMe
 import me.startupme.orbits.proto.v1.UpdateWorkspace
@@ -71,6 +72,9 @@ fun Route.restRoutes(s: Services) {
     post("/v1/auth/logout") { call.rpc { val p = call.principal(auth); auth.revokeDevice(p, p.deviceId); ok } }
 
     get("/v1/me") { call.rpc { auth.me(call.principal(auth)) } }
+    get("/v1/me/blocks") { call.rpc { s.userBlocks.list(call.principal(auth)) } }
+    put("/v1/me/blocks/{id}") { call.rpc { s.userBlocks.update(call.principal(auth), call.id("id"), block = true) } }
+    delete("/v1/me/blocks/{id}") { call.rpc { s.userBlocks.update(call.principal(auth), call.id("id"), block = false) } }
     put("/v1/me") { call.rpc(UpdateMe.newBuilder()) { s.profiles.updateMe(call.principal(auth), it.build()) } }
     post("/v1/me/email/verification") { call.rpc { s.mail.resendVerification(call.principal(auth)); ok } }
     get("/v1/auth/verify-email") {
@@ -195,6 +199,8 @@ fun Route.restRoutes(s: Services) {
         call.rpc { s.admin.workspaces(call.principal(auth), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
     get("/v1/admin/stats") { call.rpc { s.admin.stats(call.principal(auth)) } }
+    get("/v1/admin/server-policy") { call.rpc { s.userBlocks.policy(call.principal(auth)) } }
+    put("/v1/admin/server-policy") { call.rpc(ServerPolicy.newBuilder()) { s.userBlocks.policy(call.principal(auth), it.build()) } }
     get("/v1/admin/apps") {
         val q = call.request.queryParameters
         call.rpc { s.admin.apps(call.principal(auth), q["query"].orEmpty(), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }

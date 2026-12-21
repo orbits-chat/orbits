@@ -39,6 +39,11 @@ message AdminUsers {
   int64 next_after_id = 2;      // 0 = no more
 }
 
+// GET and PUT /v1/admin/server-policy (server:admin).
+message ServerPolicy {
+  bool public_server = 1;
+}
+
 message SetSuspension {
   bool suspended = 1;
 }

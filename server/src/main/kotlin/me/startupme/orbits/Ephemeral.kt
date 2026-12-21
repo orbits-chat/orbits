@@ -22,7 +22,8 @@ class Ephemeral(private val db: Db, private val hub: Hub) {
         if (lastTyping.size > 100_000) lastTyping.values.removeIf { now - it.first > TYPING_INTERVAL }
 
         val others = db.tx { dsl ->
-            requireMember(dsl, r.conversationId, p.userId)
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            requireDmAllowed(dsl, c, p.userId)
             memberIds(dsl, r.conversationId)
         } - p.userId
         hub.publish(others, ServerFrame.newBuilder().setTyping(r.toBuilder().setUserId(p.userId)).build())

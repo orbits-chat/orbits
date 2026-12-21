@@ -158,6 +158,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     }
     val mail = AccountMail(db, hub, mailer, settings.publicUrl, settings.digestDelayMinutes * 60_000)
     val auth = Auth(db, settings, hub, notifier, mail)
+    val userBlocks = UserBlocks(db)
     val uploads = UploadService(db, storage, settings.maxUploadBytes)
     val workspaces = WorkspaceService(db, hub, settings, notifier, uploads, mailer)
     val linkPreviews = LinkPreviews(db)

@@ -81,6 +81,8 @@
  "Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.": "Löscht alle Unterhaltungen, Nachrichten, Dateien, Bots, App-Installationen und Einladungen darin. Das lässt sich nicht rückgängig machen.",
  "Delete forever": "Endgültig löschen",
  "Save": "Speichern",
+ "Public server": "Öffentlicher Server",
+ "Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.": "Erlaubt persönliche Blockierungen. Bestehende Blockierungen bleiben beim Abschalten aktiv. Wer sich registrieren darf, ändert sich nicht.",
  "Cancel": "Abbrechen",
  "Remove @{handle} from this workspace?": "@{handle} aus diesem Workspace entfernen?",
  "Remove": "Entfernen",
