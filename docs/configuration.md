@@ -21,7 +21,7 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_DEFAULT_LOCALE` | `en` | language of mail and notifications for accounts without one: `en`, `ko`, `ja`, `de` ([docs/i18n.md](docs/i18n.md)) |
 | `ORBITS_SOURCE_URL` | this repository | where `/source` (linked from the console) sends people: the AGPL asks a server to offer its source to its users, so point it at your fork if you run modified code |
 | `ORBITS_APP_POLICY` | `approved` | who may install which app: `approved` (offered by a server admin, a workspace's own, a developer's own), `verified` (also verified apps from the global index), `open` (anything); see [marketplace.md](marketplace.md) |
-| `ORBITS_MARKETPLACE_URL` | `https://orbits-apps.startupme.me/catalog.json` | the global app index; empty = none (air-gapped) |
+| `ORBITS_MARKETPLACE_URL` | `https://apps.orbits-chat.team/catalog.json` | the global app index; empty = none (air-gapped) |
 | `ORBITS_SERVER_APPS` | none | manifest URLs offered on this server at start (self-hosted apps), comma-separated |
 | `ORBITS_SEARCH` | `true` | message search ([docs/search.md](docs/search.md)); `false` stops indexing, and turning it on again backfills |
 | `ORBITS_APPS_IMAGE`, `ORBITS_APPS_LLM_BASE_URL`, `ORBITS_APPS_LLM_API_KEY`, `ORBITS_APPS_LLM_MODEL`, `ORBITS_APPS_ALLOW_PRIVATE` | edge image, none, false | the compose `apps` profile (first-party apps); see [marketplace.md](marketplace.md) |

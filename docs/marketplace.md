@@ -12,7 +12,7 @@ Settled since the proposal:
   to one server and five minutes.
 - **Hand-registered apps stay usable**: their owner installs them in workspaces where the owner is an admin; a server
   admin can offer them on the whole server. Server admins may install anything.
-- The global index defaults to `https://orbits-apps.startupme.me/catalog.json` (`ORBITS_MARKETPLACE_URL`), with each
+- The global index defaults to `https://apps.orbits-chat.team/catalog.json` (`ORBITS_MARKETPLACE_URL`), with each
   entry carrying the reviewed manifest snapshot; entries that break the manifest rules are skipped and logged.
 - Self-hosted apps: `ORBITS_SERVER_APPS` (manifest URLs) are offered at start, retried until they answer.
 
@@ -112,7 +112,7 @@ their owner's workspaces.
 
 ## 4a. Running your own marketplace
 
-A server reads one index, `ORBITS_MARKETPLACE_URL` (default `https://orbits-apps.startupme.me/catalog.json`). Point it
+A server reads one index, `ORBITS_MARKETPLACE_URL` (default `https://apps.orbits-chat.team/catalog.json`). Point it
 anywhere to run your own marketplace, or leave it empty for none (air-gapped servers):
 
 ```sh
@@ -152,7 +152,7 @@ address.
 They live in [`orbits-apps`](https://github.com/orbits-chat/orbits-apps) (Summary, Check-in, Kindness, Ask, Poll;
 image `ghcr.io/orbits-chat/orbits-apps`) and are listed, verified, in
 [`orbits-marketplace`](https://github.com/orbits-chat/orbits-marketplace), whose build checks each manifest with
-the rules above and produces the `catalog.json` that `https://orbits-apps.startupme.me/catalog.json` serves.
+the rules above and produces the `catalog.json` that `https://apps.orbits-chat.team/catalog.json` serves.
 `orbits-apps/test/e2e.sh` installs all five on a fresh server through this flow and uses each one.
 
 ### Running them next to your server

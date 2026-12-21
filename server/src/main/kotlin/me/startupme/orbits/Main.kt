@@ -79,7 +79,7 @@ fun main() {
             search = env["ORBITS_SEARCH"]?.toBoolean() ?: true,
             appPolicy = env["ORBITS_APP_POLICY"]?.let { v -> Marketplace.Policy.entries.firstOrNull { it.name.equals(v, ignoreCase = true) }
                 ?: error("ORBITS_APP_POLICY must be approved, verified or open") } ?: Marketplace.Policy.APPROVED,
-            marketplaceUrl = env["ORBITS_MARKETPLACE_URL"] ?: "https://orbits-apps.startupme.me/catalog.json",
+            marketplaceUrl = env["ORBITS_MARKETPLACE_URL"] ?: "https://apps.orbits-chat.team/catalog.json",
             serverApps = env["ORBITS_SERVER_APPS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
             sourceUrl = env["ORBITS_SOURCE_URL"]?.takeIf { it.isNotBlank() } ?: Settings().sourceUrl,
             pushDelaySeconds = env["ORBITS_PUSH_DELAY_SECONDS"]?.toLong() ?: 10,
