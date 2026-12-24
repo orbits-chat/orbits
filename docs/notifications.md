@@ -69,12 +69,17 @@ messages, and the app suppresses messages already read or visible. Account, memb
 
 ### 2.2 User settings
 - Per conversation: all messages, mentions only (DMs: all), or nothing.
-- Per workspace: the default for its conversations.
+- Per workspace: the default for its conversations, offered as a preset when joining: all messages (`ALL`), mentions
+  and DMs (`MENTIONS`), DMs only (`DMS_ONLY`: DMs and groups notify for every message, channels never, not even for
+  mentions) or mute (`NOTHING`). `DMS_ONLY` is a workspace default only; conversation overrides still win.
 - Do-not-disturb schedule and "pause for N hours". D-category notifications ignore these.
 - Hide previews on my devices.
 - **Badge meaning**, chosen by the user:
-  - *DMs and mentions* (default): unread DMs/group messages plus unread mentions.
+  - *DMs and mentions* (default): unread DMs/group messages plus unread mentions. A mention inside a thread stops
+    counting once that thread is read (`MarkRead.thread_root_seq`), even if the channel is not.
   - *All unread*: the sum of `unread_count` over all conversations.
+  - Clients read the count from `GET /v1/notifications/badge`, `ReadState.badge`, `ThreadReadState.badge` and pushes.
+  - A delayed thread-reply push is dropped when its thread was read past it in the meantime.
 
 ### 2.3 Grouping
 One collapse/thread key per conversation, so a burst of messages is one stacked notification. E1/E2 refer to the

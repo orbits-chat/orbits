@@ -174,7 +174,7 @@ Status: implemented, except mail (verification, reset by mail) and SSO.
 ## D11. Conversation lifecycle and API limits
 
 - Membership changes (add, join, leave, remove) are timeline events (`Membership`, with the actor) so history shows them; the affected user gets `ConversationRemoved` when they lose access.
-- GROUP is invite-only; CHANNEL is public within its workspace (browse with `ListChannels`, `JoinChannel`), except E2EE channels, which members add people to through MLS.
+- GROUP is invite-only and serves as a private channel (a named GROUP may start with only its creator); CHANNEL is public within its workspace (browse with `ListChannels`, `JoinChannel`), except E2EE channels, which members add people to through MLS.
 - Rename and archive: any member of a GROUP, `channels:manage` for a CHANNEL; topic: any member. Archived conversations refuse new events. Delete (`channels:manage`) removes events and files.
 - Threads are indexed for plain conversations (`GetThread`); `GetHistory.around_seq` jumps to a message.
 - `ListConversations` is the sidebar: optionally one workspace, most recently active first (`last_activity_at`, bumped by every event), keyset-paged. For the caller it adds `unread_count` (others' top-level messages after the read mark; in E2EE conversations the sender's `counts_as_unread` hint decides) and `last_message` for previews. Deleted messages stop counting and drop out of previews. The reader's own devices get the remaining `unread_count` in their `ReadState` push, so reading on one device fixes the badge on the others; `ConversationUpdated` stays viewer-independent (it is not what changes unread counts, and personalizing it would cost one count per member).

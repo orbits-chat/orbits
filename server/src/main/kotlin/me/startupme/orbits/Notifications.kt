@@ -6,6 +6,7 @@ import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
 import me.startupme.orbits.db.Tables.NOTIFICATION_SETTINGS
 import me.startupme.orbits.db.Tables.PUSH_REGISTRATIONS
 import me.startupme.orbits.db.Tables.SESSIONS
+import me.startupme.orbits.proto.v1.BadgeCount
 import me.startupme.orbits.proto.v1.BadgeMode
 import me.startupme.orbits.proto.v1.DoNotDisturb
 import me.startupme.orbits.proto.v1.NotificationLevel
@@ -76,6 +77,10 @@ class NotificationService(
 
     suspend fun settings(p: Principal): NotificationSettings = db.tx { dsl -> load(dsl, p.userId) }
 
+    suspend fun badge(p: Principal): BadgeCount = db.tx { dsl ->
+        BadgeCount.newBuilder().setCount(badgeOf(dsl, p.userId)).build()
+    }
+
     suspend fun update(p: Principal, r: UpdateNotificationSettings): NotificationSettings {
         if (r.workspaceDefaultsCount + r.conversationsCount > 500) throw invalid("at most 500 level changes per call")
         if (r.hasPausedUntil() && r.pausedUntil < 0) throw invalid("paused_until must be 0 or a time")
@@ -101,6 +106,7 @@ class NotificationService(
                 setLevel(dsl, p.userId, WORKSPACE, workspaceId, level)
             }
             for ((conversationId, level) in r.conversationsValueMap) {
+                if (level == NotificationLevel.DMS_ONLY_VALUE) throw invalid("DMS_ONLY is a workspace default, not a conversation level")
                 requireMember(dsl, conversationId, p.userId)
                 setLevel(dsl, p.userId, CONVERSATION, conversationId, level)
             }

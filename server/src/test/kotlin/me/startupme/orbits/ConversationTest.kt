@@ -152,6 +152,98 @@ class ConversationTest {
     }
 
     @Test
+    fun `a named group is a private channel reachable only through membership`() = orbitsTest {
+        val t = team("alice", "bob", "carol")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        val (c, _) = connect(t["carol"].token)
+        val secret = a.request(create(t, Conversation.Kind.GROUP, "launch-plan")).conversations.getConversations(0)
+        assertEquals(1, secret.memberCount)
+        assertFalse(secret.selfChat)
+        val root = a.request(post(secret.id, "launch codename falcon")).sendResult.seq
+        a.request(post(secret.id, "falcon reply", thread = root))
+        val bytes = "plan".toByteArray()
+        val ticket = rest(HttpMethod.Post, "/v1/uploads", t["alice"].token, CreateUpload.newBuilder().setName("plan.txt").setMime("text/plain").setSize(bytes.size.toLong()).build())
+            .parse(UploadTicket.newBuilder()).build()
+        val put = HttpRequest.newBuilder(URI(ticket.url)).PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+        ticket.headersMap.forEach { (k, v) -> put.header(k, v) }
+        HttpClient.newHttpClient().send(put.build(), HttpResponse.BodyHandlers.discarding())
+        a.request(ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(secret.id).setClientMsgId(ids.incrementAndGet()).setPlain(Plain.newBuilder()
+            .setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText("file").addAttachments(
+                me.startupme.orbits.proto.v1.Attachment.newBuilder().setUploadId(ticket.uploadId).setName("plan.txt").setMime("text/plain").setSize(bytes.size.toLong())))))))
+        fun thread() = ClientFrame.newBuilder().setGetThread(GetThread.newBuilder().setConversationId(secret.id).setRootSeq(root))
+        suspend fun searchHits(who: String) = rest(HttpMethod.Get, "/v1/search?query=falcon", t[who].token)
+            .parse(me.startupme.orbits.proto.v1.SearchResults.newBuilder()).hitsCount
+        suspend fun upload(who: String) = rest(HttpMethod.Get, "/v1/uploads/${ticket.uploadId}", t[who].token).status.value
+
+        // Not a member: not listed, not joinable, and nothing inside is readable.
+        val listed = b.request(ClientFrame.newBuilder().setListChannels(ListChannels.newBuilder().setWorkspaceId(t.workspace.id))).conversations.conversationsList
+        assertFalse(listed.any { it.id == secret.id })
+        assertEquals(Error.Code.INVALID, b.request(ClientFrame.newBuilder().setJoinChannel(JoinChannel.newBuilder().setConversationId(secret.id))).error.code)
+        for (f in listOf(history(secret.id), thread(), post(secret.id, "let me in"))) assertEquals(Error.Code.NOT_FOUND, b.request(f).error.code)
+        assertEquals(0, searchHits("bob"))
+        assertEquals(404, upload("bob"))
+
+        // Invited: everything opens up, including the history from before.
+        a.request(ClientFrame.newBuilder().setAddMembers(AddMembers.newBuilder().setConversationId(secret.id).addUserIds(t["bob"].user.id)))
+        assertEquals(secret.id, b.push(ServerFrame.BodyCase.CONVERSATION_UPDATED).conversationUpdated.conversation.id)
+        assertTrue(b.request(history(secret.id)).events.eventsList.any { it.plain.message.content.text == "launch codename falcon" })
+        assertEquals(2, b.request(thread()).events.eventsList.count { it.plain.hasMessage() })
+        assertEquals(2, searchHits("bob"))
+        assertEquals(200, upload("bob"))
+        assertFalse(c.request(ClientFrame.newBuilder().setListChannels(ListChannels.newBuilder().setWorkspaceId(t.workspace.id))).conversations.conversationsList.any { it.id == secret.id })
+
+        // Removed by someone with channels:manage: access ends at once.
+        rest(HttpMethod.Put, "/v1/workspaces/${t.workspace.id}/members/${t["bob"].user.id}/scopes", t["alice"].token, SetScopes.getDefaultInstance()).parse(Ok.newBuilder())
+        b.request(ClientFrame.newBuilder().setAddMembers(AddMembers.newBuilder().setConversationId(secret.id).addUserIds(t["carol"].user.id)))
+        assertEquals(Error.Code.FORBIDDEN, b.request(ClientFrame.newBuilder().setRemoveMember(RemoveMember.newBuilder().setConversationId(secret.id).setUserId(t["carol"].user.id))).error.code)
+        assertTrue(a.request(ClientFrame.newBuilder().setRemoveMember(RemoveMember.newBuilder().setConversationId(secret.id).setUserId(t["bob"].user.id))).hasOk())
+        assertEquals(secret.id, b.push(ServerFrame.BodyCase.CONVERSATION_REMOVED).conversationRemoved.conversationId)
+        for (f in listOf(history(secret.id), thread(), post(secret.id, "still here?"))) assertEquals(Error.Code.NOT_FOUND, b.request(f).error.code)
+        assertEquals(0, searchHits("bob"))
+        assertEquals(404, upload("bob"))
+        assertEquals(2, searchHits("carol")) // a member a non-manager invited keeps access
+    }
+
+    @Test
+    fun `self chat, and initial members for public and private channels`() = orbitsTest {
+        val t = team("alice", "bob", "carol")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        val mine = a.request(create(t, Conversation.Kind.GROUP)).conversations.getConversations(0)
+        assertTrue(mine.selfChat)
+        assertEquals(listOf(t["alice"].user.id), mine.memberIdsList)
+        assertEquals(mine.id, a.request(create(t, Conversation.Kind.GROUP)).conversations.getConversations(0).id) // one per workspace
+        val encrypted = a.request(create(t, Conversation.Kind.GROUP, e2ee = true)).conversations.getConversations(0)
+        assertTrue(encrypted.selfChat && encrypted.id != mine.id)
+        assertTrue(b.request(create(t, Conversation.Kind.GROUP)).conversations.getConversations(0).let { it.selfChat && it.id != mine.id })
+        assertTrue(a.request(post(mine.id, "note to self")).hasSendResult())
+        assertEquals(Error.Code.INVALID, a.request(ClientFrame.newBuilder().setAddMembers(AddMembers.newBuilder().setConversationId(mine.id).addUserIds(t["bob"].user.id))).error.code)
+        assertEquals(Error.Code.INVALID, a.request(ClientFrame.newBuilder().setUpdateConversation(UpdateConversation.newBuilder().setConversationId(mine.id).setName("x"))).error.code)
+        assertEquals(Error.Code.NOT_FOUND, b.request(history(mine.id)).error.code)
+        val listed = list(a)
+        assertTrue(listed.single { it.id == mine.id }.selfChat)
+        assertFalse(listed.single { it.id == mine.id }.name.isNotEmpty())
+
+        // Left, it stops being the self chat; asking again starts a new one.
+        a.request(ClientFrame.newBuilder().setRemoveMember(RemoveMember.newBuilder().setConversationId(mine.id).setUserId(t["alice"].user.id)))
+        assertTrue(a.request(create(t, Conversation.Kind.GROUP)).conversations.getConversations(0).let { it.selfChat && it.id != mine.id })
+
+        // Public or private, a channel can start with members, who can read it right away.
+        val members = listOf(t["bob"].user.id, t["carol"].user.id)
+        for (kind in listOf(Conversation.Kind.CHANNEL, Conversation.Kind.GROUP)) {
+            val c = a.request(create(t, kind, "kickoff-${kind.number}", members)).conversations.getConversations(0)
+            assertEquals(3, c.memberCount)
+            assertFalse(c.selfChat)
+            a.request(post(c.id, "welcome"))
+            assertEquals("welcome", b.request(history(c.id)).events.eventsList.last().plain.message.content.text)
+        }
+    }
+
+    private suspend fun list(c: Conn) = c.request(ClientFrame.newBuilder().setListConversations(me.startupme.orbits.proto.v1.ListConversations.getDefaultInstance()))
+        .conversations.conversationsList
+
+    @Test
     fun `read a thread and jump to a message`() = orbitsTest {
         val t = team("alice", "bob")
         val (a, _) = connect(t["alice"].token)

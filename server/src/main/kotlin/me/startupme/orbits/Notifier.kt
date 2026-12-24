@@ -8,6 +8,7 @@ import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
 import me.startupme.orbits.db.Tables.NOTIFICATION_SETTINGS
 import me.startupme.orbits.db.Tables.PUSH_REGISTRATIONS
 import me.startupme.orbits.db.Tables.SESSIONS
+import me.startupme.orbits.db.Tables.THREAD_READS
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACE_GRANTS
 import me.startupme.orbits.db.Tables.WORKSPACE_PROFILES
@@ -23,6 +24,7 @@ import me.startupme.orbits.proto.v1.NotificationLevel
 import me.startupme.orbits.proto.v1.PushPayload
 import me.startupme.orbits.proto.v1.PushPayload.Kind
 import org.jooq.DSLContext
+import org.jooq.SelectField
 import org.jooq.impl.DSL
 import org.slf4j.LoggerFactory
 import java.time.ZoneId
@@ -94,9 +96,11 @@ class Notifier(
         if (users.isNotEmpty() && hasPushTargets(dsl, users)) trigger(dsl, "retract", *c.fields(), seq.toString(), users.joinToString(","))
     }
 
-    /** E2: the reader's other devices clear the conversation and update their badge. */
-    fun queueRead(dsl: DSLContext, p: Principal, c: Conv, seq: Long) {
-        if (hasPushTargets(dsl, listOf(p.userId), exceptDevice = p.deviceId)) trigger(dsl, "read", *c.fields(), seq.toString(), p.userId.toString(), p.deviceId.toString())
+    /** E2: the reader's other devices clear the conversation (or only [threadRoot]'s thread) and update their badge. */
+    fun queueRead(dsl: DSLContext, p: Principal, c: Conv, seq: Long, threadRoot: Long = 0) {
+        if (hasPushTargets(dsl, listOf(p.userId), exceptDevice = p.deviceId)) {
+            trigger(dsl, "read", *c.fields(), seq.toString(), p.userId.toString(), p.deviceId.toString(), threadRoot.toString())
+        }
     }
 
     fun queueAppInstalled(dsl: DSLContext, workspaceId: Long, appName: String) = trigger(dsl, "app", workspaceId.toString(), appName)
@@ -124,7 +128,8 @@ class Notifier(
         val f = Outbox.unpack(job.payload)
         val pushes = when (f[0]) {
             "retract" -> conv(f, 1).let { c -> send(f[7].split(',').associate { it.toLong() to Kind.RETRACT }, c, at(c, f[6])) }
-            "read" -> conv(f, 1).let { c -> send(mapOf(f[7].toLong() to Kind.READ), c, at(c, f[6]), exceptDevice = f[8].toLong()) }
+            // Jobs queued before thread reads have no ninth field.
+            "read" -> conv(f, 1).let { c -> send(mapOf(f[7].toLong() to Kind.READ), c, at(c, f[6]), exceptDevice = f[8].toLong(), readThread = f.getOrNull(9)?.toLong() ?: 0) }
             "app" -> {
                 val workspaceId = f[1].toLong()
                 val admins = db.tx { dsl ->
@@ -194,7 +199,7 @@ class Notifier(
     }
 
     /** Applies registrations, levels, pause, DND and activity, then builds and dispatches each user's payload. */
-    private suspend fun send(intents: Map<Long, Kind>, c: Conv, e: Event, exceptDevice: Long? = null): List<Push> {
+    private suspend fun send(intents: Map<Long, Kind>, c: Conv, e: Event, exceptDevice: Long? = null, readThread: Long = 0): List<Push> {
         val regs = registrations(intents.keys, exceptDevice)
         if (regs.isEmpty()) return emptyList()
         val out = mutableListOf<Push>()
@@ -209,7 +214,12 @@ class Notifier(
             val s = settings[user]
             val silent = kind == Kind.RETRACT || kind == Kind.READ
             if (!silent) {
-                val level = levels[user] ?: if (c.kind == Conversation.Kind.CHANNEL_VALUE) NotificationLevel.MENTIONS_VALUE else NotificationLevel.ALL_VALUE
+                val channel = c.kind == Conversation.Kind.CHANNEL_VALUE
+                val level = when (val set = levels[user]) {
+                    null -> if (channel) NotificationLevel.MENTIONS_VALUE else NotificationLevel.ALL_VALUE
+                    NotificationLevel.DMS_ONLY_VALUE -> if (channel) NotificationLevel.NOTHING_VALUE else NotificationLevel.ALL_VALUE
+                    else -> set
+                }
                 if (level == NotificationLevel.NOTHING_VALUE) continue
                 if (kind == A5 && level != NotificationLevel.ALL_VALUE) continue
                 if (kind == Kind.REACTION && s?.reactions != true) continue
@@ -219,7 +229,7 @@ class Notifier(
             val targets = regs.getValue(user).filter { silent || it.isFcm() || !hub.isActive(user) }
             if (targets.isEmpty()) continue
             val payload = payload(user, locales.getValue(user), if (kind == A5) Kind.MESSAGE else kind, c, e,
-                sender, workspaceName, showPreview = previews && s?.hidePreviews != true, silent)
+                sender, workspaceName, showPreview = previews && s?.hidePreviews != true, silent, readThread)
             targets.forEach { out += Push(it.deviceId, payload, immediate = it.isFcm()) }
         }
         return out
@@ -255,8 +265,12 @@ class Notifier(
             val (lastRead, currentBadge, previewAllowed) = db.tx { dsl ->
                 val seen = dsl.select(MEMBERS.LAST_READ_SEQ).from(MEMBERS)
                     .where(MEMBERS.CONVERSATION_ID.eq(payload.conversationId), MEMBERS.USER_ID.eq(reg.userId)).fetchOne(MEMBERS.LAST_READ_SEQ)
+                // A thread reply read in its thread is read, even though the conversation's watermark did not move.
+                val inThread = if (seen == null || payload.threadRootSeq == 0L) null else dsl.select(THREAD_READS.LAST_READ_SEQ).from(THREAD_READS)
+                    .where(THREAD_READS.CONVERSATION_ID.eq(payload.conversationId), THREAD_READS.USER_ID.eq(reg.userId), THREAD_READS.ROOT_SEQ.eq(payload.threadRootSeq))
+                    .fetchOne(THREAD_READS.LAST_READ_SEQ)
                 val settings = settingsOf(dsl, setOf(reg.userId))[reg.userId]
-                Triple(seen, if (checkRead) badge(dsl, reg.userId, settings) else payload.badge, previews && settings?.hidePreviews != true)
+                Triple(seen?.let { maxOf(it, inThread ?: 0) }, if (checkRead) badge(dsl, reg.userId, settings) else payload.badge, previews && settings?.hidePreviews != true)
             }
             val stillUnread = lastRead != null && lastRead < payload.seq
             if (checkRead && !stillUnread) {
@@ -279,7 +293,7 @@ class Notifier(
     }
 
     private suspend fun payload(user: Long, locale: String, kind: Kind, c: Conv, e: Event, senderPreview: SenderPreview,
-        workspaceName: String, showPreview: Boolean, silent: Boolean): PushPayload {
+        workspaceName: String, showPreview: Boolean, silent: Boolean, readThread: Long = 0): PushPayload {
         val badge = db.tx { dsl -> badge(dsl, user, settingsOf(dsl, setOf(user))[user]) }
         val b = PushPayload.newBuilder()
             .setKind(kind).setWorkspaceId(c.workspaceId).setConversationId(c.id).setSeq(e.seq).setSenderId(e.senderId)
@@ -287,6 +301,7 @@ class Notifier(
             .setHighPriority(kind == Kind.MENTION || kind == Kind.ACTION_REQUIRED)
         val posted = !c.e2ee && e.hasPlain() && e.plain.hasMessage()
         if (posted && !silent) b.threadRootSeq = e.plain.message.threadRootSeq
+        if (kind == Kind.READ) b.threadRootSeq = readThread
         // Grant permission, never supply content. The receiving app must already have decrypted this event.
         b.allowLocalEncryptedPreview = showPreview && !silent && c.e2ee && e.hasCiphertext() && kind == Kind.MESSAGE
         if (showPreview && !c.e2ee && !silent) {
@@ -403,10 +418,21 @@ fun badge(dsl: DSLContext, userId: Long, s: NotificationSettingsRecord?): Int {
         .where(EVENTS.SEQ.gt(MEMBERS.LAST_READ_SEQ), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(userId))
         .groupBy(CONVERSATIONS.KIND).fetchMap(CONVERSATIONS.KIND, DSL.count())
     if (s?.badge?.toInt() == BadgeMode.ALL_UNREAD_VALUE) return unread.values.sum()
-    val mentions = dsl.selectCount().from(EVENT_MENTIONS)
-        .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENT_MENTIONS.CONVERSATION_ID), MEMBERS.USER_ID.eq(userId))
-        .join(CONVERSATIONS).on(CONVERSATIONS.ID.eq(EVENT_MENTIONS.CONVERSATION_ID))
-        .where(EVENT_MENTIONS.USER_ID.eq(userId), EVENT_MENTIONS.SEQ.gt(MEMBERS.LAST_READ_SEQ), CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()))
+    val mentions = unreadMentions(dsl, userId, listOf(DSL.count()))
+        .and(EVENT_MENTIONS.CONVERSATION_ID.`in`(dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()))))
         .fetchOne(0, Int::class.java) ?: 0
     return (unread[Conversation.Kind.DM_VALUE.toShort()] ?: 0) + (unread[Conversation.Kind.GROUP_VALUE.toShort()] ?: 0) + mentions
 }
+
+fun badgeOf(dsl: DSLContext, userId: Long): Int =
+    badge(dsl, userId, dsl.selectFrom(NOTIFICATION_SETTINGS).where(NOTIFICATION_SETTINGS.USER_ID.eq(userId)).fetchOne())
+
+/** Mentions of [userId] after their watermark and, in a thread, after their mark for that thread (MarkRead.thread_root_seq). */
+fun unreadMentions(dsl: DSLContext, userId: Long, fields: List<SelectField<*>>) =
+    dsl.select(fields).from(EVENT_MENTIONS)
+        .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENT_MENTIONS.CONVERSATION_ID), MEMBERS.USER_ID.eq(userId))
+        .join(EVENTS).on(EVENTS.CONVERSATION_ID.eq(EVENT_MENTIONS.CONVERSATION_ID), EVENTS.SEQ.eq(EVENT_MENTIONS.SEQ))
+        .leftJoin(THREAD_READS).on(THREAD_READS.CONVERSATION_ID.eq(EVENT_MENTIONS.CONVERSATION_ID), THREAD_READS.USER_ID.eq(userId),
+            THREAD_READS.ROOT_SEQ.eq(EVENTS.THREAD_ROOT_SEQ))
+        .where(EVENT_MENTIONS.USER_ID.eq(userId), EVENT_MENTIONS.SEQ.gt(MEMBERS.LAST_READ_SEQ),
+            THREAD_READS.LAST_READ_SEQ.isNull.or(EVENT_MENTIONS.SEQ.gt(THREAD_READS.LAST_READ_SEQ)))

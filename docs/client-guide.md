@@ -264,6 +264,22 @@ them (section 13).
   other members tell you how far each member has read (D5). Bigger conversations have none.
 - `unread_count` counts others' top-level messages after your read mark. `mention_count` counts unread messages that
   mention you (plain conversations).
+- Threads (plain conversations): when the user has seen a thread's newest reply, send
+  `MarkRead{conversation_id, seq, thread_root_seq}`. The conversation's read mark does not move; mentions in that
+  thread up to `seq` leave `mention_count` and the badge. Your devices receive `ThreadReadState{mention_count, badge}`,
+  and devices that are not connected get a silent `READ` push whose `thread_root_seq` names the thread. Do not clear
+  the whole conversation's notifications for such a push.
+- Badge: use the server's count instead of adding up `unread_count`, because the user picks what it means
+  (notify.proto `BadgeMode`). It comes with `GET /v1/notifications/badge` on start, `ReadState.badge` and
+  `ThreadReadState.badge` on your own reads, and every push.
+- Private channels are named `GROUP`s: invite-only, never listed by `ListChannels` or joinable, and may start with only
+  the creator. Members invite with `AddMembers`; removing someone else needs `channels:manage`.
+- "My chat": `CreateConversation{kind: GROUP}` with no name and no `member_ids` returns the caller's self chat
+  (`Conversation.self_chat`), one per workspace and e2ee setting. It takes no members, name or archiving.
+- Any conversation may start with `member_ids`: offer initial members when creating public or private channels.
+- Joining a workspace: offer a notification preset and save it with `PUT /v1/notification-settings`
+  `workspace_defaults{workspace_id: level}` right after the join succeeds: `ALL` (every message), `MENTIONS`
+  (mentions and DMs, the default), `DMS_ONLY` (DMs and groups only) or `NOTHING` (mute).
 
 ## 11. Typing and presence
 

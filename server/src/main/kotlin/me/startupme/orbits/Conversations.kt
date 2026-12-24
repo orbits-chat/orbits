@@ -7,6 +7,7 @@ import me.startupme.orbits.db.Tables.EVENT_MENTIONS
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.MLS_WELCOMES
 import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
+import me.startupme.orbits.db.Tables.THREAD_READS
 import me.startupme.orbits.db.Tables.UPLOADS
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.ConversationsRecord
@@ -29,6 +30,7 @@ import me.startupme.orbits.proto.v1.ReadState
 import me.startupme.orbits.proto.v1.RemoveMember
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.ThreadReadState
 import me.startupme.orbits.proto.v1.UpdateConversation
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
@@ -42,7 +44,8 @@ class Conversations(
         val others = r.memberIdsList.toSet() - p.userId
         when (r.kind) {
             Conversation.Kind.DM -> if (others.size != 1) throw invalid("a DM needs exactly one other member")
-            Conversation.Kind.GROUP -> if (others.isEmpty()) throw invalid("a group needs other members")
+            // A named group is a private channel its creator may start alone; with no name either, it is their self chat.
+            Conversation.Kind.GROUP -> {}
             Conversation.Kind.CHANNEL -> if (r.name.isBlank()) throw invalid("a channel needs a name")
             else -> throw invalid("kind is required")
         }
@@ -50,19 +53,24 @@ class Conversations(
         validateName(r.name)
         val members = (others + p.userId).sorted()
 
-        val dmKey = if (r.kind == Conversation.Kind.DM) members.joinToString(":") + if (r.e2Ee) ":e" else "" else null
+        val selfChat = r.kind == Conversation.Kind.GROUP && others.isEmpty() && r.name.isBlank()
+        val dmKey = when {
+            r.kind == Conversation.Kind.DM -> members.joinToString(":")
+            selfChat -> SELF_CHAT + p.userId
+            else -> null
+        }?.plus(if (r.e2Ee) ":e" else "")
         var existed = false
         val conversation = repeatOnRace { db.tx { dsl ->
             requireWorkspaceMember(dsl, r.workspaceId, p.userId)
             if (r.kind == Conversation.Kind.CHANNEL) requireWorkspaceScope(dsl, r.workspaceId, p.userId, Scopes.CHANNELS_CREATE)
             requireWorkspaceMembers(dsl, r.workspaceId, others)
             if (dmKey != null) {
-                requireDmAllowed(dsl, p.userId, others.single())
+                if (!selfChat) requireDmAllowed(dsl, p.userId, others.single())
                 val old = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
                     .where(CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId), CONVERSATIONS.DM_KEY.eq(dmKey)).forUpdate().fetchOne(CONVERSATIONS.ID)
                 if (old != null) {
-                    // The pair's DM, if both are still in it; otherwise it stops being "the" DM and a new one starts.
-                    if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(old), MEMBERS.USER_ID.`in`(members)) == 2) {
+                    // The pair's DM (or the self chat), if everyone is still in it; otherwise a new one starts.
+                    if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(old), MEMBERS.USER_ID.`in`(members)) == members.size) {
                         existed = true
                         return@tx load(dsl, listOf(old), p.userId).single()
                     }
@@ -137,6 +145,7 @@ class Conversations(
         val fresh = db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, p.userId)
             if (c.kind.toInt() == Conversation.Kind.DM_VALUE) throw invalid("a DM cannot get more members; create a group")
+            if (c.isSelfChat()) throw invalid("your own chat takes no other members; create a group")
             requireWorkspaceMembers(dsl, c.workspaceId, wanted)
             val present = memberIds(dsl, c.id).toSet()
             if (present.size + (wanted - present).size > MAX_MEMBERS) throw invalid("too many members")
@@ -213,7 +222,9 @@ class Conversations(
         db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, p.userId)
             val kind = c.kind.toInt()
-            if ((r.hasName() || r.hasArchived()) && kind == Conversation.Kind.DM_VALUE) throw invalid("a DM has no name and cannot be archived")
+            if ((r.hasName() || r.hasArchived()) && (kind == Conversation.Kind.DM_VALUE || c.isSelfChat())) {
+                throw invalid("a DM or your own chat has no name and cannot be archived")
+            }
             if ((r.hasName() || r.hasArchived()) && kind == Conversation.Kind.CHANNEL_VALUE) {
                 requireWorkspaceScope(dsl, c.workspaceId, p.userId, Scopes.CHANNELS_MANAGE)
             }
@@ -277,7 +288,8 @@ class Conversations(
      * only in conversations small enough for read receipts, since a big channel would fan out O(members^2).
      */
     suspend fun markRead(p: Principal, r: MarkRead) {
-        val (others, seq, unread) = db.tx { dsl ->
+        if (r.threadRootSeq != 0L) return markThreadRead(p, r)
+        val (others, seq, unread, badge) = db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, p.userId)
             val seq = minOf(r.seq, c.lastSeq)
             val moved = dsl.update(MEMBERS).set(MEMBERS.LAST_READ_SEQ, seq)
@@ -288,11 +300,37 @@ class Conversations(
             val members = memberIds(dsl, c.id)
             // Same rule as ListConversations.unread_count, so the reader's other devices can fix their badge.
             val unread = dsl.fetchCount(EVENTS, EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.gt(seq), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(p.userId))
-            Triple(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, unread)
+            ReadResult(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, unread, badgeOf(dsl, p.userId))
         } ?: return
         val state = ReadState.newBuilder().setConversationId(r.conversationId).setUserId(p.userId).setLastReadSeq(seq)
-        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(unread)).build())
+        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(unread).setBadge(badge)).build())
         if (others.isNotEmpty()) hub.publish(others, ServerFrame.newBuilder().setReadState(state).build())
+    }
+
+    private data class ReadResult(val others: List<Long>, val seq: Long, val unread: Int, val badge: Int)
+
+    /** Reads one thread of a plain conversation; only the reader's own devices hear about it. */
+    private suspend fun markThreadRead(p: Principal, r: MarkRead) {
+        val state = db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            if (c.e2ee) throw invalid("thread read marks are for plain conversations")
+            if (!dsl.fetchExists(EVENTS, EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.eq(r.threadRootSeq), EVENTS.THREAD_ROOT_SEQ.isNull)) {
+                throw notFound("thread not found")
+            }
+            val seq = minOf(r.seq, c.lastSeq)
+            val moved = dsl.insertInto(THREAD_READS)
+                .set(THREAD_READS.CONVERSATION_ID, c.id).set(THREAD_READS.USER_ID, p.userId)
+                .set(THREAD_READS.ROOT_SEQ, r.threadRootSeq).set(THREAD_READS.LAST_READ_SEQ, seq)
+                .onConflict(THREAD_READS.CONVERSATION_ID, THREAD_READS.USER_ID, THREAD_READS.ROOT_SEQ)
+                .doUpdate().set(THREAD_READS.LAST_READ_SEQ, seq).where(THREAD_READS.LAST_READ_SEQ.lt(seq))
+                .execute()
+            if (moved == 0) return@tx null
+            notifier.queueRead(dsl, p, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), seq, threadRoot = r.threadRootSeq)
+            val mentions = unreadMentions(dsl, p.userId, listOf(DSL.count())).and(EVENT_MENTIONS.CONVERSATION_ID.eq(c.id)).fetchOne(0, Int::class.java) ?: 0
+            ThreadReadState.newBuilder().setConversationId(c.id).setRootSeq(r.threadRootSeq).setLastReadSeq(seq)
+                .setMentionCount(mentions).setBadge(badgeOf(dsl, p.userId)).build()
+        } ?: return
+        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setThreadReadState(state).build())
     }
 
     /** Tells every member about the conversation's current state; returns it as [viewer] sees it. */
@@ -320,6 +358,11 @@ class Conversations(
         const val MAX_MEMBERS = 1000
     }
 }
+
+/** dm_key prefix of self chats: one per user, workspace and e2ee setting. */
+private const val SELF_CHAT = "self:"
+
+fun ConversationsRecord.isSelfChat() = dmKey?.startsWith(SELF_CHAT) == true
 
 /**
  * Small conversations carry their member ids and read receipts (other members' read positions) inline (D5, D11).
@@ -375,9 +418,8 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
         .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENTS.CONVERSATION_ID), MEMBERS.USER_ID.eq(viewer))
         .where(EVENTS.CONVERSATION_ID.`in`(ids), EVENTS.SEQ.gt(MEMBERS.LAST_READ_SEQ), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(viewer))
         .groupBy(EVENTS.CONVERSATION_ID).fetchMap(EVENTS.CONVERSATION_ID, DSL.count())
-    val mentions = if (viewer == null || !details) emptyMap() else dsl.select(EVENT_MENTIONS.CONVERSATION_ID, DSL.count()).from(EVENT_MENTIONS)
-        .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENT_MENTIONS.CONVERSATION_ID), MEMBERS.USER_ID.eq(viewer))
-        .where(EVENT_MENTIONS.CONVERSATION_ID.`in`(ids), EVENT_MENTIONS.USER_ID.eq(viewer), EVENT_MENTIONS.SEQ.gt(MEMBERS.LAST_READ_SEQ))
+    val mentions = if (viewer == null || !details) emptyMap() else unreadMentions(dsl, viewer, listOf(EVENT_MENTIONS.CONVERSATION_ID, DSL.count()))
+        .and(EVENT_MENTIONS.CONVERSATION_ID.`in`(ids))
         .groupBy(EVENT_MENTIONS.CONVERSATION_ID).fetchMap(EVENT_MENTIONS.CONVERSATION_ID, DSL.count())
     val last = if (!details) emptyMap() else dsl.select(EVENTS.CONVERSATION_ID, EVENTS.PAYLOAD).distinctOn(EVENTS.CONVERSATION_ID).from(EVENTS)
         .where(EVENTS.CONVERSATION_ID.`in`(ids), EVENTS.MESSAGE.isTrue)
@@ -400,6 +442,7 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
             .setLastActivityAt(c.lastActivityAt)
             .setUnreadCount(unread[c.id] ?: 0)
             .setMentionCount(mentions[c.id] ?: 0)
+            .setSelfChat(c.isSelfChat())
             .apply {
                 last[c.id]?.let { setLastMessage(Event.parseFrom(it)) }
                 if (withMembers && c.id in small) {

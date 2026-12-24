@@ -208,6 +208,7 @@ message Conversation {
   uint32 unread_count = 16;    // others' top-level messages after last_read_seq (E2EE: as hinted by Send.counts_as_unread)
   Event last_message = 17;     // the latest such message (any sender), for previews; ciphertext in E2EE conversations
   uint32 mention_count = 18;   // unread messages mentioning the caller (plain conversations)
+  bool self_chat = 19;         // the creator's own chat: a GROUP without a name or other members, one per workspace
 }
 
 message User {

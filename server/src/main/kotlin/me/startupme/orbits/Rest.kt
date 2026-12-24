@@ -103,6 +103,7 @@ fun Route.restRoutes(s: Services) {
     put("/v1/devices/current/push") { call.rpc(PushRegistration.newBuilder()) { s.notifications.register(call.principal(auth), it.build()); ok } }
     delete("/v1/devices/current/push") { call.rpc { s.notifications.unregister(call.principal(auth)); ok } }
     get("/v1/notification-settings") { call.rpc { s.notifications.settings(call.principal(auth)) } }
+    get("/v1/notifications/badge") { call.rpc { s.notifications.badge(call.principal(auth)) } }
     put("/v1/notification-settings") { call.rpc(UpdateNotificationSettings.newBuilder()) { s.notifications.update(call.principal(auth), it.build()) } }
     delete("/v1/devices/{id}") { call.rpc { auth.revokeDevice(call.principal(auth), call.id("id")); ok } }
     put("/v1/users/{id}/password") {

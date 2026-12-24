@@ -491,4 +491,100 @@ class NotifierTest {
             assertEquals(4, rec.take().single().second.badge) // everything unread: 2 in the channel + 2 DMs
         }
     }
+
+    @Test
+    fun `workspace presets - all, mentions and DMs, DMs only, mute`() {
+        val rec = Recorder()
+        orbitsTest(settings, rec) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val dm = rpc(alice, create(t, Conversation.Kind.DM, listOf(bob.user.id))).conversations.getConversations(0).id
+            val group = rpc(alice, create(t, Conversation.Kind.GROUP, listOf(bob.user.id), "secret")).conversations.getConversations(0).id
+            val ch = rpc(alice, create(t, Conversation.Kind.CHANNEL, listOf(bob.user.id), "general")).conversations.getConversations(0).id
+            rec.take()
+            suspend fun preset(level: NotificationLevel) = rest(HttpMethod.Put, "/v1/notification-settings", bob.token,
+                UpdateNotificationSettings.newBuilder().putWorkspaceDefaults(t.workspace.id, level).build()).parse(NotificationSettings.newBuilder())
+            /** Which of channel message, channel mention, DM and group message reach bob. */
+            suspend fun reached(): List<Boolean> = listOf(
+                post(ch, "hi all"), post(ch, "@bob", mentions = listOf(mention(bob.user.id))), post(dm, "dm"), post(group, "group"),
+            ).map { rpc(alice, it); rec.take().isNotEmpty() }
+
+            preset(NotificationLevel.ALL)
+            assertEquals(listOf(true, true, true, true), reached())
+            preset(NotificationLevel.MENTIONS)
+            assertEquals(listOf(false, true, true, true), reached())
+            preset(NotificationLevel.DMS_ONLY)
+            assertEquals(listOf(false, false, true, true), reached())
+            preset(NotificationLevel.NOTHING)
+            assertEquals(listOf(false, false, false, false), reached())
+
+            // A conversation override still wins, but DMs only is not one.
+            rest(HttpMethod.Put, "/v1/notification-settings", bob.token, UpdateNotificationSettings.newBuilder().putConversations(dm, NotificationLevel.ALL).build())
+                .parse(NotificationSettings.newBuilder())
+            assertEquals(listOf(false, false, true, false), reached())
+            assertEquals(400, rest(HttpMethod.Put, "/v1/notification-settings", bob.token,
+                UpdateNotificationSettings.newBuilder().putConversations(ch, NotificationLevel.DMS_ONLY).build()).status.value)
+        }
+    }
+
+    @Test
+    fun `reading a thread clears its mentions from the badge without reading the channel`() {
+        val rec = Recorder()
+        orbitsTest(Settings(webhookAllowPrivate = true, pushDelaySeconds = 60), rec) {
+            val s = currentServices!!
+            suspend fun due() { s.outbox.drain(); s.db.tx { it.update(me.startupme.orbits.db.Tables.OUTBOX).set(me.startupme.orbits.db.Tables.OUTBOX.DUE_AT, 0L).execute() } }
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            registerPush(bob)
+            val tablet = rest(HttpMethod.Post, "/v1/auth/login", body = LoginRequest.newBuilder().setHandle("bob").setPassword(PASSWORD).setDeviceName("tablet").build())
+                .parse(AuthResult.newBuilder()).build()
+            registerPush(tablet)
+            val ch = rpc(alice, create(t, Conversation.Kind.CHANNEL, listOf(bob.user.id), "eng")).conversations.getConversations(0).id
+            val root = rpc(alice, post(ch, "proposal")).sendResult.seq
+            val other = rpc(alice, post(ch, "other thread")).sendResult.seq
+            val reply = rpc(alice, post(ch, "@bob look", thread = root, mentions = listOf(mention(bob.user.id)))).sendResult.seq
+            rpc(alice, post(ch, "@bob here too", thread = other, mentions = listOf(mention(bob.user.id))))
+            rpc(alice, post(ch, "@bob top", mentions = listOf(mention(bob.user.id))))
+            due(); rec.take()
+            suspend fun badge() = rest(HttpMethod.Get, "/v1/notifications/badge", bob.token).parse(me.startupme.orbits.proto.v1.BadgeCount.newBuilder()).count
+            suspend fun mentions() = rpc(bob, ClientFrame.newBuilder().setListConversations(ListConversations.getDefaultInstance()))
+                .conversations.conversationsList.single { it.id == ch }
+            assertEquals(3, badge())
+
+            val (phone, _) = connect(bob.token)
+            phone.request(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(ch).setSeq(reply).setThreadRootSeq(root)))
+            val state = phone.push(ServerFrame.BodyCase.THREAD_READ_STATE).threadReadState
+            assertEquals(listOf(root, reply, 2, 2), listOf(state.rootSeq, state.lastReadSeq, state.mentionCount.toLong(), state.badge.toLong()))
+            assertEquals(2, badge())
+            val listed = mentions()
+            assertEquals(2, listed.mentionCount) // the other thread and the top-level mention remain
+            assertEquals(0L, listed.lastReadSeq) // the channel itself is still unread
+            val read = rec.take().single().second // only the tablet: the phone is the reading device
+            assertEquals(Kind.READ, read.kind)
+            assertEquals(root, read.threadRootSeq)
+            assertEquals(2, read.badge)
+
+            // Already read: no push, no state. Not a root or not a member: refused.
+            assertTrue(phone.request(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(ch).setSeq(reply).setThreadRootSeq(root))).hasOk())
+            assertEquals(0, rec.take().size)
+            assertEquals(me.startupme.orbits.proto.v1.Error.Code.NOT_FOUND, phone.request(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(ch).setSeq(reply).setThreadRootSeq(reply))).error.code)
+
+            // A reply to a thread read past it before its delayed push went out is not pushed.
+            phone.close()
+            rpc(bob, post(ch, "my take", thread = root))
+            due(); rec.take()
+            val late = rpc(alice, post(ch, "answer", thread = root)).sendResult.seq
+            rpc(bob, ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(ch).setSeq(late).setThreadRootSeq(root)))
+            due()
+            assertTrue(rec.take().none { it.second.kind == Kind.THREAD_REPLY })
+            rpc(alice, post(ch, "still there?", thread = root))
+            due()
+            assertTrue(rec.take().any { it.second.kind == Kind.THREAD_REPLY }) // unread replies still go out
+
+            // Reading the channel as before still clears everything.
+            rpc(bob, ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(ch).setSeq(999)))
+            assertEquals(0, badge())
+        }
+    }
 }

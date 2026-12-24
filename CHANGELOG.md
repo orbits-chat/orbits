@@ -5,6 +5,20 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-24
+
+- Thread read state: `MarkRead.thread_root_seq` reads one thread without moving the conversation's read mark.
+  Mentions in a read thread leave `mention_count` and the badge, the reader's devices get `ThreadReadState`, other
+  devices a silent `READ` push naming the thread, and delayed thread-reply pushes already read are dropped.
+- The badge is available from `GET /v1/notifications/badge` and in `ReadState.badge` for the reader's own devices.
+- Private channels: a named `GROUP` may be created with only its creator and invite members later. Groups stay
+  unlisted, unjoinable and readable only by members.
+- Self chat: a `GROUP` created with neither a name nor members is the caller's own chat (`Conversation.self_chat`),
+  one per workspace and e2ee setting; it takes no members or name.
+- `NotificationLevel.DMS_ONLY` as a workspace default: DMs and groups notify, channels never. Clients offer it with
+  all messages, mentions and DMs, and mute as a preset when joining a workspace.
+- Flyway V29 adds `thread_reads`. Older clients keep working; they just do not send thread reads.
+
 ## [0.6.1] - 2026-12-21
 
 - The workspace app catalog marks installed apps and offers an Open app settings button for apps that declare a
