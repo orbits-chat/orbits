@@ -208,7 +208,15 @@ message Conversation {
   uint32 unread_count = 16;    // others' top-level messages after last_read_seq (E2EE: as hinted by Send.counts_as_unread)
   Event last_message = 17;     // the latest such message (any sender), for previews; ciphertext in E2EE conversations
   uint32 mention_count = 18;   // unread messages mentioning the caller (plain conversations)
-  bool self_chat = 19;         // the creator's own chat: a GROUP without a name or other members, one per workspace
+  bool self_chat = 19;
+  MessageStyle message_style = 20; // the requesting user's own choice for this conversation (SetMessageStyle)         // the creator's own chat: a GROUP without a name or other members, one per workspace
+}
+
+// How a member shows a conversation's messages: each member's own choice, synced across their devices (ORB-50).
+enum MessageStyle {
+  MESSAGE_STYLE_UNSPECIFIED = 0; // the client's default: LIST
+  LIST = 1;                      // rows with the sender's avatar and name, everyone's on the left
+  BUBBLES = 2;                   // chat bubbles: your messages on the right, others' on the left
 }
 
 message User {

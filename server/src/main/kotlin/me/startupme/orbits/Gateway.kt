@@ -130,6 +130,7 @@ class Gateway(
                     out.ok = Ok.getDefaultInstance()
                 }
                 ClientFrame.OpCase.UPDATE_CONVERSATION -> out.conversations = one(conversations.update(p, f.updateConversation))
+                ClientFrame.OpCase.SET_MESSAGE_STYLE -> out.conversations = one(conversations.setMessageStyle(p, f.setMessageStyle))
                 ClientFrame.OpCase.DELETE_CONVERSATION -> {
                     conversations.delete(p, f.deleteConversation)
                     out.ok = Ok.getDefaultInstance()

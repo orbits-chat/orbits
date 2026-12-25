@@ -5,6 +5,11 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+- Message style (ORB-50): `SetMessageStyle{conversation_id, style}` stores each member's own `MessageStyle` (`LIST` or
+  `BUBBLES`; unspecified = the client's default) for a conversation. It comes back as the viewer field
+  `Conversation.message_style`, and all of the member's devices get `MessageStyleChanged`; other members are not
+  affected. Flyway V30 adds `members.message_style`.
+
 ## [0.7.0] - 2026-12-24
 
 - Thread read state: `MarkRead.thread_root_seq` reads one thread without moving the conversation's read mark.
