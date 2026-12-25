@@ -5,6 +5,8 @@ upgrade may change: [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 - Message style (ORB-50): `SetMessageStyle{conversation_id, style}` stores each member's own `MessageStyle` (`LIST` or
   `BUBBLES`; unspecified = the client's default) for a conversation. It comes back as the viewer field
   `Conversation.message_style`, and all of the member's devices get `MessageStyleChanged`; other members are not
