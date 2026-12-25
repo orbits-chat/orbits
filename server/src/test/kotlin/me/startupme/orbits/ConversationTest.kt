@@ -17,18 +17,21 @@ import me.startupme.orbits.proto.v1.GetHistory
 import me.startupme.orbits.proto.v1.GetThread
 import me.startupme.orbits.proto.v1.JoinChannel
 import me.startupme.orbits.proto.v1.ListChannels
+import me.startupme.orbits.proto.v1.ListConversations
 import me.startupme.orbits.proto.v1.Me
 import me.startupme.orbits.proto.v1.Member
 import me.startupme.orbits.proto.v1.Members
 import me.startupme.orbits.proto.v1.Membership
 import me.startupme.orbits.proto.v1.Mention
 import me.startupme.orbits.proto.v1.MessagePosted
+import me.startupme.orbits.proto.v1.MessageStyle
 import me.startupme.orbits.proto.v1.Ok
 import me.startupme.orbits.proto.v1.Plain
 import me.startupme.orbits.proto.v1.Reaction
 import me.startupme.orbits.proto.v1.RemoveMember
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.SetMessageStyle
 import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.UpdateConversation
 import me.startupme.orbits.proto.v1.UpdateMe
@@ -92,6 +95,38 @@ class ConversationTest {
         val removed = a.request(history(channel)).events.eventsList.last().membership
         assertEquals(Membership.Change.REMOVED, removed.change)
         assertEquals(t["alice"].user.id, removed.actorId)
+    }
+
+    @Test
+    fun `message style is each member's own and reaches only their devices`() = orbitsTest {
+        val t = team("alice", "bob", "carol")
+        val (a, _) = connect(t["alice"].token)
+        val (a2, _) = connect(t["alice"].token) // another of alice's devices
+        val (b, _) = connect(t["bob"].token)
+        val (c, _) = connect(t["carol"].token)
+        val channel = a.request(create(t, Conversation.Kind.CHANNEL, "general", listOf(t["bob"].user.id))).conversations.getConversations(0).id
+        fun style(conv: Long, s: MessageStyle) = ClientFrame.newBuilder().setSetMessageStyle(SetMessageStyle.newBuilder().setConversationId(conv).setStyle(s))
+        suspend fun Conn.listed() = request(ClientFrame.newBuilder().setListConversations(ListConversations.getDefaultInstance()))
+            .conversations.conversationsList.single { it.id == channel }.messageStyle
+
+        assertEquals(MessageStyle.MESSAGE_STYLE_UNSPECIFIED, a.listed())
+        assertEquals(MessageStyle.BUBBLES, a.request(style(channel, MessageStyle.BUBBLES)).conversations.getConversations(0).messageStyle)
+        val changed = a2.push(ServerFrame.BodyCase.MESSAGE_STYLE_CHANGED).messageStyleChanged
+        assertEquals(channel, changed.conversationId)
+        assertEquals(MessageStyle.BUBBLES, changed.style)
+        assertEquals(MessageStyle.BUBBLES, a2.listed()) // and after a reconnect, from the list
+        assertEquals(MessageStyle.MESSAGE_STYLE_UNSPECIFIED, b.listed()) // bob's view is his own
+        assertFalse(b.pending().any { it.hasMessageStyleChanged() })
+
+        assertEquals(MessageStyle.LIST, b.request(style(channel, MessageStyle.LIST)).conversations.getConversations(0).messageStyle)
+        assertEquals(MessageStyle.BUBBLES, a.listed())
+        assertEquals(Error.Code.NOT_FOUND, c.request(style(channel, MessageStyle.BUBBLES)).error.code) // not a member
+        val unknown = ClientFrame.newBuilder().setSetMessageStyle(SetMessageStyle.newBuilder().setConversationId(channel).setStyleValue(9))
+        assertEquals(Error.Code.INVALID, a.request(unknown).error.code)
+
+        // a rename (shared state) leaves each member's style alone
+        a.request(ClientFrame.newBuilder().setUpdateConversation(UpdateConversation.newBuilder().setConversationId(channel).setTopic("t")))
+        assertEquals(MessageStyle.BUBBLES, a.listed())
     }
 
     @Test

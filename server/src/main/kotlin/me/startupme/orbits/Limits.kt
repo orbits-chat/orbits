@@ -38,7 +38,7 @@ class Limits {
             ClientFrame.OpCase.REDACT, ClientFrame.OpCase.CREATE_CONVERSATION, ClientFrame.OpCase.ADD_MEMBERS,
             ClientFrame.OpCase.REMOVE_MEMBER, ClientFrame.OpCase.UPDATE_CONVERSATION, ClientFrame.OpCase.DELETE_CONVERSATION,
             ClientFrame.OpCase.JOIN_CHANNEL, ClientFrame.OpCase.UPLOAD_KEY_PACKAGES,
-            ClientFrame.OpCase.PUBLISH_IDENTITY_KEY, ClientFrame.OpCase.REQUEST_JOIN -> writes
+            ClientFrame.OpCase.PUBLISH_IDENTITY_KEY, ClientFrame.OpCase.REQUEST_JOIN, ClientFrame.OpCase.SET_MESSAGE_STYLE -> writes
             else -> reads
         }
         if (!bucket.take(userId)) throw rateLimited()

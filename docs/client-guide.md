@@ -277,6 +277,9 @@ them (section 13).
 - "My chat": `CreateConversation{kind: GROUP}` with no name and no `member_ids` returns the caller's self chat
   (`Conversation.self_chat`), one per workspace and e2ee setting. It takes no members, name or archiving.
 - Any conversation may start with `member_ids`: offer initial members when creating public or private channels.
+- Message style is per member and per conversation: show `Conversation.message_style` (unspecified = your default),
+  change it with `SetMessageStyle`, and apply `MessageStyleChanged` from your other devices. Keep it when merging a
+  `ConversationUpdated`, whose viewer fields are not filled in.
 - Joining a workspace: offer a notification preset and save it with `PUT /v1/notification-settings`
   `workspace_defaults{workspace_id: level}` right after the join succeeds: `ALL` (every message), `MENTIONS`
   (mentions and DMs, the default), `DMS_ONLY` (DMs and groups only) or `NOTHING` (mute).

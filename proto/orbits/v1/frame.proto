@@ -46,6 +46,7 @@ message ClientFrame {
     PublishIdentityKey publish_identity_key = 44;
     ListUserDevices list_user_devices = 45;
     RequestJoin request_join = 46;
+    SetMessageStyle set_message_style = 47;
   }
 }
 
@@ -86,6 +87,7 @@ message ServerFrame {
     DeviceRemoved device_removed = 37;
     JoinRequested join_requested = 38;
     ThreadReadState thread_read_state = 39;              // to the reader's own devices
+    MessageStyleChanged message_style_changed = 40;      // to the member's own devices
   }
 }
 
@@ -189,6 +191,18 @@ message ReadState {
   int64 last_read_seq = 3;
   uint32 unread_count = 4; // only in pushes to the reader's own devices: what is still unread after this mark
   uint32 badge = 5;        // only in pushes to the reader's own devices: their badge after this mark (notify.proto)
+}
+
+// Your own message style for a conversation you are in (ORB-50); other members are not affected.
+// Answered with Conversations (your view), and pushed as MessageStyleChanged to all of your devices.
+message SetMessageStyle {
+  int64 conversation_id = 1;
+  MessageStyle style = 2; // MESSAGE_STYLE_UNSPECIFIED returns to the client's default
+}
+
+message MessageStyleChanged {
+  int64 conversation_id = 1;
+  MessageStyle style = 2;
 }
 
 // A thread read with MarkRead.thread_root_seq, pushed to the reader's own devices. The conversation's

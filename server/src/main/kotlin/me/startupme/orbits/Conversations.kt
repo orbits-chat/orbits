@@ -30,6 +30,9 @@ import me.startupme.orbits.proto.v1.ReadState
 import me.startupme.orbits.proto.v1.RemoveMember
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.MessageStyle
+import me.startupme.orbits.proto.v1.MessageStyleChanged
+import me.startupme.orbits.proto.v1.SetMessageStyle
 import me.startupme.orbits.proto.v1.ThreadReadState
 import me.startupme.orbits.proto.v1.UpdateConversation
 import org.jooq.DSLContext
@@ -333,6 +336,20 @@ class Conversations(
         hub.publish(listOf(p.userId), ServerFrame.newBuilder().setThreadReadState(state).build())
     }
 
+    /** ORB-50: the caller's own message style for a conversation; their devices hear about it, nobody else does. */
+    suspend fun setMessageStyle(p: Principal, r: SetMessageStyle): Conversation {
+        if (r.style == MessageStyle.UNRECOGNIZED) throw invalid("unknown message style")
+        val conversation = db.tx { dsl ->
+            val c = requireMember(dsl, r.conversationId, p.userId)
+            dsl.update(MEMBERS).set(MEMBERS.MESSAGE_STYLE, r.styleValue.toShort())
+                .where(MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId)).execute()
+            load(dsl, listOf(c.id), p.userId).single()
+        }
+        val changed = MessageStyleChanged.newBuilder().setConversationId(r.conversationId).setStyle(r.style)
+        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setMessageStyleChanged(changed).build())
+        return conversation
+    }
+
     /** Tells every member about the conversation's current state; returns it as [viewer] sees it. */
     private suspend fun publishUpdated(conversationId: Long, viewer: Long?): Conversation {
         val (members, shared, mine) = db.tx { dsl ->
@@ -412,8 +429,8 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
     val small = ids.filter { (counts[it] ?: 0) <= READ_RECEIPT_MAX_MEMBERS }
     val reads = dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.LAST_READ_SEQ).from(MEMBERS)
         .where(MEMBERS.CONVERSATION_ID.`in`(small)).fetchGroups(MEMBERS.CONVERSATION_ID)
-    val mine = if (viewer == null) emptyMap() else dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ).from(MEMBERS)
-        .where(MEMBERS.CONVERSATION_ID.`in`(ids), MEMBERS.USER_ID.eq(viewer)).fetchMap(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ)
+    val mine = if (viewer == null) emptyMap() else dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ, MEMBERS.MESSAGE_STYLE).from(MEMBERS)
+        .where(MEMBERS.CONVERSATION_ID.`in`(ids), MEMBERS.USER_ID.eq(viewer)).fetchMap(MEMBERS.CONVERSATION_ID)
     val unread = if (viewer == null || !details) emptyMap() else dsl.select(EVENTS.CONVERSATION_ID, DSL.count()).from(EVENTS)
         .join(MEMBERS).on(MEMBERS.CONVERSATION_ID.eq(EVENTS.CONVERSATION_ID), MEMBERS.USER_ID.eq(viewer))
         .where(EVENTS.CONVERSATION_ID.`in`(ids), EVENTS.SEQ.gt(MEMBERS.LAST_READ_SEQ), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(viewer))
@@ -434,7 +451,8 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
             .setTopic(c.topic)
             .setE2Ee(c.e2ee)
             .setLastSeq(c.lastSeq)
-            .setLastReadSeq(mine[c.id] ?: 0)
+            .setLastReadSeq(mine[c.id]?.get(MEMBERS.LAST_READ_SEQ) ?: 0)
+            .setMessageStyleValue(mine[c.id]?.get(MEMBERS.MESSAGE_STYLE)?.toInt() ?: 0)
             .setCreatedAt(c.createdAt)
             .setMlsEpoch(c.mlsEpoch)
             .setMemberCount(counts[c.id] ?: 0)
