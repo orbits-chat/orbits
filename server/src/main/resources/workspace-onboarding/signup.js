@@ -9,7 +9,10 @@ const copy = ({
 document.documentElement.lang = ['ko','ja','de'].includes(lang) ? lang : 'en'
 $('host').textContent = location.host; $('heading').textContent = copy[0]; $('submit').textContent = copy[5]
 for (const [i, label] of [...document.querySelectorAll('label')].entries()) label.textContent = copy[i+1]
-$('invite').value = q.get('invite') || ''; if ($('invite').value) { $('invited').hidden = false; $('invited').textContent = copy[7] }
+$('invite-title').textContent = copy[4]
+const [nameHelp, passwordHelp] = ({ko:['팀원에게 보이는 이름입니다.', '8자 이상 입력하세요.'], ja:['チームに表示される名前です。', '8文字以上で入力してください。'], de:['Diesen Namen sieht dein Team.', 'Verwende mindestens 8 Zeichen.']})[lang] || ['The name your teammates will see.', 'Use at least 8 characters.']
+$('name-help').textContent = nameHelp; $('password-help').textContent = passwordHelp
+$('invite').value = q.get('invite') || ''; if ($('invite').value) { $('invite-option').open = true; $('invited').hidden = false; $('invited').textContent = copy[7] }
 const login = new URL('/', location.origin)
 login.searchParams.set('signin', '1'); login.searchParams.set('lang', document.documentElement.lang)
 for (const key of ['createWorkspace','invite']) if (q.has(key)) login.searchParams.set(key, q.get(key))
