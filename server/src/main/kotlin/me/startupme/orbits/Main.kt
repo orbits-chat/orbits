@@ -8,6 +8,8 @@ import io.ktor.server.http.content.staticResources
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.response.respond
 import io.ktor.server.response.header
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
@@ -98,6 +100,8 @@ fun main() {
                 require(it.startsWith("https://") || it.startsWith("http://")) { "ORBITS_FEEDBACK_URL must be an http(s) URL" }
             },
             feedbackToken = env["ORBITS_FEEDBACK_TOKEN"]?.trim()?.takeIf { it.isNotEmpty() },
+            pwaLatestVersion = env["ORBITS_PWA_LATEST_VERSION"]?.trim()?.takeIf { it.isNotEmpty() },
+            pwaReleaseToken = env["ORBITS_PWA_RELEASE_TOKEN"]?.trim()?.takeIf { it.isNotEmpty() },
         )
         Services(db, storage, settings)
     } else null
@@ -141,13 +145,22 @@ data class Settings(
     val iosFcmApps: Set<String> = emptySet(), // app IDs whose default gateway has been configured for iOS FCM
     val feedbackUrl: String? = null,            // "Send feedback" goes here (Feedback.kt); null = off
     val feedbackToken: String? = null,          // sent to feedbackUrl as a Bearer token
-)
+    val pwaLatestVersion: String? = null,       // fallback until the first authenticated release webhook
+    val pwaReleaseToken: String? = null,        // dedicated Bearer token; null disables webhook writes
+) {
+    init {
+        require(pwaLatestVersion == null || stablePwaVersion.matches(pwaLatestVersion)) {
+            "ORBITS_PWA_LATEST_VERSION must be a stable MAJOR.MINOR.PATCH version"
+        }
+    }
+}
 
 class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher: PushDispatcher? = null, gateway: GatewayClient? = null) {
     val hub = Hub().also { Metrics.connections(it) }
     init { I18n.defaultLocale = settings.defaultLocale }
     val outbox = Outbox(db)
     val feedback = FeedbackService(db, outbox, settings)
+    val pwaRelease = PwaRelease(db, settings)
     val webhooks = Webhooks(db, settings.webhookAllowPrivate, outbox, settings.trustedHosts)
     val vapid = loadVapid(db, settings.vapidSubject)
     private val gatewayClient = gateway ?: settings.pushGateways.takeIf { it.isNotEmpty() }?.let { HttpGatewayClient(it, it.keys.first()) }
@@ -198,6 +211,12 @@ fun Application.orbits(s: Services) {
     monitor.subscribe(io.ktor.server.application.ApplicationStopping) { s.outbox.close() } // unfinished jobs run after restart
     routing {
         get("/health") { call.respondHealth() }
+        get("/v1/pwa/version") {
+            call.response.header("Cache-Control", "no-store")
+            val version = s.pwaRelease.latest()
+            if (version == null) call.respond(HttpStatusCode.NoContent)
+            else call.respondText(version, ContentType.Text.Plain)
+        }
         if (s.settings.demo) staticResources("/demo", "demo") // protocol demo page, uses only the public API
         // Admin console: static files on the public API only. Strict CSP: no inline code, nothing from elsewhere, never framed.
         staticResources("/i18n", "i18n") // translation catalogs for the web pages (I18n.kt)

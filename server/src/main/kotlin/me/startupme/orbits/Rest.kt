@@ -30,6 +30,7 @@ import me.startupme.orbits.proto.v1.ChangePassword
 import me.startupme.orbits.proto.v1.CreateApp
 import me.startupme.orbits.proto.v1.PasswordResetConfirm
 import me.startupme.orbits.proto.v1.PasswordResetRequest
+import me.startupme.orbits.proto.v1.PwaReleaseAnnouncement
 import me.startupme.orbits.proto.v1.PushRegistration
 import me.startupme.orbits.proto.v1.AddManifestApp
 import me.startupme.orbits.proto.v1.DeleteAccount
@@ -62,6 +63,13 @@ fun Route.restRoutes(s: Services) {
     val auth = s.auth
     val ws = s.workspaces
     val ok = Ok.getDefaultInstance()
+
+    post("/v1/webhooks/pwa-release") {
+        call.rpc(PwaReleaseAnnouncement.newBuilder()) {
+            s.pwaRelease.announce(call.request.header(HttpHeaders.Authorization), it.version)
+            ok
+        }
+    }
 
     // origin.remoteHost is the socket peer, or X-Forwarded-For when ORBITS_TRUST_PROXY is set.
     post("/v1/auth/signup") {

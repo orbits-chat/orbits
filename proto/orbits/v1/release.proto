@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// POST /v1/webhooks/pwa-release -> Ok. Requires the dedicated release webhook Bearer token.
+message PwaReleaseAnnouncement {
+  string version = 1; // stable MAJOR.MINOR.PATCH of the already deployed PWA bundle
+}
