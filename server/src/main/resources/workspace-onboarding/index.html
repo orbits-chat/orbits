@@ -4,15 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Create a workspace · Orbits</title>
+  <link rel="icon" href="/onboarding/workspace/icon-192.png">
   <link rel="stylesheet" href="/onboarding/workspace/onboarding.css">
   <script type="module" src="/onboarding/workspace/onboarding.js"></script>
 </head>
 <body>
   <main>
-    <a id="home" class="brand" href="/">orbits</a>
-    <div class="identity"><img id="photo-preview" alt="" hidden><span id="initials" aria-hidden="true">O</span></div>
-    <p id="server" class="server"></p>
-    <h1 data-copy="title">Create a workspace</h1>
+    <header>
+      <a id="home" class="brand" href="/"><img src="/onboarding/workspace/icon-192.png" width="33" height="33" alt="">orbits</a>
+      <h1 data-copy="title">Create a workspace</h1>
+      <p id="server"></p>
+    </header>
     <noscript>Turn on JavaScript to create a workspace.</noscript>
     <form id="onboarding" hidden>
       <ol id="progress" aria-label="Setup progress">
@@ -26,9 +28,13 @@
         <input id="name" autocomplete="organization" maxlength="80" required>
         <label for="description" data-copy="description">Workspace description (optional)</label>
         <textarea id="description" rows="2" maxlength="500"></textarea>
-        <label for="photo" data-copy="photo">Workspace photo (optional)</label>
-        <input id="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help">
-        <small id="photo-help" data-copy="photoHelp">Choose a JPEG, PNG, or WebP under 10 MB.</small>
+        <label class="photo" for="photo">
+          <input id="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help">
+          <span class="identity"><img id="photo-preview" alt="" hidden><span id="initials" aria-hidden="true">O</span></span>
+          <span><span class="upload" data-copy="photo">Workspace photo (optional)</span>
+            <small id="photo-help" data-copy="photoHelp">Choose a JPEG, PNG, or WebP under 10 MB.</small>
+          </span>
+        </label>
         <button id="remove-photo" type="button" class="text" data-copy="removePhoto" hidden>Remove photo</button>
       </fieldset>
       <fieldset data-step="1" hidden>

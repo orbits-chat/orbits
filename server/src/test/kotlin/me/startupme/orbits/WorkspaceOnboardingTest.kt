@@ -19,7 +19,10 @@ class WorkspaceOnboardingTest {
         assertEquals(200, page.status.value)
         assertEquals("no-store", page.headers["Cache-Control"])
         assertTrue(page.bodyAsText().contains("id=\"onboarding\""))
-        assertEquals(200, client.get("/onboarding/workspace/onboarding.js").status.value)
+        assertTrue(page.headers["Content-Security-Policy"]!!.contains("font-src 'self'"))
+        for (asset in listOf("onboarding.js", "onboarding.css", "icon-192.png", "manrope-latin.woff2", "orbit.svg")) {
+            assertEquals(200, client.get("/onboarding/workspace/$asset").status.value, asset)
+        }
 
         val admin = signup("admin")
         val other = signup("other")

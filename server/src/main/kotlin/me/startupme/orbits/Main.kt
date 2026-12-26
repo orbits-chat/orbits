@@ -231,7 +231,7 @@ fun Application.orbits(s: Services) {
         staticResources("/onboarding/workspace", "workspace-onboarding") {
             modify { _, call ->
                 call.response.header("Cache-Control", "no-store")
-                call.response.header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                call.response.header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
                 call.response.header("X-Content-Type-Options", "nosniff")
                 call.response.header("Referrer-Policy", "no-referrer")
             }
