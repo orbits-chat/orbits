@@ -64,6 +64,24 @@ class ConversationTest {
     private fun history(conv: Long) = ClientFrame.newBuilder().setGetHistory(GetHistory.newBuilder().setConversationId(conv).setLimit(200))
 
     @Test
+    fun `initial members see the description in the first channel update`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        for (kind in listOf(Conversation.Kind.CHANNEL, Conversation.Kind.GROUP)) {
+            val frame = create(t, kind, "launch", listOf(t["bob"].user.id))
+            frame.createConversationBuilder.topic = "x".repeat(251)
+            assertEquals(Error.Code.INVALID, a.request(frame).error.code)
+            frame.createConversationBuilder.topic = "  Release planning  "
+            val channel = a.request(frame).conversations.getConversations(0)
+            assertEquals("Release planning", channel.topic)
+            val pushed = b.push(ServerFrame.BodyCase.CONVERSATION_UPDATED).conversationUpdated.conversation
+            assertEquals(channel.id, pushed.id)
+            assertEquals(channel.topic, pushed.topic)
+        }
+    }
+
+    @Test
     fun `add, leave and remove members with membership events`() = orbitsTest {
         val t = team("alice", "bob", "carol", "dave")
         val (a, _) = connect(t["alice"].token)

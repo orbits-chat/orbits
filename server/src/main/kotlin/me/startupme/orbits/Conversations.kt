@@ -54,6 +54,7 @@ class Conversations(
         }
         if (others.size >= MAX_MEMBERS) throw invalid("too many members")
         validateName(r.name)
+        validateTopic(r.topic)
         val members = (others + p.userId).sorted()
 
         val selfChat = r.kind == Conversation.Kind.GROUP && others.isEmpty() && r.name.isBlank()
@@ -85,6 +86,7 @@ class Conversations(
                 .set(CONVERSATIONS.WORKSPACE_ID, r.workspaceId)
                 .set(CONVERSATIONS.KIND, r.kind.number.toShort())
                 .set(CONVERSATIONS.NAME, r.name.trim())
+                .set(CONVERSATIONS.TOPIC, r.topic.trim())
                 .set(CONVERSATIONS.E2EE, r.e2Ee)
                 .set(CONVERSATIONS.CREATED_AT, now)
                 .set(CONVERSATIONS.LAST_ACTIVITY_AT, now)
@@ -220,7 +222,7 @@ class Conversations(
     }
 
     suspend fun update(p: Principal, r: UpdateConversation): Conversation {
-        if (r.hasTopic() && r.topic.length > 250) throw invalid("topic is too long")
+        if (r.hasTopic()) validateTopic(r.topic)
         if (r.hasName()) validateName(r.name)
         db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, p.userId)
@@ -362,6 +364,10 @@ class Conversations(
 
     private fun updated(c: Conversation) = ServerFrame.newBuilder().setConversationUpdated(ConversationUpdated.newBuilder().setConversation(c)).build()
     private fun removed(id: Long) = ServerFrame.newBuilder().setConversationRemoved(ConversationRemoved.newBuilder().setConversationId(id)).build()
+
+    private fun validateTopic(topic: String) {
+        if (topic.length > 250) throw invalid("topic is too long")
+    }
 
     private fun validateName(name: String) {
         if (name.length > 80) throw invalid("name is too long")

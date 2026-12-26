@@ -271,6 +271,7 @@ message CreateConversation {
   repeated int64 member_ids = 3; // must be members of the workspace
   bool e2ee = 4;
   int64 workspace_id = 5;        // CHANNEL needs channels:create (D10)
+  string topic = 6;              // initial channel description, same limit as UpdateConversation.topic
 }
 
 // Your conversations, most recently active first, with your unread_count and a last_message preview.
