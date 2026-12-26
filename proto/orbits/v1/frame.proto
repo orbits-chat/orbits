@@ -239,7 +239,7 @@ enum PresenceStatus {
   OFFLINE = 3;
 }
 
-// ONLINE or AWAY. Without sessions a user is OFFLINE; the manual AWAY ends with the last session.
+// ONLINE or AWAY for this WebSocket. Any ONLINE session wins; without sessions the user is OFFLINE.
 message SetPresence {
   PresenceStatus status = 1;
 }

@@ -289,8 +289,8 @@ them (section 13).
 - **Typing:** `Typing{conversation_id, kind: TYPING, thread_root_seq}` with `req_id 0`, at most every ~3 s while the
   user types. Send `STOPPED` when they send or clear the box. Received typing expires after 6 s without a repeat.
   Agents also send `THINKING`, `TOOL_USE` and `UPLOADING`.
-- **Presence:** `SetPresence{ONLINE}` when the app is in use, **`AWAY` after about 2 minutes without input or when
-  the window loses focus or the app goes to the background**. This matters for notifications: the server does not
+- **Presence:** send `SetPresence{ONLINE}` on the WebSocket while focused and visible, even when reading without input.
+  Send `AWAY` on blur or background. Any online session wins across devices. The server does not
   push to a user who is connected and ONLINE (notifications.md 2.1). A client that never sets AWAY keeps its user
   from getting pushes on their phone.
 - Presence is a subscription: `SubscribePresence{user_ids}` (at most 500) replaces the set this connection gets
@@ -451,7 +451,7 @@ Do not poll. Everything that changes is pushed on the socket.
 2. WebSocket with `Auth`, reconnect and backoff, request map, `ListConversations` sidebar.
 3. Timeline: `GetHistory`, live events, folding (section 7), `Sync` after reconnect, gap detection.
 4. Sending with an outbox and idempotent retry; edits, deletes, reactions, replies, threads.
-5. Read marks, unread badges, typing, presence (with AWAY on idle).
+5. Read marks, unread badges, typing, presence (with AWAY on background).
 6. Members, profiles, mention autocomplete, channels browse/join, conversation management.
 7. Attachments (upload, thumbnails, download cache).
 8. Push notifications with keys, settings screen; search.

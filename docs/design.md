@@ -66,7 +66,7 @@ No DI framework: plain constructor injection.
 
 - Typing, presence and agent "thinking" are ephemeral: fanned out to currently connected members only.
 - Typing goes to the conversation's other members. The server drops a device's repeats within 2.5s per conversation; clients expire it after 6s.
-- Presence is **subscription-based**: a connection subscribes to up to 500 users who share a workspace with it and gets their changes. A connect does not broadcast to a whole 10k-member workspace. Status: OFFLINE without sessions, else ONLINE or a manual AWAY.
+- Presence is **subscription-based**: a connection subscribes to up to 500 users who share a workspace with it and gets their changes. A connect does not broadcast to a whole 10k-member workspace. Status: OFFLINE without sessions, ONLINE if any session is active, otherwise AWAY.
 - **Read state** is one watermark per (user, conversation): `last_read_seq`. It is stored, but as a single row per (user, conversation), never per message. Read receipts (other members' watermarks, as `ReadState` pushes and `Conversation.member_last_read_seq`) exist only in conversations of up to 50 members; the reader's own devices always get them. Broadcasting in a big channel is O(members²): the load test measured 3.1M pushes in 30s for one 1,000-member channel.
 
 ## D6. Attachments are uploaded out of band

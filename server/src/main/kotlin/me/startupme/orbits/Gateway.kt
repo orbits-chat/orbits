@@ -148,7 +148,7 @@ class Gateway(
                     out.ok = Ok.getDefaultInstance()
                 }
                 ClientFrame.OpCase.SET_PRESENCE -> {
-                    ephemeral.setPresence(p, f.setPresence)
+                    ephemeral.setPresence(session, f.setPresence)
                     out.ok = Ok.getDefaultInstance()
                 }
                 ClientFrame.OpCase.SUBSCRIBE_PRESENCE -> out.presences = ephemeral.subscribe(session, f.subscribePresence)

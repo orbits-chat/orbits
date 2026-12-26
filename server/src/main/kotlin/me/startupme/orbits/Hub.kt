@@ -13,6 +13,7 @@ class Session(val principal: Principal) {
 
     /** Users whose presence this connection is subscribed to. Guarded by the Hub. */
     internal var watching: Set<Long> = emptySet()
+    @Volatile internal var away = false
 
     /** Why the server ends this connection; the writer closes the socket with it. */
     @Volatile var closeReason: CloseReason? = null
@@ -37,7 +38,6 @@ class Session(val principal: Principal) {
 class Hub {
     private val byUser = ConcurrentHashMap<Long, MutableSet<Session>>()
     private val watchers = ConcurrentHashMap<Long, MutableSet<Session>>() // watched user -> subscribed sessions
-    private val away = ConcurrentHashMap.newKeySet<Long>()
     private val presenceLock = Any()
 
     fun add(s: Session) = presenceChange(s.principal.userId) {
@@ -47,7 +47,6 @@ class Hub {
     fun remove(s: Session) = presenceChange(s.principal.userId) {
         val userId = s.principal.userId
         byUser.computeIfPresent(userId) { _, set -> set.remove(s); set.ifEmpty { null } }
-        if (byUser[userId] == null) away.remove(userId)
         s.watching.forEach { unwatch(it, s) }
         s.watching = emptySet()
     }
@@ -67,8 +66,8 @@ class Hub {
         byUser[userId]?.forEach { if (which(it.principal)) it.close(reason) }
     }
 
-    fun setAway(userId: Long, isAway: Boolean) = presenceChange(userId) {
-        if (isAway) away.add(userId) else away.remove(userId)
+    fun setAway(session: Session, isAway: Boolean) = presenceChange(session.principal.userId) {
+        session.away = isAway
     }
 
     /** Replaces the session's presence subscription and returns the current status of those users. */
@@ -86,10 +85,9 @@ class Hub {
     /** Connected and not AWAY: they see things live, so no push (docs/notifications.md 2.1). */
     fun isActive(userId: Long) = status(userId) == PresenceStatus.ONLINE
 
-    private fun status(userId: Long) = when {
-        byUser[userId].isNullOrEmpty() -> PresenceStatus.OFFLINE
-        userId in away -> PresenceStatus.AWAY
-        else -> PresenceStatus.ONLINE
+    private fun status(userId: Long): PresenceStatus {
+        val sessions = byUser[userId] ?: return PresenceStatus.OFFLINE
+        return if (sessions.any { !it.away }) PresenceStatus.ONLINE else PresenceStatus.AWAY
     }
 
     private fun presence(userId: Long) = Presence.newBuilder().setUserId(userId).setStatus(status(userId)).build()

@@ -179,8 +179,16 @@ class MessengerTest {
 
         val (b, _) = connect(t["bob"].token)
         assertEquals(PresenceStatus.ONLINE, a.push(ServerFrame.BodyCase.PRESENCE).presence.status)
-        b.request(ClientFrame.newBuilder().setSetPresence(SetPresence.newBuilder().setStatus(PresenceStatus.AWAY)))
+        val (second, _) = connect(t["bob"].token)
+        val away = ClientFrame.newBuilder().setSetPresence(SetPresence.newBuilder().setStatus(PresenceStatus.AWAY))
+        b.request(away)
+        assertEquals(PresenceStatus.ONLINE, a.request(subscribe(listOf(t["bob"].user.id))).presences.presencesList.single().status)
+        second.close()
         assertEquals(PresenceStatus.AWAY, a.push(ServerFrame.BodyCase.PRESENCE).presence.status)
+        b.request(ClientFrame.newBuilder().setSetPresence(SetPresence.newBuilder().setStatus(PresenceStatus.ONLINE)))
+        assertEquals(PresenceStatus.ONLINE, a.push(ServerFrame.BodyCase.PRESENCE).presence.status)
+        b.close()
+        assertEquals(PresenceStatus.OFFLINE, a.push(ServerFrame.BodyCase.PRESENCE).presence.status)
     }
 
     private suspend fun ApplicationTestBuilder.otherWorkspace(token: String) =

@@ -29,9 +29,9 @@ class Ephemeral(private val db: Db, private val hub: Hub) {
         hub.publish(others, ServerFrame.newBuilder().setTyping(r.toBuilder().setUserId(p.userId)).build())
     }
 
-    fun setPresence(p: Principal, r: SetPresence) = when (r.status) {
-        PresenceStatus.ONLINE -> hub.setAway(p.userId, false)
-        PresenceStatus.AWAY -> hub.setAway(p.userId, true)
+    fun setPresence(session: Session, r: SetPresence) = when (r.status) {
+        PresenceStatus.ONLINE -> hub.setAway(session, false)
+        PresenceStatus.AWAY -> hub.setAway(session, true)
         else -> throw invalid("status must be ONLINE or AWAY")
     }
 
