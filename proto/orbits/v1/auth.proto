@@ -20,6 +20,7 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   PUT    /v1/me/password                               ChangePassword  -> Ok   (signs out your other devices)
 //   POST   /v1/me/email/verification                                     -> Ok   (sends the verification mail again)
 //   DELETE /v1/me                                        DeleteAccount   -> Ok   (admin.proto)
+//   GET    /v1/auth/policy                    no auth                  -> ServerPolicy (public email signup/login)
 //   GET    /v1/auth/verify-email?token=    (no auth, the link in the mail) -> an HTML page
 //   POST   /v1/auth/password-reset         (no auth) PasswordResetRequest -> Ok (always, so it reveals no accounts)
 //   POST   /v1/auth/password-reset/confirm (no auth) PasswordResetConfirm -> Ok (signs out every device)
@@ -63,8 +64,8 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 
 // Allowed for the first account, with a valid invite, or when the server allows open signup.
 message SignupRequest {
-  string handle = 1;       // [a-z0-9_.-]{2,32}, unique per server
-  string display_name = 2;
+  string handle = 1;       // [a-z0-9_.-]{2,32}, unique per server; omit on public servers for an assigned handle
+  string display_name = 2; // required on public servers; need not be unique
   string password = 3;     // 8..256 chars
   string device_name = 4;
   string email = 5;        // required, unique per server
@@ -74,7 +75,7 @@ message SignupRequest {
 
 // Every login creates a new device.
 message LoginRequest {
-  string handle = 1;
+  string handle = 1;       // handle on all servers, or email on public servers
   string password = 2;
   string device_name = 3;
 }

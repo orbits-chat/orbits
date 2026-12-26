@@ -88,9 +88,9 @@ suspend fun <B : Message.Builder> HttpResponse.parse(builder: B): B {
     return builder.also { jsonParser.merge(text, it) }
 }
 
-suspend fun ApplicationTestBuilder.signupRaw(handle: String, invite: String = "", email: String = "$handle@example.com") =
+suspend fun ApplicationTestBuilder.signupRaw(handle: String, invite: String = "", email: String = "$handle@example.com", displayName: String = "") =
     rest(HttpMethod.Post, "/v1/auth/signup", body = SignupRequest.newBuilder()
-        .setHandle(handle).setEmail(email).setPassword(PASSWORD).setDeviceName("test").setInviteCode(invite).build())
+        .setHandle(handle).setDisplayName(displayName).setEmail(email).setPassword(PASSWORD).setDeviceName("test").setInviteCode(invite).build())
 
 suspend fun ApplicationTestBuilder.signup(handle: String, invite: String = ""): AuthResult =
     signupRaw(handle, invite).parse(AuthResult.newBuilder()).build()

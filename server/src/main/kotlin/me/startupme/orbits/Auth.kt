@@ -45,9 +45,9 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
 
     suspend fun signup(r: SignupRequest, ip: String): AuthResult {
         if (!signupsPerIp.hit(ip)) throw rateLimited()
-        val handle = r.handle.lowercase()
+        val requestedHandle = r.handle.lowercase()
         val email = r.email.trim().lowercase()
-        if (!HANDLE.matches(handle)) throw invalid("handle must match ${HANDLE.pattern}")
+        if (requestedHandle.isNotEmpty() && !HANDLE.matches(requestedHandle)) throw invalid("handle must match ${HANDLE.pattern}")
         if (email.length > 254 || !EMAIL.matches(email)) throw invalid("email is invalid")
         validatePassword(r.password)
         if (r.displayName.length > 64) throw invalid("display_name is too long")
@@ -55,13 +55,20 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         var joined: Long? = null
         try {
             return db.tx { dsl ->
+                val publicServer = isPublicServer(dsl)
+                val displayName = if (publicServer) r.displayName.trim() else r.displayName
+                if (publicServer && displayName.isEmpty()) throw invalid("display_name is required")
+                val handle = requestedHandle.ifEmpty {
+                    if (!publicServer) throw invalid("handle is required")
+                    "u_" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+                }
                 val first = dsl.fetchCount(USERS) == 0
                 val workspaceId = r.inviteCode.takeIf { it.isNotEmpty() }?.let { consumeInvite(dsl, it) }
                 if (!first && !settings.openSignup && workspaceId == null) throw forbidden("signup requires an invite")
                 val user = dsl.insertInto(USERS)
                     .set(USERS.HANDLE, handle)
                     .set(USERS.EMAIL, email)
-                    .set(USERS.DISPLAY_NAME, r.displayName.ifBlank { handle })
+                    .set(USERS.DISPLAY_NAME, displayName.ifBlank { handle })
                     .set(USERS.PASSWORD_HASH, hash)
                     .set(USERS.LOCALE, I18n.supported(r.locale))
                     .set(USERS.CREATED_AT, now())
@@ -80,9 +87,14 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
     }
 
     suspend fun login(r: LoginRequest, ip: String): AuthResult {
-        val handle = r.handle.lowercase()
-        if (!loginsPerIp.hit(ip) || loginFailuresPerHandle.blocked(handle)) throw rateLimited()
-        val user = db.tx { it.selectFrom(USERS).where(USERS.HANDLE.eq(handle)).fetchOne() }
+        val identifier = r.handle.trim().lowercase()
+        if (!loginsPerIp.hit(ip)) throw rateLimited()
+        val user = db.tx { dsl ->
+            val field = if ('@' in identifier && isPublicServer(dsl)) USERS.EMAIL else USERS.HANDLE
+            dsl.selectFrom(USERS).where(field.eq(identifier)).fetchOne()
+        }
+        val handle = user?.handle ?: identifier
+        if (loginFailuresPerHandle.blocked(handle)) throw rateLimited()
         // Verify against a dummy hash for unknown users so timing does not reveal which handles exist.
         val ok = withContext(Dispatchers.Default) { Passwords.verify(r.password, user?.passwordHash ?: DUMMY_HASH) }
         if (user == null || !ok) {

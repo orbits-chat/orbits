@@ -73,6 +73,7 @@ fun Route.restRoutes(s: Services) {
     }
 
     // origin.remoteHost is the socket peer, or X-Forwarded-For when ORBITS_TRUST_PROXY is set.
+    get("/v1/auth/policy") { call.rpc { s.db.tx { ServerPolicy.newBuilder().setPublicServer(isPublicServer(it)).build() } } }
     post("/v1/auth/signup") {
         call.rpc(SignupRequest.newBuilder()) {
             if (it.locale.isEmpty()) I18n.fromAcceptLanguage(call.request.headers[HttpHeaders.AcceptLanguage])?.let(it::setLocale)
