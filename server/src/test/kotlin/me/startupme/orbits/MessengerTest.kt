@@ -181,6 +181,8 @@ class MessengerTest {
         assertEquals(PresenceStatus.ONLINE, a.push(ServerFrame.BodyCase.PRESENCE).presence.status)
         val (second, _) = connect(t["bob"].token)
         val away = ClientFrame.newBuilder().setSetPresence(SetPresence.newBuilder().setStatus(PresenceStatus.AWAY))
+        val detached = rest(HttpMethod.Post, "/v1/rpc", t["bob"].token, away.build()).parse(ServerFrame.newBuilder())
+        assertTrue(detached.hasError())
         b.request(away)
         assertEquals(PresenceStatus.ONLINE, a.request(subscribe(listOf(t["bob"].user.id))).presences.presencesList.single().status)
         second.close()

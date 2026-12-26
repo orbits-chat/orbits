@@ -205,7 +205,7 @@ class Gateway(
     private companion object {
         val AUTH_TIMEOUT = 10.seconds
         val CONNECTION_OPS = setOf(
-            ClientFrame.OpCase.AUTH, ClientFrame.OpCase.SUBSCRIBE_PRESENCE,
+            ClientFrame.OpCase.AUTH, ClientFrame.OpCase.SET_PRESENCE, ClientFrame.OpCase.SUBSCRIBE_PRESENCE,
             ClientFrame.OpCase.STREAM_START, ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.STREAM_END,
         )
     }
