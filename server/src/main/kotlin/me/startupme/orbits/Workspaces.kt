@@ -7,6 +7,8 @@ import me.startupme.orbits.db.Tables.CONVERSATIONS
 import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
 import me.startupme.orbits.db.Tables.OAUTH_CODES
 import me.startupme.orbits.db.Tables.INVITES
+import me.startupme.orbits.db.Tables.SESSIONS
+import me.startupme.orbits.db.Tables.WORKSPACE_ONBOARDING_GRANTS as GRANTS
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACES
@@ -38,25 +40,54 @@ import javax.imageio.stream.MemoryCacheImageInputStream
 class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService, private val mailer: Mailer) {
     private val invitesMailedPerUser = RateLimiter(max = 50, windowMillis = 3_600_000)
 
-    suspend fun create(p: Principal, r: CreateWorkspace): Workspace {
+    suspend fun create(p: Principal, r: CreateWorkspace): Workspace = db.tx { create(it, p, r) }
+
+    private fun create(dsl: DSLContext, p: Principal, r: CreateWorkspace): Workspace {
+        if (!settings.openWorkspaceCreation) requireServerAdmin(dsl, p.userId)
         val name = r.name.trim()
         if (name.isEmpty() || name.length > 80) throw invalid("name must be 1 to 80 characters")
         val description = description(r.description)
         if (r.openJoin && !r.listed) throw invalid("open participation requires a listed workspace")
-        return db.tx { dsl ->
-            if (!settings.openWorkspaceCreation) requireServerAdmin(dsl, p.userId)
-            val ws = dsl.insertInto(WORKSPACES)
-                .set(WORKSPACES.NAME, name)
-                .set(WORKSPACES.DESCRIPTION, description)
-                .set(WORKSPACES.LISTED, r.listed)
-                .set(WORKSPACES.OPEN_JOIN, r.openJoin)
-                .set(WORKSPACES.AVATAR, avatar(r.avatarJpeg))
-                .set(WORKSPACES.CREATED_BY, p.userId)
-                .set(WORKSPACES.CREATED_AT, now())
-                .returning().fetchOne()!!
-            joinWorkspace(dsl, ws.id, p.userId, Scopes.ADMIN_PRESET)
-            ws.toProto(Scopes.ADMIN_PRESET)
+        val emails = inviteEmails(r.inviteEmailsList)
+        val ws = dsl.insertInto(WORKSPACES)
+            .set(WORKSPACES.NAME, name)
+            .set(WORKSPACES.DESCRIPTION, description)
+            .set(WORKSPACES.LISTED, r.listed)
+            .set(WORKSPACES.OPEN_JOIN, r.openJoin)
+            .set(WORKSPACES.AVATAR, avatar(r.avatarJpeg))
+            .set(WORKSPACES.CREATED_BY, p.userId)
+            .set(WORKSPACES.CREATED_AT, now())
+            .returning().fetchOne()!!
+        joinWorkspace(dsl, ws.id, p.userId, Scopes.ADMIN_PRESET)
+        if (emails.isNotEmpty()) issueInvite(dsl, p, ws.id, emails, emails.size, DEFAULT_INVITE_SECONDS)
+        return ws.toProto(Scopes.ADMIN_PRESET)
+    }
+
+    suspend fun issueOnboardingGrant(p: Principal, sessionHash: String): String = db.tx { dsl ->
+        if (p.user.isBot) throw forbidden("onboarding requires a user account")
+        if (!settings.openWorkspaceCreation) requireServerAdmin(dsl, p.userId)
+        val grant = Tokens.new()
+        val hash = Tokens.hash(grant)
+        val expires = now() + 20 * 60_000L
+        dsl.select(SESSIONS.TOKEN_HASH).from(SESSIONS).where(SESSIONS.TOKEN_HASH.eq(sessionHash), SESSIONS.DEVICE_ID.eq(p.deviceId))
+            .forShare().fetchOne() ?: throw unauthenticated("session expired")
+        dsl.insertInto(GRANTS, GRANTS.SESSION_HASH, GRANTS.GRANT_HASH, GRANTS.EXPIRES_AT).values(sessionHash, hash, expires)
+            .onConflict(GRANTS.SESSION_HASH).doUpdate()
+            .set(GRANTS.GRANT_HASH, hash).set(GRANTS.EXPIRES_AT, expires).setNull(GRANTS.WORKSPACE_ID).execute()
+        grant
+    }
+
+    suspend fun createFromOnboarding(auth: Auth, grant: String, r: CreateWorkspace): Workspace = db.tx { dsl ->
+        val row = dsl.selectFrom(GRANTS).where(GRANTS.GRANT_HASH.eq(Tokens.hash(grant)))
+            .forNoKeyUpdate().fetchOne()?.takeIf { it.expiresAt > now() } ?: throw unauthenticated("creation session expired")
+        val p = auth.authenticateHash(dsl, row.sessionHash) ?: throw unauthenticated("creation session expired")
+        auth.limits.rest(p.userId)
+        // A retry after a lost response returns the workspace instead of creating it or sending invites again.
+        row.workspaceId?.let { id ->
+            requireWorkspaceReader(dsl, id, p.userId)
+            return@tx dsl.fetchOne(WORKSPACES, WORKSPACES.ID.eq(id))!!.toProto(workspaceScopes(dsl, id, p.userId).orEmpty())
         }
+        create(dsl, p, r).also { row.workspaceId = it.id; row.store() }
     }
 
     suspend fun list(p: Principal): Workspaces = db.tx { dsl ->
@@ -105,38 +136,47 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         if (r.maxUses !in 0..MAX_INVITE_USES) throw invalid("max_uses must be 0 to $MAX_INVITE_USES")
         val expiresIn = if (r.expiresInSeconds == 0) DEFAULT_INVITE_SECONDS else r.expiresInSeconds.toLong()
         if (expiresIn !in 1..MAX_INVITE_SECONDS) throw invalid("expires_in_seconds is out of range")
-        val emails = r.emailsList.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        val emails = inviteEmails(r.emailsList)
+        return db.tx { dsl ->
+            requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_INVITE)
+            issueInvite(dsl, p, workspaceId, emails, r.maxUses, expiresIn)
+        }
+    }
+
+    private fun inviteEmails(input: List<String>): List<String> {
+        val emails = input.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
         if (emails.size > MAX_INVITE_EMAILS) throw invalid("at most $MAX_INVITE_EMAILS emails per invite")
         emails.firstOrNull { it.length > 254 || !EMAIL.matches(it) }?.let { throw invalid("$it is not an email address") }
         if (emails.isNotEmpty() && !mailer.enabled) throw invalid("invites by email need mail on the server")
+        return emails
+    }
+
+    private fun issueInvite(dsl: DSLContext, p: Principal, workspaceId: Long, emails: List<String>, maxUses: Int, expiresIn: Long): Invite {
+        // Counted after the scope check so outsiders cannot use up a member's allowance.
+        if (emails.any { !invitesMailedPerUser.hit(p.userId.toString()) }) throw rateLimited()
         val code = Tokens.new()
         val now = now()
         val expiresAt = now + expiresIn * 1000
-        db.tx { dsl ->
-            requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_INVITE)
-            // Counted after the scope check so outsiders cannot use up a member's allowance.
-            if (emails.any { !invitesMailedPerUser.hit(p.userId.toString()) }) throw rateLimited()
-            dsl.insertInto(INVITES)
-                .set(INVITES.CODE_HASH, Tokens.hash(code))
-                .set(INVITES.WORKSPACE_ID, workspaceId)
-                .set(INVITES.CREATED_BY, p.userId)
-                .set(INVITES.MAX_USES, r.maxUses)
-                .set(INVITES.EXPIRES_AT, expiresAt)
-                .set(INVITES.CREATED_AT, now)
-                .execute()
-            if (emails.isNotEmpty()) {
-                val inviter = dsl.selectFrom(USERS).where(USERS.ID.eq(p.userId)).fetchOne()!!
-                val vars = mapOf(
-                    "link" to "${settings.publicUrl}/?invite=$code",
-                    "workspace" to dsl.select(WORKSPACES.NAME).from(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne(WORKSPACES.NAME)!!,
-                    "inviter" to (inviter.displayName.ifBlank { inviter.handle }),
-                    "expires" to java.time.format.DateTimeFormatter.ISO_LOCAL_DATE.format(java.time.Instant.ofEpochMilli(expiresAt).atZone(java.time.ZoneOffset.UTC)),
-                )
-                // The inviter's language: the recipients have no account yet.
-                emails.forEach { mailer.send(dsl, it, MailTemplates.Kind.INVITE, vars, I18n.localeOf(inviter.locale)) }
-            }
+        dsl.insertInto(INVITES)
+            .set(INVITES.CODE_HASH, Tokens.hash(code))
+            .set(INVITES.WORKSPACE_ID, workspaceId)
+            .set(INVITES.CREATED_BY, p.userId)
+            .set(INVITES.MAX_USES, maxUses)
+            .set(INVITES.EXPIRES_AT, expiresAt)
+            .set(INVITES.CREATED_AT, now)
+            .execute()
+        if (emails.isNotEmpty()) {
+            val inviter = dsl.selectFrom(USERS).where(USERS.ID.eq(p.userId)).fetchOne()!!
+            val vars = mapOf(
+                "link" to "${settings.publicUrl}/?invite=$code",
+                "workspace" to dsl.select(WORKSPACES.NAME).from(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne(WORKSPACES.NAME)!!,
+                "inviter" to (inviter.displayName.ifBlank { inviter.handle }),
+                "expires" to java.time.format.DateTimeFormatter.ISO_LOCAL_DATE.format(java.time.Instant.ofEpochMilli(expiresAt).atZone(java.time.ZoneOffset.UTC)),
+            )
+            // The inviter's language: the recipients have no account yet.
+            emails.forEach { mailer.send(dsl, it, MailTemplates.Kind.INVITE, vars, I18n.localeOf(inviter.locale)) }
         }
-        return Invite.newBuilder().setCode(code).setWorkspaceId(workspaceId).setMaxUses(r.maxUses).setExpiresAt(expiresAt).build()
+        return Invite.newBuilder().setCode(code).setWorkspaceId(workspaceId).setMaxUses(maxUses).setExpiresAt(expiresAt).build()
     }
 
     /** Joins the invite's workspace. Accepting while already a member changes nothing and uses nothing. */

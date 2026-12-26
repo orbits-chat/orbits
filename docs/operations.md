@@ -23,6 +23,10 @@ Every variable is listed in [configuration.md](configuration.md).
   proxy must pass the `Host` header through unchanged.
 - Only those two entry points need to be public. Keep PostgreSQL closed, and keep 8333 closed except through the proxy.
 - `ORBITS_PUBLIC_URL` must be the public URL: links in mails point there.
+- Serve `/onboarding/workspace/` and its assets from the server. If a reverse proxy also hosts the PWA, route this path
+  to the server instead of the PWA's `index.html` (the included PWA nginx config does this). Browser entry links should
+  use the PWA origin so sign-in and the workspace it creates can share the same session. Native apps load the page on
+  their configured API origin. Workspace creation follows the server's policy; initial email invitations require mail.
 
 ## Monitoring
 

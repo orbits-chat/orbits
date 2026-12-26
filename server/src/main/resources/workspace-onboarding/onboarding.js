@@ -1,0 +1,178 @@
+const $ = id => document.getElementById(id)
+const params = new URLSearchParams(location.search)
+const embedded = params.get('embedded') === '1'
+let grant = embedded ? location.hash.slice(1) : ''
+if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+const token = embedded ? null : localStorage.getItem('token')
+const language = (params.get('lang') || (!embedded && localStorage.getItem('locale')) || navigator.language).split('-')[0]
+const translations = {
+  ko: {
+    title: '워크스페이스 만들기', basicsStep: '기본 정보', visibilityStep: '공개 범위', invitesStep: '초대', basicsTitle: '워크스페이스 이름을 정하세요',
+    name: '워크스페이스 이름', description: '워크스페이스 소개 (선택)', descriptionLength: '소개는 500바이트 이하로 입력하세요.', photo: '워크스페이스 사진 (선택)', photoHelp: '10MB 미만의 JPEG, PNG, WebP를 선택하세요.', removePhoto: '사진 제거',
+    visibilityTitle: '누가 이 워크스페이스를 찾을 수 있나요?', private: '비공개', privateHelp: '워크스페이스 탐색 목록에 나오지 않으며, 초대로만 참여할 수 있습니다.',
+    listed: '공개 — 이 서버에서만', listedHelp: '이 서버에 로그인한 사용자가 탐색 목록에서 찾을 수 있습니다.', open: '로그인한 사용자가 초대 없이 참여할 수 있게 허용',
+    visibilityHelp: '다른 사람에게 무엇이 보이나요?',
+    directoryHelp: '공개하면 이 서버에 로그인한 사용자에게 워크스페이스 이름·소개·사진이 보입니다. 인터넷 전체에 공개되는 것은 아닙니다.',
+    joiningHelp: '멤버 목록·채널·메시지는 탐색 목록에 표시되지 않습니다. 공개 워크스페이스도 초대 없이 참여하는 옵션을 켜지 않으면 초대가 필요합니다.',
+    invitesTitle: '첫 팀원을 초대하세요', emails: '이메일 주소 (선택)', emailHelp: '쉼표 또는 줄바꿈으로 구분해 최대 20개를 입력하세요. 비워 두고 나중에 초대해도 됩니다.',
+    back: '뒤로', next: '다음', create: '워크스페이스 만들기', signIn: 'Orbits에 로그인',
+    expired: '생성 화면이 만료되었습니다. 앱에서 워크스페이스 만들기를 다시 열어 주세요.', signInAgain: '세션이 만료되었습니다. 다시 로그인하세요.',
+    invalidEmail: '이메일 주소를 확인하세요. 최대 20개까지 입력할 수 있습니다.', invalidPhoto: '10MB 미만의 JPEG, PNG, WebP 이미지를 선택하세요.', failed: '워크스페이스를 만들지 못했습니다. 다시 시도하세요.',
+  },
+  ja: {
+    title: 'ワークスペースを作成', basicsStep: '基本情報', visibilityStep: '公開範囲', invitesStep: '招待', basicsTitle: 'ワークスペースの名前を決める',
+    name: 'ワークスペース名', description: '説明（任意）', descriptionLength: '説明は 500 バイト以内で入力してください。', photo: 'ワークスペースの画像（任意）', photoHelp: '10 MB 未満の JPEG、PNG、WebP を選んでください。', removePhoto: '画像を削除',
+    visibilityTitle: '誰がワークスペースを見つけられますか？', private: '非公開', privateHelp: 'ワークスペースの一覧には表示されず、参加には招待が必要です。',
+    listed: '公開（このサーバー内のみ）', listedHelp: 'このサーバーにログインしたユーザーが一覧で見つけられます。', open: 'ログインしたユーザーは招待なしで参加できる',
+    visibilityHelp: '他のユーザーには何が見えますか？',
+    directoryHelp: '公開すると、このサーバーにログインしたユーザーに名前、説明、画像が表示されます。インターネット全体に公開されるわけではありません。',
+    joiningHelp: 'メンバー一覧、チャンネル、メッセージはワークスペースの一覧には表示されません。公開でも、招待なしの参加を許可しない限り、参加には招待が必要です。',
+    invitesTitle: '最初のメンバーを招待', emails: 'メールアドレス（任意）', emailHelp: '最大 20 件をカンマか改行で区切って入力します。後から招待することもできます。',
+    back: '戻る', next: '次へ', create: 'ワークスペースを作成', signIn: 'Orbits にログイン',
+    expired: '作成画面の有効期限が切れました。アプリから作成画面を開き直してください。', signInAgain: 'セッションの有効期限が切れました。ログインし直してください。',
+    invalidEmail: 'メールアドレスを確認してください。最大 20 件まで入力できます。', invalidPhoto: '10 MB 未満の JPEG、PNG、WebP を選んでください。', failed: '作成できませんでした。もう一度お試しください。',
+  },
+  de: {
+    title: 'Arbeitsbereich erstellen', basicsStep: 'Grundlagen', visibilityStep: 'Sichtbarkeit', invitesStep: 'Einladungen', basicsTitle: 'Gib deinem Arbeitsbereich einen Namen',
+    name: 'Name des Arbeitsbereichs', description: 'Beschreibung (optional)', descriptionLength: 'Die Beschreibung darf höchstens 500 Byte lang sein.', photo: 'Bild des Arbeitsbereichs (optional)', photoHelp: 'Wähle ein JPEG, PNG oder WebP unter 10 MB.', removePhoto: 'Bild entfernen',
+    visibilityTitle: 'Wer kann den Arbeitsbereich finden?', private: 'Privat', privateHelp: 'Nicht im Verzeichnis sichtbar. Der Beitritt ist nur mit einer Einladung möglich.',
+    listed: 'Öffentlich auf diesem Server', listedHelp: 'Personen, die auf diesem Server angemeldet sind, können ihn im Verzeichnis finden.', open: 'Angemeldete Personen dürfen ohne Einladung beitreten',
+    visibilityHelp: 'Was können andere sehen?',
+    directoryHelp: 'Angemeldete Personen auf diesem Server sehen den Namen, die Beschreibung und das Bild. Im offenen Internet ist der Arbeitsbereich nicht sichtbar.',
+    joiningHelp: 'Die Mitgliederliste, Kanäle und Nachrichten stehen nicht im Verzeichnis. Auch bei einem öffentlichen Arbeitsbereich ist eine Einladung nötig, außer du erlaubst den Beitritt ohne Einladung.',
+    invitesTitle: 'Lade die ersten Teammitglieder ein', emails: 'E-Mail-Adressen (optional)', emailHelp: 'Bis zu 20 Adressen, getrennt durch Kommas oder Zeilenumbrüche. Du kannst auch später einladen.',
+    back: 'Zurück', next: 'Weiter', create: 'Arbeitsbereich erstellen', signIn: 'Bei Orbits anmelden',
+    expired: 'Die Sitzung ist abgelaufen. Öffne die Einrichtung in der App erneut.', signInAgain: 'Die Sitzung ist abgelaufen. Melde dich erneut an.',
+    invalidEmail: 'Prüfe die E-Mail-Adressen. Bis zu 20 Adressen sind möglich.', invalidPhoto: 'Wähle ein JPEG, PNG oder WebP unter 10 MB.', failed: 'Der Arbeitsbereich konnte nicht erstellt werden. Versuche es erneut.',
+  },
+}
+const copy = {
+  next: 'Continue', create: 'Create workspace', descriptionLength: 'Use up to 500 bytes for the description.', expired: 'Setup expired. Open Create workspace again in the app.', signInAgain: 'Your session expired. Sign in again.',
+  invalidEmail: 'Check the email addresses. You can add up to 20.', invalidPhoto: 'Choose a JPEG, PNG or WebP image under 10 MB.', failed: 'Could not create the workspace. Try again.',
+  ...translations[language],
+}
+if (translations[language]) {
+  document.documentElement.lang = language
+  document.title = `${copy.title} · Orbits`
+  document.querySelectorAll('[data-copy]').forEach(el => { el.textContent = copy[el.dataset.copy] })
+}
+
+const form = $('onboarding')
+const steps = Array.from(form.querySelectorAll('fieldset'))
+const progress = Array.from($('progress').children)
+const button = $('continue')
+const path = '/onboarding/workspace/'
+const validGrant = value => /^[A-Za-z0-9_-]{43}$/.test(value)
+let step = 0
+let busy = false
+let avatarJpeg = ''
+$('server').textContent = location.host
+if (embedded) $('home').removeAttribute('href')
+
+function error(message) {
+  $('error').textContent = message
+  $('error').hidden = !message
+}
+function show(index) {
+  step = index
+  steps.forEach((el, i) => { el.hidden = el.disabled = i !== index })
+  progress.forEach((el, i) => { if (i === index) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current') })
+  $('back').hidden = index === 0
+  button.textContent = index === 2 ? copy.create : copy.next
+  const legend = steps[index].querySelector('legend')
+  legend.tabIndex = -1
+  legend.focus()
+}
+function setBusy(value) {
+  busy = value
+  for (const id of ['continue', 'back', 'photo', 'remove-photo']) $(id).disabled = value
+}
+$('back').onclick = () => { error(''); show(step - 1) }
+$('name').oninput = () => {
+  $('name').setCustomValidity('')
+  $('initials').textContent = [...$('name').value.trim()].slice(0, 2).join('').toUpperCase() || 'O'
+}
+form.onchange = event => {
+  if (event.target.name !== 'visibility') return
+  const listed = event.target.value === 'listed'
+  $('open-join').hidden = $('open').disabled = !listed
+  if (!listed) $('open').checked = false
+}
+function updatePhoto(value = '') {
+  avatarJpeg = value
+  $('photo-preview').hidden = $('remove-photo').hidden = !value
+  $('initials').hidden = Boolean(value)
+  if (value) $('photo-preview').src = `data:image/jpeg;base64,${value}`
+  else $('photo-preview').removeAttribute('src')
+}
+$('remove-photo').onclick = () => { $('photo').value = ''; updatePhoto(); error('') }
+$('photo').onchange = async () => {
+  const file = $('photo').files[0]
+  if (!file) return
+  error(''); setBusy(true)
+  let url
+  try {
+    if (file.size >= 10 * 1024 * 1024 || !/^image\/(jpeg|png|webp)$/.test(file.type)) throw Error()
+    const image = new Image()
+    url = URL.createObjectURL(file)
+    image.src = url
+    await image.decode()
+    const size = Math.min(image.naturalWidth, image.naturalHeight)
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 96
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 96, 96)
+    ctx.drawImage(image, (image.naturalWidth - size) / 2, (image.naturalHeight - size) / 2, size, size, 0, 0, 96, 96)
+    const jpeg = canvas.toDataURL('image/jpeg', .8).split(',')[1]
+    if (!jpeg || atob(jpeg).length > 16 * 1024) throw Error()
+    updatePhoto(jpeg)
+  } catch { $('photo').value = ''; error(copy.invalidPhoto) }
+  finally { if (url) URL.revokeObjectURL(url); setBusy(false) }
+}
+
+async function post(endpoint, bearer, value) {
+  const response = await fetch(`/v1/workspace-onboarding/${endpoint}`, {
+    method: 'POST', redirect: 'error', cache: 'no-store',
+    headers: { Authorization: `Bearer ${bearer}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(value),
+  })
+  if (response.status === 401) {
+    if (embedded) throw Error(copy.expired)
+    grant = ''
+    if (endpoint === 'grant') { $('sign-in').hidden = false; throw Error(copy.signInAgain) }
+    throw Error(copy.failed)
+  }
+  const result = await response.json()
+  if (!response.ok) throw Error(result.message || copy.failed)
+  return result
+}
+
+form.onsubmit = async event => {
+  event.preventDefault()
+  if (busy) return
+  error('')
+  const name = $('name').value.trim()
+  if (!name) { show(0); $('name').value = ''; $('name').reportValidity(); return }
+  const description = $('description').value.trim()
+  if (new TextEncoder().encode(description).length > 500) { show(0); error(copy.descriptionLength); $('description').focus(); return }
+  if (step < 2) { show(step + 1); return }
+  const inviteEmails = [...new Set($('emails').value.trim().toLowerCase().split(/[,\s]+/).filter(Boolean))]
+  if (inviteEmails.length > 20 || inviteEmails.some(email => email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
+    error(copy.invalidEmail); $('emails').focus(); return
+  }
+  const listed = form.elements.visibility.value === 'listed'
+  setBusy(true)
+  try {
+    if (!grant) grant = await post('grant', token, {})
+    if (!validGrant(grant)) throw Error(copy.failed)
+    const created = await post('complete', grant, { name, description, listed, openJoin: listed && $('open').checked, inviteEmails, avatarJpeg })
+    if (typeof created.id !== 'string' || !/^[1-9]\d*$/.test(created.id)) throw Error(copy.failed)
+    location.replace(embedded ? `${path}?created=${created.id}` : `/?workspace=${created.id}`)
+    return
+  } catch (e) { error(e instanceof TypeError ? copy.failed : e.message || copy.failed) }
+  setBusy(false)
+}
+
+if (!embedded && !token) location.replace('/?createWorkspace=1')
+else if (embedded && !validGrant(grant)) error(copy.expired)
+else { form.hidden = false; show(0) }

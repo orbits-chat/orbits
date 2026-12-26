@@ -2,6 +2,7 @@ package me.startupme.orbits
 
 import com.google.protobuf.InvalidProtocolBufferException
 import com.google.protobuf.Message
+import com.google.protobuf.StringValue
 import com.google.protobuf.util.JsonFormat
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -123,6 +124,17 @@ fun Route.restRoutes(s: Services) {
 
     post("/v1/link-preview") { call.rpc(LinkPreviewRequest.newBuilder()) { s.linkPreviews.get(call.principal(auth), it.build()) } }
     post("/v1/workspaces") { call.rpc(CreateWorkspace.newBuilder()) { ws.create(call.principal(auth), it.build()) } }
+    post("/v1/workspace-onboarding/grant") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc {
+            val principal = call.principal(auth)
+            StringValue.of(ws.issueOnboardingGrant(principal, Tokens.hash(call.bearer())))
+        }
+    }
+    post("/v1/workspace-onboarding/complete") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc(CreateWorkspace.newBuilder()) { ws.createFromOnboarding(auth, call.bearer(), it.build()) }
+    }
     get("/v1/workspaces") { call.rpc { ws.list(call.principal(auth)) } }
     get("/v1/search") {
         val q = call.request.queryParameters
@@ -252,6 +264,10 @@ private suspend fun ApplicationCall.oauthToken(apps: AppService) {
             ContentType.Application.Json, HttpStatusCode.fromValue(e.status))
     }
 }
+
+private fun ApplicationCall.bearer(): String = request.header(HttpHeaders.Authorization)
+    ?.takeIf { it.startsWith("Bearer ") }?.removePrefix("Bearer ")?.trim()?.takeIf { it.length == 43 }
+    ?: throw unauthenticated("missing or invalid token")
 
 private val PROTOBUF = ContentType("application", "x-protobuf")
 private const val MAX_BODY_BYTES = 64L * 1024

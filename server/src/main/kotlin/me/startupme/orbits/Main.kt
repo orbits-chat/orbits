@@ -228,6 +228,14 @@ fun Application.orbits(s: Services) {
         get("/source") { call.respondRedirect(s.settings.sourceUrl) } // AGPL-3.0 section 13
         get("/admin") { call.respondRedirect("/admin/") } // the page loads its files relative to /admin/
         get("/developers") { call.respondRedirect("/admin/#/apps") }
+        staticResources("/onboarding/workspace", "workspace-onboarding") {
+            modify { _, call ->
+                call.response.header("Cache-Control", "no-store")
+                call.response.header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                call.response.header("X-Content-Type-Options", "nosniff")
+                call.response.header("Referrer-Policy", "no-referrer")
+            }
+        }
         staticResources("/admin", "admin") {
             modify { _, call ->
                 call.response.header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")

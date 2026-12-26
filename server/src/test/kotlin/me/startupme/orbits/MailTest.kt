@@ -3,6 +3,7 @@ package me.startupme.orbits
 import com.icegreen.greenmail.util.GreenMail
 import com.icegreen.greenmail.util.GreenMailUtil
 import com.icegreen.greenmail.util.ServerSetupTest
+import com.google.protobuf.StringValue
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
@@ -15,6 +16,9 @@ import me.startupme.orbits.proto.v1.Content
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.CreateConversation
 import me.startupme.orbits.proto.v1.CreateInvite
+import me.startupme.orbits.proto.v1.CreateWorkspace
+import me.startupme.orbits.proto.v1.Workspace
+import me.startupme.orbits.proto.v1.Workspaces
 import me.startupme.orbits.proto.v1.Invite
 import me.startupme.orbits.proto.v1.LoginRequest
 import me.startupme.orbits.proto.v1.Me
@@ -97,6 +101,24 @@ class MailTest {
         assertEquals(400, create(t["admin"].token, (1..21).map { "p$it@example.com" }).status.value)
         assertEquals(403, create(t["bob"].token, listOf("x@example.com")).status.value) // members:invite still applies
         assertTrue(mails(green, "x@example.com").isEmpty())
+    }
+
+    @Test
+    fun `onboarding creates the workspace and mails initial invites exactly once`() = withMail { green ->
+        val owner = signup("owner")
+        val grant = rest(HttpMethod.Post, "/v1/workspace-onboarding/grant", owner.token).parse(StringValue.newBuilder()).value
+        val draft = CreateWorkspace.newBuilder().setName("Design").addAllInviteEmails(listOf(" New@Example.com ", "new@example.com"))
+        val path = "/v1/workspace-onboarding/complete"
+        assertEquals(400, rest(HttpMethod.Post, path, grant, draft.clone().addInviteEmails("invalid").build()).status.value)
+        assertEquals(0, rest(HttpMethod.Get, "/v1/workspaces", owner.token).parse(Workspaces.newBuilder()).workspacesCount)
+        val created = rest(HttpMethod.Post, path, grant, draft.build()).parse(Workspace.newBuilder())
+        assertEquals(created.id, rest(HttpMethod.Post, path, grant, draft.build()).parse(Workspace.newBuilder()).id)
+        assertFalse(created.listed)
+        val mail = mails(green, "new@example.com").single()
+        val invite = Regex("invite=([A-Za-z0-9_-]+)").find(text(mail))!!.groupValues[1]
+        val member = signupRaw("newbie", invite, email = "new@example.com").parse(AuthResult.newBuilder())
+        val joined = rest(HttpMethod.Get, "/v1/workspaces", member.token).parse(Workspaces.newBuilder()).workspacesList.single()
+        assertEquals(created.id, joined.id)
     }
 
     @Test

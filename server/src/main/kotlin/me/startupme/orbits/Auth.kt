@@ -99,21 +99,20 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         return result
     }
 
-    suspend fun authenticate(token: String): Principal? {
-        val tokenHash = Tokens.hash(token)
+    suspend fun authenticate(token: String): Principal? = db.tx { authenticateHash(it, Tokens.hash(token), touch = true) }
+
+    internal fun authenticateHash(dsl: DSLContext, tokenHash: String, touch: Boolean = false): Principal? {
         val now = now()
-        return db.tx { dsl ->
-            val row = dsl.select(USERS.asterisk(), SESSIONS.DEVICE_ID, SESSIONS.LAST_USED_AT)
-                .from(SESSIONS).join(USERS).on(USERS.ID.eq(SESSIONS.USER_ID))
-                .where(SESSIONS.TOKEN_HASH.eq(tokenHash), SESSIONS.LAST_USED_AT.gt(now - idleMillis).or(USERS.IS_BOT.isTrue),
-                    USERS.SUSPENDED_AT.isNull, USERS.DELETED_AT.isNull, USERS.IS_BOT.isFalse.or(DSL.notExists(suspendedAppBot(USERS.ID))))
-                .fetchOne() ?: return@tx null
-            // Hourly granularity keeps authentication from writing on every request.
-            if (row[SESSIONS.LAST_USED_AT] < now - HOUR) {
-                dsl.update(SESSIONS).set(SESSIONS.LAST_USED_AT, now).where(SESSIONS.TOKEN_HASH.eq(tokenHash)).execute()
-            }
-            Principal(row.into(USERS).toProto(), row[SESSIONS.DEVICE_ID])
+        val row = dsl.select(USERS.asterisk(), SESSIONS.DEVICE_ID, SESSIONS.LAST_USED_AT)
+            .from(SESSIONS).join(USERS).on(USERS.ID.eq(SESSIONS.USER_ID))
+            .where(SESSIONS.TOKEN_HASH.eq(tokenHash), SESSIONS.LAST_USED_AT.gt(now - idleMillis).or(USERS.IS_BOT.isTrue),
+                USERS.SUSPENDED_AT.isNull, USERS.DELETED_AT.isNull, USERS.IS_BOT.isFalse.or(DSL.notExists(suspendedAppBot(USERS.ID))))
+            .fetchOne() ?: return null
+        // Hourly granularity keeps authentication from writing on every request.
+        if (touch && row[SESSIONS.LAST_USED_AT] < now - HOUR) {
+            dsl.update(SESSIONS).set(SESSIONS.LAST_USED_AT, now).where(SESSIONS.TOKEN_HASH.eq(tokenHash)).execute()
         }
+        return Principal(row.into(USERS).toProto(), row[SESSIONS.DEVICE_ID])
     }
 
     suspend fun me(p: Principal): Me = db.tx { dsl ->

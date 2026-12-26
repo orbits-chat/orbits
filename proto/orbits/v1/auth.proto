@@ -32,6 +32,9 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   (push registration and notification settings: notify.proto)
 //   PUT    /v1/users/{id}/password             server:admin  SetPassword -> Ok   (also revokes the user's sessions)
 //   PUT    /v1/users/{id}/scopes               server:admin  SetScopes   -> Ok
+//   GET    /onboarding/workspace/                          no auth -> HTML (workspace setup)
+//   POST   /v1/workspace-onboarding/grant     server:admin* -> google.protobuf.StringValue (20-minute scoped bearer)
+//   POST   /v1/workspace-onboarding/complete  scoped bearer CreateWorkspace -> Workspace
 //   POST   /v1/workspaces                      server:admin* CreateWorkspace -> Workspace
 //   GET    /v1/workspaces                                                -> Workspaces (the caller's)
 //   GET    /v1/workspaces/discover?query=&after_id=  signed-in account -> WorkspaceDirectory
@@ -152,6 +155,7 @@ message CreateWorkspace {
   bool listed = 3;
   bool open_join = 4; // requires listed
   bytes avatar_jpeg = 5; // optional, up to 16 KiB and 128 × 128 pixels
+  repeated string invite_emails = 6; // queue initial invitations as part of creation; same limits as CreateInvite
 }
 
 message WorkspaceDirectory {

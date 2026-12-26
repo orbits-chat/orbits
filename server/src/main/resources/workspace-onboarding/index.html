@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create a workspace · Orbits</title>
+  <link rel="stylesheet" href="/onboarding/workspace/onboarding.css">
+  <script type="module" src="/onboarding/workspace/onboarding.js"></script>
+</head>
+<body>
+  <main>
+    <a id="home" class="brand" href="/">orbits</a>
+    <div class="identity"><img id="photo-preview" alt="" hidden><span id="initials" aria-hidden="true">O</span></div>
+    <p id="server" class="server"></p>
+    <h1 data-copy="title">Create a workspace</h1>
+    <noscript>Turn on JavaScript to create a workspace.</noscript>
+    <form id="onboarding" hidden>
+      <ol id="progress" aria-label="Setup progress">
+        <li aria-current="step" data-copy="basicsStep">Basics</li>
+        <li data-copy="visibilityStep">Visibility</li>
+        <li data-copy="invitesStep">Invites</li>
+      </ol>
+      <fieldset data-step="0">
+        <legend data-copy="basicsTitle">Name your workspace</legend>
+        <label for="name" data-copy="name">Workspace name</label>
+        <input id="name" autocomplete="organization" maxlength="80" required>
+        <label for="description" data-copy="description">Workspace description (optional)</label>
+        <textarea id="description" rows="2" maxlength="500"></textarea>
+        <label for="photo" data-copy="photo">Workspace photo (optional)</label>
+        <input id="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help">
+        <small id="photo-help" data-copy="photoHelp">Choose a JPEG, PNG, or WebP under 10 MB.</small>
+        <button id="remove-photo" type="button" class="text" data-copy="removePhoto" hidden>Remove photo</button>
+      </fieldset>
+      <fieldset data-step="1" hidden>
+        <legend data-copy="visibilityTitle">Who can find your workspace?</legend>
+        <label class="choice"><input type="radio" name="visibility" value="private" checked><span><strong data-copy="private">Private</strong><small data-copy="privateHelp">Hidden from the workspace directory. People need an invite to join.</small></span></label>
+        <label class="choice"><input type="radio" name="visibility" value="listed"><span><strong data-copy="listed">Public on this server</strong><small data-copy="listedHelp">People signed in to this server can find it in the workspace directory.</small></span></label>
+        <label id="open-join" class="choice" hidden><input id="open" type="checkbox" disabled><span data-copy="open">Let signed-in users join without an invite</span></label>
+        <details class="visibility-help">
+          <summary data-copy="visibilityHelp">What can other people see?</summary>
+          <p data-copy="directoryHelp">Public means that people signed in to this server can see the workspace name, description, and photo. It does not make the workspace visible on the open web.</p>
+          <p data-copy="joiningHelp">The directory never shows the member list, channels, or messages. Even a public workspace requires an invite unless you allow people to join without one.</p>
+        </details>
+      </fieldset>
+      <fieldset data-step="2" hidden>
+        <legend data-copy="invitesTitle">Invite your first teammates</legend>
+        <label for="emails" data-copy="emails">Email addresses (optional)</label>
+        <textarea id="emails" rows="4" maxlength="5200" aria-describedby="email-help" inputmode="email" spellcheck="false" placeholder="team@example.com"></textarea>
+        <small id="email-help" data-copy="emailHelp">Add up to 20 addresses, separated by commas or new lines. Or leave this blank and invite people later.</small>
+      </fieldset>
+      <div class="actions">
+        <button id="back" type="button" class="secondary" data-copy="back" hidden>Back</button>
+        <button id="continue" type="submit" data-copy="next">Continue</button>
+      </div>
+    </form>
+    <p id="error" role="alert" hidden></p>
+    <a id="sign-in" class="resume" href="/?createWorkspace=1" data-copy="signIn" hidden>Sign in to Orbits</a>
+  </main>
+</body>
+</html>
