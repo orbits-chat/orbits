@@ -1,5 +1,6 @@
 package me.startupme.orbits
 
+import com.google.protobuf.util.JsonFormat
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
@@ -9,6 +10,7 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.request.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.header
 import io.ktor.server.response.respondRedirect
@@ -213,9 +215,12 @@ fun Application.orbits(s: Services) {
         get("/health") { call.respondHealth() }
         get("/v1/pwa/version") {
             call.response.header("Cache-Control", "no-store")
-            val version = s.pwaRelease.latest()
-            if (version == null) call.respond(HttpStatusCode.NoContent)
-            else call.respondText(version, ContentType.Text.Plain)
+            call.response.header("Vary", "Accept")
+            val release = s.pwaRelease.latest()
+            if (release == null) call.respond(HttpStatusCode.NoContent)
+            else if (call.request.header("Accept")?.contains("application/json") == true) {
+                call.respondText(JsonFormat.printer().print(release), ContentType.Application.Json)
+            } else call.respondText(release.version, ContentType.Text.Plain)
         }
         if (s.settings.demo) staticResources("/demo", "demo") // protocol demo page, uses only the public API
         // Admin console: static files on the public API only. Strict CSP: no inline code, nothing from elsewhere, never framed.

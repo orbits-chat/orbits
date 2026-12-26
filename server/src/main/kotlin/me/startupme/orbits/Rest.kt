@@ -66,7 +66,7 @@ fun Route.restRoutes(s: Services) {
 
     post("/v1/webhooks/pwa-release") {
         call.rpc(PwaReleaseAnnouncement.newBuilder()) {
-            s.pwaRelease.announce(call.request.header(HttpHeaders.Authorization), it.version)
+            s.pwaRelease.announce(call.request.header(HttpHeaders.Authorization), it.build())
             ok
         }
     }

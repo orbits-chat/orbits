@@ -9,4 +9,5 @@ option java_multiple_files = true;
 // POST /v1/webhooks/pwa-release -> Ok. Requires the dedicated release webhook Bearer token.
 message PwaReleaseAnnouncement {
   string version = 1; // stable MAJOR.MINOR.PATCH of the already deployed PWA bundle
+  string notes = 2;   // optional public plain text, at most 500 UTF-16 code units
 }
