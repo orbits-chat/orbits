@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign up · Orbits</title><link rel="stylesheet" href="onboarding.css"><script type="module" src="signup.js"></script></head>
+<body><main><header><span class="brand">orbits</span><h1 id="heading">Create an account</h1><p id="host"></p></header>
+<form id="signup"><label for="name">Display name</label><input id="name" required maxlength="64" pattern=".*\S.*" autocomplete="name"><label for="email">Email</label><input id="email" required type="email" maxlength="254" autocomplete="email"><label for="password">Password</label><input id="password" required type="password" minlength="8" autocomplete="new-password"><label for="invite">Invite code (optional)</label><input id="invite" autocomplete="off"><p id="invited" hidden></p><button id="submit">Sign up</button></form>
+<p id="message" role="status"></p><a id="login" href="/?signin=1">Already registered? Sign in</a></main></body></html>

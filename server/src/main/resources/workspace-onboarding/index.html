@@ -16,6 +16,14 @@
       <p id="server"></p>
     </header>
     <noscript>Turn on JavaScript to create a workspace.</noscript>
+    <form id="verify" hidden>
+      <label for="code" id="code-label">Email verification code</label>
+      <input id="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+      <p id="code-help" role="status"></p>
+      <button id="confirm-code" type="submit">Verify and continue</button>
+      <button id="send-code" type="button">Resend code</button>
+    </form>
+    <button id="retry-start" type="button" hidden>Retry</button>
     <form id="onboarding" hidden>
       <ol id="progress" aria-label="Setup progress">
         <li aria-current="step" data-copy="basicsStep">Basics</li>

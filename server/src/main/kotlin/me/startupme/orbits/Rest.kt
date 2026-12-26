@@ -74,6 +74,7 @@ fun Route.restRoutes(s: Services) {
 
     // origin.remoteHost is the socket peer, or X-Forwarded-For when ORBITS_TRUST_PROXY is set.
     get("/v1/auth/policy") { call.rpc { s.db.tx { ServerPolicy.newBuilder().setPublicServer(isPublicServer(it)).build() } } }
+    get("/v1/auth/web-signup") { call.rpc { s.db.tx { ServerPolicy.newBuilder().setPublicServer(isPublicServer(it)).build() } } }
     post("/v1/auth/signup") {
         call.rpc(SignupRequest.newBuilder()) {
             if (it.locale.isEmpty()) I18n.fromAcceptLanguage(call.request.headers[HttpHeaders.AcceptLanguage])?.let(it::setLocale)
@@ -130,6 +131,14 @@ fun Route.restRoutes(s: Services) {
         call.rpc {
             val principal = call.principal(auth)
             StringValue.of(ws.issueOnboardingGrant(principal, Tokens.hash(call.bearer())))
+        }
+    }
+    post("/v1/workspace-onboarding/email-status") { call.rpc { com.google.protobuf.BoolValue.of(ws.verifyOnboardingEmail(auth, call.bearer(), null)) } }
+    post("/v1/workspace-onboarding/email-send") { call.rpc { com.google.protobuf.BoolValue.of(ws.verifyOnboardingEmail(auth, call.bearer(), "")) } }
+    post("/v1/workspace-onboarding/email-confirm") {
+        call.rpc(StringValue.newBuilder()) {
+            if (it.value.isEmpty()) throw invalid("expected six digits")
+            com.google.protobuf.BoolValue.of(ws.verifyOnboardingEmail(auth, call.bearer(), it.value))
         }
     }
     post("/v1/workspace-onboarding/complete") {

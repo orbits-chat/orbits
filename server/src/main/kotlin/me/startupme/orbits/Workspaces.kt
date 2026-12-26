@@ -44,6 +44,8 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
 
     private fun create(dsl: DSLContext, p: Principal, r: CreateWorkspace): Workspace {
         if (!settings.openWorkspaceCreation) requireServerAdmin(dsl, p.userId)
+        if (isPublicServer(dsl) && dsl.fetchExists(USERS, USERS.ID.eq(p.userId).and(USERS.EMAIL_VERIFIED.isFalse)))
+            throw forbidden("verify your email before creating a workspace")
         val name = r.name.trim()
         if (name.isEmpty() || name.length > 80) throw invalid("name must be 1 to 80 characters")
         val description = description(r.description)
@@ -77,9 +79,43 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         grant
     }
 
-    suspend fun createFromOnboarding(auth: Auth, grant: String, r: CreateWorkspace): Workspace = db.tx { dsl ->
-        val row = dsl.selectFrom(GRANTS).where(GRANTS.GRANT_HASH.eq(Tokens.hash(grant)))
+    private fun onboardingGrant(dsl: DSLContext, grant: String) = dsl.selectFrom(GRANTS).where(GRANTS.GRANT_HASH.eq(Tokens.hash(grant)))
             .forNoKeyUpdate().fetchOne()?.takeIf { it.expiresAt > now() } ?: throw unauthenticated("creation session expired")
+
+    private val codeRandom = java.security.SecureRandom()
+    private val codeSends = RateLimiter(max = 5, windowMillis = 3_600_000)
+
+    /** Null checks status, empty requests a new code, six digits confirm it. The grant never becomes a login token. */
+    suspend fun verifyOnboardingEmail(auth: Auth, grant: String, input: String?): Boolean = db.tx { dsl ->
+        val g = onboardingGrant(dsl, grant)
+        val p = auth.authenticateHash(dsl, g.sessionHash) ?: throw unauthenticated("creation session expired")
+        auth.limits.rest(p.userId)
+        val u = dsl.selectFrom(USERS).where(USERS.ID.eq(p.userId)).forUpdate().fetchSingle()
+        if (!isPublicServer(dsl) || u.emailVerified) return@tx true
+        val email = u.email ?: throw invalid("missing account email")
+        if (input == null) return@tx false
+        val time = now()
+        if (input.isEmpty()) {
+            if (!mailer.enabled) throw invalid("verification mail is unavailable")
+            val last = dsl.fetchOne("select sent_at from workspace_email_codes where user_id = ?", u.id)?.get(0, Long::class.java)
+            if ((last != null && last > time - 60_000) || !codeSends.hit(u.id.toString())) throw rateLimited()
+            val code = codeRandom.nextInt(1_000_000).toString().padStart(6, '0')
+            dsl.execute("""insert into workspace_email_codes(user_id,email,digest,sent_at) values(?,?,?,?)
+                on conflict(user_id) do update set email=excluded.email,digest=excluded.digest,sent_at=excluded.sent_at,attempts=0""", u.id, email, Passwords.hash(code), time)
+            mailer.send(dsl, email, MailTemplates.Kind.WORKSPACE_CODE, mapOf("code" to code), I18n.localeOf(u.locale))
+            return@tx false
+        }
+        if (!Regex("[0-9]{6}").matches(input)) throw invalid("expected six digits")
+        val row = dsl.fetchOne("""update workspace_email_codes set attempts=attempts+1 where user_id=? and email=? and attempts<5 and sent_at>? returning digest""", u.id, email, time - 600_000)
+        val digest = row?.get(0, String::class.java) ?: return@tx false
+        if (!Passwords.verify(input, digest)) return@tx false
+        dsl.update(USERS).set(USERS.EMAIL_VERIFIED, true).where(USERS.ID.eq(u.id)).execute()
+        dsl.execute("delete from workspace_email_codes where user_id=?", u.id)
+        true
+    }
+
+    suspend fun createFromOnboarding(auth: Auth, grant: String, r: CreateWorkspace): Workspace = db.tx { dsl ->
+        val row = onboardingGrant(dsl, grant)
         val p = auth.authenticateHash(dsl, row.sessionHash) ?: throw unauthenticated("creation session expired")
         auth.limits.rest(p.userId)
         // A retry after a lost response returns the workspace instead of creating it or sending invites again.

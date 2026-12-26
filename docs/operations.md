@@ -26,7 +26,8 @@ Every variable is listed in [configuration.md](configuration.md).
 - Serve `/onboarding/workspace/` and its assets from the server. If a reverse proxy also hosts the PWA, route this path
   to the server instead of the PWA's `index.html` (the included PWA nginx config does this). Browser entry links should
   use the PWA origin so sign-in and the workspace it creates can share the same session. Native apps load the page on
-  their configured API origin. Workspace creation follows the server's policy; initial email invitations require mail.
+  their configured API origin. On public servers, configure working mail **before** deploying this version: unverified accounts (including admins) cannot create workspaces. Setup sends a six-digit code to the account email, valid for ten minutes with five attempts; confirming it resumes setup, not creation. Private servers and joining existing workspaces do not require this code. Existing verification links still work. Initial email invitations require mail.
+- Public hosted signup is advertised by `GET /v1/auth/web-signup` (`ServerPolicy.public_server`). The page is `/onboarding/workspace/signup.html` on the selected server. Native apps pass `native=1`, then sign in separately; no app session token is put in a URL. The verification page uses the existing session-bound onboarding grant for `email-status`, `email-send` and `email-confirm` under `/v1/workspace-onboarding/`.
 
 ## Monitoring
 

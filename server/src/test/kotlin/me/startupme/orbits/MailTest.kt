@@ -69,6 +69,37 @@ class MailTest {
     }
 
     @Test
+    fun `workspace creation waits for verification and the original grant resumes exactly once`() = withMail { green ->
+        val user = signup("alice")
+        rest(HttpMethod.Put, "/v1/admin/server-policy", user.token, me.startupme.orbits.proto.v1.ServerPolicy.newBuilder().setPublicServer(true).build())
+        val base = "/v1/workspace-onboarding/"
+        val draft = me.startupme.orbits.proto.v1.CreateWorkspace.newBuilder().setName("Team").build()
+        val grant = rest(HttpMethod.Post, base + "grant", user.token).parse(com.google.protobuf.StringValue.newBuilder()).value
+        assertEquals(403, rest(HttpMethod.Post, "/v1/workspaces", user.token, draft).status.value)
+        assertEquals(403, rest(HttpMethod.Post, base + "complete", grant, draft).status.value)
+        assertEquals(401, rest(HttpMethod.Post, base + "email-send", user.token).status.value)
+        assertEquals(200, rest(HttpMethod.Post, base + "email-send", grant).status.value)
+        assertEquals(429, rest(HttpMethod.Post, base + "email-send", grant).status.value)
+        val code = Regex("""\b[0-9]{6}\b""").find(text(mails(green, "alice@example.com").last { it.subject.contains("code") }))!!.value
+        suspend fun confirm(value: String) = rest(HttpMethod.Post, base + "email-confirm", grant, com.google.protobuf.StringValue.of(value)).parse(com.google.protobuf.BoolValue.newBuilder()).value
+        val wrong = if (code == "000000") "999999" else "000000"
+        repeat(5) { assertFalse(confirm(wrong)) }
+        assertFalse(confirm(code), "a locked code cannot be used even if correct")
+        suspend fun ageCode() = currentServices!!.outbox.db.tx { it.execute("update workspace_email_codes set sent_at=? where user_id=?", now() - 601_000, user.user.id) }
+        ageCode()
+        assertEquals(200, rest(HttpMethod.Post, base + "email-send", grant).status.value)
+        val replacement = Regex("""\b[0-9]{6}\b""").find(text(mails(green, "alice@example.com").last { it.subject.contains("code") }))!!.value
+        ageCode()
+        assertFalse(confirm(replacement), "an expired code cannot verify an account")
+        assertEquals(200, rest(HttpMethod.Post, base + "email-send", grant).status.value)
+        val fresh = Regex("""\b[0-9]{6}\b""").find(text(mails(green, "alice@example.com").last { it.subject.contains("code") }))!!.value
+        assertTrue(confirm(fresh))
+        assertTrue(rest(HttpMethod.Get, "/v1/me", user.token).parse(Me.newBuilder()).emailVerified)
+        val first = rest(HttpMethod.Post, base + "complete", grant, draft).parse(me.startupme.orbits.proto.v1.Workspace.newBuilder()).id
+        assertEquals(first, rest(HttpMethod.Post, base + "complete", grant, draft).parse(me.startupme.orbits.proto.v1.Workspace.newBuilder()).id)
+    }
+
+    @Test
     fun `signup mails a verification link that works once`() = withMail { green ->
         val alice = signup("alice")
         assertFalse(rest(HttpMethod.Get, "/v1/me", alice.token).parse(Me.newBuilder()).emailVerified)

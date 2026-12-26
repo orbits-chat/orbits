@@ -86,6 +86,7 @@ object Mustache {
 class MailTemplates(private val dir: String?, private val globals: Map<String, String>) {
     enum class Kind(val id: String, val sample: Map<String, Any>) {
         VERIFY_EMAIL("verify_email", mapOf("link" to "https://example.com/v?token=t", "hours" to 24)),
+        WORKSPACE_CODE("workspace_code", mapOf("code" to "123456")),
         PASSWORD_RESET("password_reset", mapOf("link" to "https://example.com/r?token=t", "handle" to "alice")),
         PASSWORD_RESET_DONE("password_reset_done", emptyMap()),
         NEW_SIGN_IN("new_sign_in", mapOf("handle" to "alice", "device" to "Firefox on Linux", "time" to "2026-01-01 09:00 UTC")),

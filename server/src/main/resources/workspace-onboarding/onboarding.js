@@ -138,10 +138,10 @@ async function post(endpoint, bearer, value) {
   })
   if (response.status === 401) {
     if (embedded) throw Error(copy.expired)
-    grant = ''
     if (endpoint === 'grant') { $('sign-in').hidden = false; throw Error(copy.signInAgain) }
     throw Error(copy.failed)
   }
+  if (response.status === 429 && endpoint === 'email-send') throw Error(({ko:'최근 받은 번호를 입력하거나 잠시 후 다시 요청하세요.', ja:'直近のコードを入力するか、しばらくしてから再送信してください。', de:'Nutze den letzten Code oder versuche es später erneut.'})[language] || 'Enter the last code you received or request another later.')
   const result = await response.json()
   if (!response.ok) throw Error(result.message || copy.failed)
   return result
@@ -173,6 +173,35 @@ form.onsubmit = async event => {
   setBusy(false)
 }
 
+const verify = $('verify')
+const [label, confirm, resend, sent, wrong, retry] = ({
+  ko: ['이메일 인증번호', '인증하고 계속', '번호 다시 받기', '가입 이메일로 보낸 6자리 번호를 10분 안에 입력하세요.', '번호가 틀리거나 만료됐습니다.', '다시 시도'],
+  ja: ['メール認証コード', '確認して続行', '再送信', 'メールの6桁のコードを10分以内に入力してください。', 'コードが違うか期限切れです。', '再試行'],
+  de: ['E-Mail-Code', 'Bestätigen und weiter', 'Erneut senden', 'Gib den sechsstelligen Code innerhalb von zehn Minuten ein.', 'Code falsch oder abgelaufen.', 'Erneut versuchen'],
+})[language] || ['Email verification code', 'Verify and continue', 'Resend code', 'Enter the six-digit code sent to your email within ten minutes.', 'Incorrect or expired code.', 'Retry']
+$('code-label').textContent = label; $('confirm-code').textContent = confirm; $('send-code').textContent = resend; $('retry-start').textContent = retry
+function resume() { verify.hidden = true; form.hidden = false; error(''); show(step) }
+async function check(endpoint, value) {
+  if (busy) return
+  busy = true; $('send-code').disabled = $('confirm-code').disabled = true; error('')
+  try {
+    if (await post(endpoint, grant, value)) resume()
+    else if (endpoint === 'email-send') $('code-help').textContent = sent
+    else error(wrong)
+  } catch (e) { error(e.message) }
+  finally { busy = false; $('send-code').disabled = $('confirm-code').disabled = false }
+}
+$('send-code').onclick = () => check('email-send', {})
+verify.onsubmit = e => { e.preventDefault(); void check('email-confirm', $('code').value) }
+async function start() {
+  $('retry-start').hidden = true; error('')
+  try {
+    if (!embedded) grant = await post('grant', token, {})
+    if (!validGrant(grant)) throw Error(copy.expired)
+    if (await post('email-status', grant, {})) return resume()
+    verify.hidden = false; $('code').focus(); await check('email-send', {})
+  } catch (e) { error(e.message); $('retry-start').hidden = false }
+}
+$('retry-start').onclick = start
 if (!embedded && !token) location.replace('/?createWorkspace=1')
-else if (embedded && !validGrant(grant)) error(copy.expired)
-else { form.hidden = false; show(0) }
+else void start()

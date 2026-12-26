@@ -8,7 +8,7 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_DB_URL` / `_USER` / `_PASSWORD` | `jdbc:postgresql://localhost:5432/orbits`, `orbits`, `orbits` | |
 | `ORBITS_PORT` | `8080` | |
 | `ORBITS_OPEN_SIGNUP` | `false` | allow signup without invite |
-| `ORBITS_OPEN_WORKSPACE_CREATION` | `false` | allow every account to create workspaces |
+| `ORBITS_OPEN_WORKSPACE_CREATION` | `false` | allow non-admin accounts to create workspaces; on public servers every creator must also have verified email |
 | `ORBITS_MODERATOR_DELETION` | `workspace` | `off`: disable in all workspaces; `workspace`: let each workspace opt in (default off); `on`: enable in all workspaces and prevent overrides |
 | `ORBITS_SESSION_IDLE_DAYS` | `30` | unused sessions stop working after this |
 | `ORBITS_S3_ACCESS_KEY` / `_SECRET_KEY` | required | object storage credentials |
