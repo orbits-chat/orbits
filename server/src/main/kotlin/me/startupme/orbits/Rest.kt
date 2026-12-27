@@ -25,6 +25,7 @@ import io.ktor.utils.io.readRemaining
 import kotlinx.io.readByteArray
 import java.net.URLDecoder
 import java.util.Base64
+import me.startupme.orbits.db.Tables.SERVER_POLICY
 import me.startupme.orbits.proto.v1.AuthorizeRequest
 import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.ChangePassword
@@ -72,6 +73,24 @@ fun Route.restRoutes(s: Services) {
         }
     }
 
+    get("/v1/server-notice") { call.rpc { StringValue.of(s.db.tx { dsl ->
+        dsl.select(SERVER_POLICY.NOTICE_URL).from(SERVER_POLICY).fetchSingle().value1()
+            ?: if (s.settings.publicUrl == "https://web.orbits-chat.team") "https://orbits-chat.team/legal/ko/" else ""
+    }) } }
+    put("/v1/admin/server-notice") { call.rpc(StringValue.newBuilder()) { body ->
+        val principal = call.principal(auth)
+        s.db.tx { dsl ->
+            requireServerAdmin(dsl, principal.userId)
+            val url = body.value.trim()
+            if (url.isNotEmpty()) {
+                val uri = runCatching { java.net.URI(url) }.getOrNull()
+                if (url.length > 2048 || uri?.scheme != "https" || uri.host.isNullOrEmpty() || uri.rawUserInfo != null || uri.port > 65535)
+                    throw invalid("Expected an HTTPS notice URL without credentials")
+            }
+            dsl.update(SERVER_POLICY).set(SERVER_POLICY.NOTICE_URL, url).execute()
+            StringValue.of(url)
+        }
+    } }
     // origin.remoteHost is the socket peer, or X-Forwarded-For when ORBITS_TRUST_PROXY is set.
     get("/v1/auth/policy") { call.rpc { s.db.tx { ServerPolicy.newBuilder().setPublicServer(isPublicServer(it)).build() } } }
     get("/v1/auth/web-signup") { call.rpc { s.db.tx { ServerPolicy.newBuilder().setPublicServer(isPublicServer(it)).build() } } }

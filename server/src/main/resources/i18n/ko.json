@@ -224,6 +224,8 @@
  "Main": "주 메뉴",
  "Account": "계정",
  "How this server is used right now.": "지금 이 서버가 어떻게 쓰이고 있는지 보여 줍니다.",
+ "Server notices": "서버 공지",
+ "Notice URL (HTTPS; leave empty to hide)": "공지 URL (HTTPS, 비워 두면 앱에서 숨깁니다)",
  "Monitoring": "모니터링",
  "Role": "역할",
  "No one matches": "일치하는 사람이 없습니다",

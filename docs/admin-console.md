@@ -29,6 +29,8 @@ switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays
 
 ## Public server policy
 
+In **Server → Overview → Server notices**, set an HTTPS URL without embedded credentials or clear it to hide the app menu item. This URL is public to anyone who can reach the server. Private installations start with no notice; the Startup Meme Lab production server initially links its legal hub. This setting does not change sign-up or workspace permissions. `GET /v1/server-notice` is anonymous; `PUT /v1/admin/server-notice` requires a server admin. Both use `google.protobuf.StringValue` (a string in JSON).
+
 In **Server → Overview**, a server admin can set **Public server**. This setting is persisted, defaults off, and
 is independent of sign-up restrictions and each workspace's directory settings. It allows users to add personal
 blocks; switching it off stops new blocks without removing or disabling existing ones.

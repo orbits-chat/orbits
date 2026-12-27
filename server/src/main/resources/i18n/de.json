@@ -215,6 +215,8 @@
  "Main": "Hauptmenü",
  "Account": "Konto",
  "How this server is used right now.": "So wird dieser Server gerade genutzt.",
+ "Server notices": "Serverhinweise",
+ "Notice URL (HTTPS; leave empty to hide)": "Hinweis-URL (HTTPS; zum Ausblenden leer lassen)",
  "Monitoring": "Monitoring",
  "Role": "Rolle",
  "No one matches": "Niemand gefunden",

@@ -215,6 +215,8 @@
  "Main": "メインメニュー",
  "Account": "アカウント",
  "How this server is used right now.": "このサーバーの現在の利用状況です。",
+ "Server notices": "サーバーのお知らせ",
+ "Notice URL (HTTPS; leave empty to hide)": "お知らせのURL（HTTPS、空欄で非表示）",
  "Monitoring": "モニタリング",
  "Role": "役割",
  "No one matches": "該当する人はいません",

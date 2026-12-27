@@ -87,9 +87,9 @@ function orbitArt() {
 
 async function api(method, path, body) {
   const headers = { Accept: 'application/json' };
-  if (body) headers['Content-Type'] = 'application/json';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = 'Bearer ' + token;
-  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(path, { method, headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && token) { forget(); throw new Error(t('Signed out: {reason}', { reason: data.message || t('session ended') })); }
   if (!r.ok) throw new Error(data.message || `${r.status} ${r.statusText}`);
@@ -387,7 +387,8 @@ window.addEventListener('focus', () => {
 const SERVER = {
   async overview() {
     crumbs(t('Server'), t('Overview'));
-    const [s, policy] = await Promise.all([api('GET', '/v1/admin/stats'), api('GET', '/v1/admin/server-policy')]);
+    const [s, policy, notice] = await Promise.all([api('GET', '/v1/admin/stats'), api('GET', '/v1/admin/server-policy'), api('GET', '/v1/server-notice')]);
+    const noticeUrl = h('input', { type: 'url', value: notice, maxlength: 2048, placeholder: 'https://…' });
     const publicServer = h('input', { type: 'checkbox', checked: !!policy.publicServer });
     const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
     return h('div', {},
@@ -400,6 +401,10 @@ const SERVER = {
         h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked }), t('Saved')) },
           h('label', {}, publicServer, ' ', t('Public server')),
           h('p', { class: 'muted' }, t('Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.')),
+          h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
+      section(t('Server notices'), null, null,
+        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-notice', noticeUrl.value.trim()), t('Saved')) },
+          h('label', {}, t('Notice URL (HTTPS; leave empty to hide)'), noticeUrl),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       section(t('Monitoring'), null, null,
         h('p', { class: 'muted' }, t('Detailed metrics: /metrics for Prometheus (ORBITS_METRICS_TOKEN). See docs/operations.md.'))));
