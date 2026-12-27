@@ -18,6 +18,10 @@ login.searchParams.set('signin', '1'); login.searchParams.set('lang', document.d
 for (const key of ['createWorkspace','invite']) if (q.has(key)) login.searchParams.set(key, q.get(key))
 $('login').href = login.href; $('login').hidden = q.get('native') === '1'
 $('login').textContent = ({ko:'이미 계정이 있나요? 로그인', ja:'登録済みの方はログイン', de:'Schon registriert? Anmelden'})[lang] || 'Already registered? Sign in'
+if (['https://web.orbits-chat.team', 'https://api.orbits-chat.team', 'https://orbits-app.startupme.me'].includes(location.origin)) {
+  $('legal').textContent = ({ko:'이용약관 및 개인정보처리방침', ja:'利用規約とプライバシーポリシー（韓国語）', de:'Nutzungsbedingungen und Datenschutz (Koreanisch)'})[lang] || $('legal').textContent
+  $('legal').hidden = false
+}
 $('signup').onsubmit = async e => {
   e.preventDefault(); if ($('submit').disabled) return
   $('submit').disabled = true; $('message').textContent = ''

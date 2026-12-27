@@ -35,7 +35,7 @@ button:disabled { opacity: .65; cursor: wait; }
 #message:empty { margin: 0; }
 #message:not(:empty) { padding: .85rem 1rem; background: var(--note); border-inline-start: 3px solid var(--brand); overflow-wrap: anywhere; }
 #signup:not([hidden]) + #message:not(:empty) { color: var(--error); border-color: currentColor; }
-#login { display: block; width: fit-content; margin: .55rem auto 0; padding: .7rem .25rem; color: var(--brand); font-weight: 650; font-size: .9rem; text-underline-offset: .2em; }
+#login, #legal { display: block; width: fit-content; margin: .55rem auto 0; padding: .7rem .25rem; color: var(--brand); font-weight: 650; font-size: .9rem; text-underline-offset: .2em; }
 .sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 @media (max-width: 700px) {
   body { display: block; padding: 0; background: var(--paper); }
