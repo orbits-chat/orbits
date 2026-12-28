@@ -53,6 +53,24 @@ blocks; switching it off stops new blocks without removing or disabling existing
   the previous account on the page. Idle sessions expire after `ORBITS_SESSION_IDLE_DAYS`.
 - Secrets (bot tokens, webhook secrets, invite codes) are shown once, right after they are created.
 
+## Administrative audit trail
+
+Migration V37 adds `admin_audit`. This is a restricted database record, not a public API or an admin UI feed.
+It covers authenticated server administration, password and scope changes, workspace management (including invites,
+bot credentials and app approvals), and member reads disclosing admin-only email fields. Ordinary directory reads,
+voluntary departures, static page requests, authentication failures before a principal exists and malformed requests
+rejected before the operation are not administrative events. Login security logs are a separate concern.
+
+- `occurred_at` is Unix milliseconds. `actor_id` is the authenticated user; `source_ip` is the numeric client address
+  when available, subject to the configured proxy trust boundary. Restrict direct access when trusting forwarded headers.
+- `action` identifies the operation, not the request body. `resource_id` is the numeric route ID (workspace, user or app),
+  or the workspace on app approval. `subject_id` identifies a nested member, bot or app. `returned_user_ids` contains
+  numeric IDs for privileged user results, workspace creators or app owners, never search terms, passwords or tokens.
+- `status` is the handler outcome, not proof that the client received the response. Mutations first commit an intent;
+  a persistent NULL means the outcome is unknown. Check actual state before retrying. Reads are logged before release.
+- Access to the table must be restricted. IDs and IP addresses are personal data. The table is independent of account
+  deletion; retention, protected archival and expiry must be managed by the operator. It is not a tamper-proof archive.
+
 ## Not in it yet
 
 - Channel management (archive, delete) and moderation. Clients do these through the WebSocket API.

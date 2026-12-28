@@ -17,6 +17,7 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -67,6 +68,22 @@ fun Route.restRoutes(s: Services) {
     val ws = s.workspaces
     val ok = Ok.getDefaultInstance()
 
+    suspend fun <B : Message.Builder> RoutingCall.manage(action: String, builder: B, handler: suspend (Principal, B) -> Message) {
+        rpc(builder) { body ->
+            val actor = principal(auth)
+            val operation = when (body) {
+                is SetSuspension.Builder -> if (body.suspended) "$action.suspend" else "$action.restore"
+                is SetScopes.Builder -> if (Scopes.SERVER_ADMIN in body.scopesList || Scopes.WORKSPACE_ADMIN in body.scopesList)
+                    "$action.set_admin" else "$action.set_non_admin"
+                else -> action
+            }
+            val workspace = (body as? AuthorizeRequest.Builder)?.workspaceId
+            auditAdmin(s.db, actor, operation, workspace) { handler(actor, body) }
+        }
+    }
+    suspend fun RoutingCall.manage(action: String, handler: suspend (Principal) -> Message) =
+        manage(action, Ok.newBuilder()) { actor, _ -> handler(actor) }
+
     post("/v1/webhooks/pwa-release") {
         call.rpc(PwaReleaseAnnouncement.newBuilder()) {
             s.pwaRelease.announce(call.request.header(HttpHeaders.Authorization), it.build())
@@ -78,8 +95,7 @@ fun Route.restRoutes(s: Services) {
         dsl.select(SERVER_POLICY.NOTICE_URL).from(SERVER_POLICY).fetchSingle().value1()
             ?: if (s.settings.publicUrl == "https://web.orbits-chat.team") "https://orbits-chat.team/legal/ko/" else ""
     }) } }
-    put("/v1/admin/server-notice") { call.rpc(StringValue.newBuilder()) { body ->
-        val principal = call.principal(auth)
+    put("/v1/admin/server-notice") { call.manage("server.notice.update", StringValue.newBuilder()) { principal, body ->
         s.db.tx { dsl ->
             requireServerAdmin(dsl, principal.userId)
             val url = body.value.trim()
@@ -138,10 +154,10 @@ fun Route.restRoutes(s: Services) {
     put("/v1/notification-settings") { call.rpc(UpdateNotificationSettings.newBuilder()) { s.notifications.update(call.principal(auth), it.build()) } }
     delete("/v1/devices/{id}") { call.rpc { auth.revokeDevice(call.principal(auth), call.id("id")); ok } }
     put("/v1/users/{id}/password") {
-        call.rpc(SetPassword.newBuilder()) { auth.setPassword(call.principal(auth), call.id("id"), it.build()); ok }
+        call.manage("user.password.reset", SetPassword.newBuilder()) { p, body -> auth.setPassword(p, call.id("id"), body.build()); ok }
     }
     put("/v1/users/{id}/scopes") {
-        call.rpc(SetScopes.newBuilder()) { auth.setServerScopes(call.principal(auth), call.id("id"), it.build()); ok }
+        call.manage("user.scopes", SetScopes.newBuilder()) { p, body -> auth.setServerScopes(p, call.id("id"), body.build()); ok }
     }
 
     post("/v1/link-preview") { call.rpc(LinkPreviewRequest.newBuilder()) { s.linkPreviews.get(call.principal(auth), it.build()) } }
@@ -181,44 +197,44 @@ fun Route.restRoutes(s: Services) {
     } }
     get("/v1/workspaces/{id}/default-channels") { call.rpc { s.conversations.defaultChannels(call.principal(auth), call.id("id")) } }
     put("/v1/workspaces/{id}/default-channels") {
-        call.rpc(SetDefaultChannels.newBuilder()) { s.conversations.defaultChannels(call.principal(auth), call.id("id"), it.channelIdsList.toSet()) }
+        call.manage("workspace.defaults.update", SetDefaultChannels.newBuilder()) { p, body -> s.conversations.defaultChannels(p, call.id("id"), body.channelIdsList.toSet()) }
     }
     post("/v1/workspaces/{id}/join") { call.rpc { ws.joinListed(call.principal(auth), call.id("id")) } }
     get("/v1/workspaces/{id}") { call.rpc { ws.get(call.principal(auth), call.id("id")) } }
-    put("/v1/workspaces/{id}") { call.rpc(UpdateWorkspace.newBuilder()) { ws.update(call.principal(auth), call.id("id"), it.build()) } }
-    delete("/v1/workspaces/{id}") { call.rpc(DeleteWorkspace.newBuilder()) { ws.delete(call.principal(auth), call.id("id"), it.build()); ok } }
-    get("/v1/workspaces/{id}/invites") { call.rpc { ws.invites(call.principal(auth), call.id("id")) } }
-    delete("/v1/workspaces/{id}/invites/{iid}") { call.rpc { ws.revokeInvite(call.principal(auth), call.id("id"), call.parameters["iid"]!!); ok } }
+    put("/v1/workspaces/{id}") { call.manage("workspace.update", UpdateWorkspace.newBuilder()) { p, body -> ws.update(p, call.id("id"), body.build()) } }
+    delete("/v1/workspaces/{id}") { call.manage("workspace.delete", DeleteWorkspace.newBuilder()) { p, body -> ws.delete(p, call.id("id"), body.build()); ok } }
+    get("/v1/workspaces/{id}/invites") { call.manage("workspace.invites.list") { ws.invites(it, call.id("id")) } }
+    delete("/v1/workspaces/{id}/invites/{iid}") { call.manage("workspace.invite.revoke") { ws.revokeInvite(it, call.id("id"), call.parameters["iid"]!!); ok } }
     post("/v1/workspaces/{id}/invites") {
-        call.rpc(CreateInvite.newBuilder()) { ws.createInvite(call.principal(auth), call.id("id"), it.build()) }
+        call.manage("workspace.invite.create", CreateInvite.newBuilder()) { p, body -> ws.createInvite(p, call.id("id"), body.build()) }
     }
     post("/v1/invites/{code}/accept") { call.rpc { ws.accept(call.principal(auth), call.parameters["code"]!!) } }
     get("/v1/workspaces/{id}/members") {
         val q = call.request.queryParameters
-        call.rpc {
-            s.profiles.members(call.principal(auth), call.id("id"), q["query"].orEmpty(), q["limit"]?.toIntOrNull() ?: 0, q["after_id"]?.toLongOrNull() ?: 0)
+        call.manage("workspace.members.list") {
+            s.profiles.members(it, call.id("id"), q["query"].orEmpty(), q["limit"]?.toIntOrNull() ?: 0, q["after_id"]?.toLongOrNull() ?: 0)
         }
     }
-    get("/v1/workspaces/{id}/members/{uid}") { call.rpc { s.profiles.member(call.principal(auth), call.id("id"), call.id("uid")) } }
+    get("/v1/workspaces/{id}/members/{uid}") { call.manage("workspace.member.read") { s.profiles.member(it, call.id("id"), call.id("uid")) } }
     put("/v1/workspaces/{id}/profile") { call.rpc(UpdateProfile.newBuilder()) { s.profiles.updateProfile(call.principal(auth), call.id("id"), it.build()) } }
     delete("/v1/workspaces/{id}/members/{uid}") {
-        call.rpc { ws.removeMember(call.principal(auth), call.id("id"), call.id("uid")); ok }
+        call.manage("workspace.member.remove") { ws.removeMember(it, call.id("id"), call.id("uid")); ok }
     }
     put("/v1/workspaces/{id}/members/{uid}/scopes") {
-        call.rpc(SetScopes.newBuilder()) { ws.setScopes(call.principal(auth), call.id("id"), call.id("uid"), it.build()); ok }
+        call.manage("workspace.member.scopes", SetScopes.newBuilder()) { p, body -> ws.setScopes(p, call.id("id"), call.id("uid"), body.build()); ok }
     }
 
-    post("/v1/workspaces/{id}/bots") { call.rpc(CreateBot.newBuilder()) { s.bots.create(call.principal(auth), call.id("id"), it.build()) } }
+    post("/v1/workspaces/{id}/bots") { call.manage("workspace.bot.create", CreateBot.newBuilder()) { p, body -> s.bots.create(p, call.id("id"), body.build()) } }
     get("/v1/workspaces/{id}/bots") {
         val q = call.request.queryParameters
         call.rpc { s.bots.list(call.principal(auth), call.id("id"), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
     get("/v1/workspaces/{id}/bots/{uid}/webhook-deliveries") {
         val q = call.request.queryParameters
-        call.rpc { s.bots.webhookDeliveries(call.principal(auth), call.id("id"), call.id("uid"), q["before_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
+        call.manage("workspace.bot.deliveries") { s.bots.webhookDeliveries(it, call.id("id"), call.id("uid"), q["before_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
-    post("/v1/workspaces/{id}/bots/{uid}/token") { call.rpc { s.bots.rotate(call.principal(auth), call.id("id"), call.id("uid")) } }
-    delete("/v1/workspaces/{id}/bots/{uid}") { call.rpc { s.bots.delete(call.principal(auth), call.id("id"), call.id("uid")); ok } }
+    post("/v1/workspaces/{id}/bots/{uid}/token") { call.manage("workspace.bot.rotate") { s.bots.rotate(it, call.id("id"), call.id("uid")) } }
+    delete("/v1/workspaces/{id}/bots/{uid}") { call.manage("workspace.bot.delete") { s.bots.delete(it, call.id("id"), call.id("uid")); ok } }
     val apps = s.apps
     post("/v1/apps") { call.rpc(CreateApp.newBuilder()) { apps.create(call.principal(auth), it.build()) } }
     get("/v1/apps") { call.rpc { apps.list(call.principal(auth)) } }
@@ -234,12 +250,12 @@ fun Route.restRoutes(s: Services) {
     get("/v1/oauth/app") {
         call.rpc { apps.publicInfo(call.request.queryParameters["client_id"].orEmpty(), call.request.queryParameters["redirect_uri"].orEmpty()) }
     }
-    post("/v1/oauth/authorize") { call.rpc(AuthorizeRequest.newBuilder()) { apps.authorize(call.principal(auth), it.build()) } }
+    post("/v1/oauth/authorize") { call.manage("workspace.app.authorize", AuthorizeRequest.newBuilder()) { p, body -> apps.authorize(p, body.build()) } }
     get("/v1/workspaces/{id}/apps") { call.rpc { apps.installations(call.principal(auth), call.id("id")) } }
-    delete("/v1/workspaces/{id}/apps/{app}") { call.rpc { apps.uninstall(call.principal(auth), call.id("id"), call.id("app")); ok } }
+    delete("/v1/workspaces/{id}/apps/{app}") { call.manage("workspace.app.uninstall") { apps.uninstall(it, call.id("id"), call.id("app")); ok } }
     post("/v1/workspaces/{id}/apps/{app}/settings") {
         call.response.header(HttpHeaders.CacheControl, "no-store")
-        call.rpc { apps.settingsLink(call.principal(auth), call.id("id"), call.id("app")) }
+        call.manage("workspace.app.settings") { apps.settingsLink(it, call.id("id"), call.id("app")) }
     }
     post("/v1/apps/settings/redeem") {
         call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -249,30 +265,30 @@ fun Route.restRoutes(s: Services) {
     // Marketplace (app.proto, docs/marketplace.md)
     post("/oauth/register") { call.rpc(RegisterApp.newBuilder()) { s.marketplace.register(it.build(), call.request.origin.remoteHost) } }
     get("/v1/workspaces/{id}/catalog") { call.rpc { s.marketplace.workspaceCatalog(call.principal(auth), call.id("id")) } }
-    post("/v1/workspaces/{id}/catalog") { call.rpc(AddManifestApp.newBuilder()) { s.marketplace.addWorkspaceApp(call.principal(auth), call.id("id"), it.build()) } }
-    get("/v1/admin/marketplace") { call.rpc { s.marketplace.adminCatalog(call.principal(auth)) } }
-    post("/v1/admin/catalog") { call.rpc(AddManifestApp.newBuilder()) { s.marketplace.offer(call.principal(auth), it.build()) } }
-    delete("/v1/admin/catalog/{id}") { call.rpc { s.marketplace.withdraw(call.principal(auth), call.id("id")); ok } }
+    post("/v1/workspaces/{id}/catalog") { call.manage("workspace.catalog.add", AddManifestApp.newBuilder()) { p, body -> s.marketplace.addWorkspaceApp(p, call.id("id"), body.build()) } }
+    get("/v1/admin/marketplace") { call.manage("server.catalog.list") { s.marketplace.adminCatalog(it) } }
+    post("/v1/admin/catalog") { call.manage("server.catalog.offer", AddManifestApp.newBuilder()) { p, body -> s.marketplace.offer(p, body.build()) } }
+    delete("/v1/admin/catalog/{id}") { call.manage("server.catalog.withdraw") { s.marketplace.withdraw(it, call.id("id")); ok } }
 
     get("/v1/admin/users") {
         val q = call.request.queryParameters
-        call.rpc { s.admin.users(call.principal(auth), q["query"].orEmpty(), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
+        call.manage("server.users.list") { s.admin.users(it, q["query"].orEmpty(), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
-    put("/v1/admin/users/{id}/suspension") { call.rpc(SetSuspension.newBuilder()) { s.admin.setSuspension(call.principal(auth), call.id("id"), it.build()) } }
-    delete("/v1/admin/users/{id}") { call.rpc { s.admin.deleteUser(call.principal(auth), call.id("id")); ok } }
+    put("/v1/admin/users/{id}/suspension") { call.manage("user", SetSuspension.newBuilder()) { p, body -> s.admin.setSuspension(p, call.id("id"), body.build()) } }
+    delete("/v1/admin/users/{id}") { call.manage("user.delete") { s.admin.deleteUser(it, call.id("id")); ok } }
     get("/v1/admin/workspaces") {
         val q = call.request.queryParameters
-        call.rpc { s.admin.workspaces(call.principal(auth), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
+        call.manage("server.workspaces.list") { s.admin.workspaces(it, q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
-    get("/v1/admin/stats") { call.rpc { s.admin.stats(call.principal(auth)) } }
-    get("/v1/admin/server-policy") { call.rpc { s.userBlocks.policy(call.principal(auth)) } }
-    put("/v1/admin/server-policy") { call.rpc(ServerPolicy.newBuilder()) { s.userBlocks.policy(call.principal(auth), it.build()) } }
+    get("/v1/admin/stats") { call.manage("server.stats.read") { s.admin.stats(it) } }
+    get("/v1/admin/server-policy") { call.manage("server.policy.read") { s.userBlocks.policy(it) } }
+    put("/v1/admin/server-policy") { call.manage("server.policy.update", ServerPolicy.newBuilder()) { p, body -> s.userBlocks.policy(p, body.build()) } }
     get("/v1/admin/apps") {
         val q = call.request.queryParameters
-        call.rpc { s.admin.apps(call.principal(auth), q["query"].orEmpty(), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
+        call.manage("server.apps.list") { s.admin.apps(it, q["query"].orEmpty(), q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
-    put("/v1/admin/apps/{id}/suspension") { call.rpc(SetSuspension.newBuilder()) { s.admin.setAppSuspension(call.principal(auth), call.id("id"), it.build()) } }
-    delete("/v1/admin/apps/{id}") { call.rpc { s.admin.deleteApp(call.principal(auth), call.id("id")); ok } }
+    put("/v1/admin/apps/{id}/suspension") { call.manage("app", SetSuspension.newBuilder()) { p, body -> s.admin.setAppSuspension(p, call.id("id"), body.build()) } }
+    delete("/v1/admin/apps/{id}") { call.manage("app.delete") { s.admin.deleteApp(it, call.id("id")); ok } }
 
     post("/v1/rpc") { call.rpc(ClientFrame.newBuilder()) { s.gateway.handleHttp(call.principal(auth), it.build()) } }
 
@@ -340,7 +356,7 @@ private suspend fun <B : Message.Builder> ApplicationCall.rpc(builder: B, handle
     else respondBytes(body.toByteArray(), PROTOBUF, status)
 }
 
-private fun ApiError.httpStatus() = when (code) {
+internal fun ApiError.httpStatus() = when (code) {
     Error.Code.UNAUTHENTICATED -> HttpStatusCode.Unauthorized
     Error.Code.FORBIDDEN -> HttpStatusCode.Forbidden
     Error.Code.NOT_FOUND -> HttpStatusCode.NotFound
