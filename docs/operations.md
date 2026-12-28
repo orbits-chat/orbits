@@ -33,7 +33,7 @@ Every variable is listed in [configuration.md](configuration.md).
 
 `/metrics` serves Prometheus metrics when `ORBITS_METRICS_TOKEN` is set (setup.sh sets one); scrape it with
 `Authorization: Bearer <token>`. Besides JVM metrics (`jvm_memory_*`, `jvm_gc_pause_*`, threads) and HTTP timings
-(`http_server_requests_*`):
+(`ktor_http_server_requests_seconds_count`, `ktor_http_server_requests_seconds_sum`):
 
 | Metric | Meaning |
 |---|---|
@@ -42,14 +42,18 @@ Every variable is listed in [configuration.md](configuration.md).
 | `orbits_push_total{channel,result}` | Push deliveries: OK, GONE (unregistered), FAILED |
 | `orbits_mail_total{kind,result}` | Mails sent or failed after retries and fallback |
 | `orbits_webhook_total{result}` | Bot webhook deliveries: delivered, dropped |
+| `orbits_outbox_overdue_seconds` | Seconds since the oldest unfinished job was due, including leased work; zero for an empty queue or future retries. Server only, not a standalone push gateway. |
+| `orbits_outbox_dropped_total{kind}` | Jobs abandoned after permanent failure or exhausted retries |
 
 Worth alerting on: rising `FAILED` pushes or failed mails (credentials or provider trouble), GC pauses above ~200 ms.
 `GET /health` answers `ok` for load balancers. Its `X-Orbits-Version` response header reports the serving build
 version; it is not cached, so a smoke check can distinguish a rollout from a healthy older deployment.
 
-Outgoing pushes, mail and webhooks wait in the `outbox` table, so a restart loses none of them. A growing backlog
-(`select kind, count(*), min(created_at) from outbox group by kind`) means a provider or endpoint is failing; jobs are
-dropped after their last attempt and counted in `orbits_outbox_dropped_total`.
+Outgoing pushes, mail and webhooks wait in the `outbox` table across restarts. If the oldest job is more than five
+minutes overdue (one worker lease), check worker logs and DB availability. Group by kind without reading payloads:
+`select kind, count(*), min(due_at) from outbox where due_at <= extract(epoch from now()) * 1000 group by kind`.
+Check provider errors and dropped jobs separately: a queue can drain by discarding work. Don't reset leases or replay
+jobs blindly; delivery is at least once.
 
 ## Backup and restore
 

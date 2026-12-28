@@ -115,7 +115,7 @@ fun Application.module(services: Services?, gateway: PushGateway?, metricsToken:
     install(MicrometerMetrics) { registry = Metrics.registry }
     if (services != null) orbits(services) else routing { get("/health") { call.respondHealth() } }
     if (gateway != null) routing { gatewayRoutes(gateway) }
-    routing { metricsRoute(metricsToken) }
+    routing { metricsRoute(metricsToken, services?.outbox) }
 }
 
 data class Settings(

@@ -64,6 +64,12 @@ class Outbox(val db: Db) : AutoCloseable {
 
     suspend fun enqueue(kind: Kind, target: Long, payload: ByteArray) = db.tx { enqueue(it, kind, target, payload) }
 
+    // Use outbox_due_idx. Keep leased work visible until it finishes; scheduled retries aren't overdue.
+    suspend fun oldestOverdueSeconds(): Long = db.tx { dsl ->
+        val due = dsl.select(OUTBOX.DUE_AT).from(OUTBOX).orderBy(OUTBOX.DUE_AT).limit(1).fetchOne(OUTBOX.DUE_AT)
+        if (due == null) 0L else (now() - due).coerceAtLeast(0L) / 1000
+    }
+
     /** The worker loop: on every commit that queued work, and every second for retries and other nodes' leases. */
     fun start() {
         scope.launch {
