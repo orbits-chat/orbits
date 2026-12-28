@@ -5,7 +5,10 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import me.startupme.orbits.db.Tables.WORKSPACE_ONBOARDING_GRANTS
+import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.CreateWorkspace
+import me.startupme.orbits.proto.v1.DefaultChannels
+import me.startupme.orbits.proto.v1.ListConversations
 import me.startupme.orbits.proto.v1.Workspace
 import me.startupme.orbits.proto.v1.Workspaces
 import kotlin.test.Test
@@ -38,10 +41,24 @@ class WorkspaceOnboardingTest {
         assertEquals(401, rest(HttpMethod.Post, complete, admin.token, draft).status.value)
         assertEquals(400, rest(HttpMethod.Post, complete, grant, draft.toBuilder().addInviteEmails("person@example.com").build()).status.value)
         assertEquals(0, rest(HttpMethod.Get, workspaces, admin.token).parse(Workspaces.newBuilder()).workspacesCount)
-        val created = rest(HttpMethod.Post, complete, grant, draft).parse(Workspace.newBuilder())
+        val setup = draft.toBuilder().addInitialChannels(" #News ").addInitialChannels("help").build()
+        for (invalid in listOf(listOf("news"), listOf("#"), listOf("x".repeat(81)), (1..9).map { "channel-$it" })) {
+            assertEquals(400, rest(HttpMethod.Post, complete, grant, setup.toBuilder().addAllInitialChannels(invalid).build()).status.value)
+        }
+        assertEquals(0, rest(HttpMethod.Get, workspaces, admin.token).parse(Workspaces.newBuilder()).workspacesCount)
+        val created = rest(HttpMethod.Post, complete, grant, setup).parse(Workspace.newBuilder())
         val retry = rest(HttpMethod.Post, complete, grant, draft.toBuilder().setName("Another").build()).parse(Workspace.newBuilder())
         assertTrue(created.openJoin)
         assertEquals(created.id, retry.id)
+        val url = "$workspaces/${created.id}"
+        val defaults = rest(HttpMethod.Get, "$url/default-channels", admin.token).parse(DefaultChannels.newBuilder()).channelsList
+        assertEquals(listOf("News", "help"), defaults.map { it.name })
+        assertTrue(defaults.all { it.autoJoin })
+        rest(HttpMethod.Post, "$url/join", other.token).parse(Workspace.newBuilder())
+        for (user in listOf(admin, other)) {
+            val channels = connect(user.token).first.request(ClientFrame.newBuilder().setListConversations(ListConversations.getDefaultInstance()))
+            assertEquals(defaults.map { it.id }.toSet(), channels.conversations.conversationsList.map { it.id }.toSet())
+        }
         assertEquals(1, rest(HttpMethod.Get, workspaces, admin.token).parse(Workspaces.newBuilder()).workspacesCount)
         assertEquals(200, rest(HttpMethod.Post, issue, admin.token).status.value)
         assertEquals(401, rest(HttpMethod.Post, complete, grant, draft).status.value)

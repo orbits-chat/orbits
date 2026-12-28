@@ -6,7 +6,7 @@ separately. Sign in with an orbits account. What you see follows your scopes (D1
 | Account holds | Sees |
 |---|---|
 | `server:admin` | **Server**: stats; users (search, suspend, set password, grant or drop `server:admin`, delete); every workspace (create with name, description, photo, directory listing and open participation; see which are listed; open any of them); every registered app (suspend: its bots stop working and nobody can install it; delete). Plus everything below for every workspace |
-| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), app catalog (installed badges, install, open app settings when offered), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, moderator deletion, delete) |
+| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), app catalog (installed badges, install, open app settings when offered), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, default channels, moderator deletion, delete) |
 | `members:invite` / `members:remove` | That workspace's members, plus invites or the remove button |
 | any account | **Developers** (`/developers` lands here): register OAuth apps; per app: settings, an install-link builder (PKCE, token exchange command), installations, webhook test and 7-day log, new secrets, delete. **API reference**: a guide for app authors (install flow, calling the API, webhook signature checks in Node and Python, scopes, limits) and the `.proto` files this server was built with, copied in at build time so they always match |
 
@@ -15,6 +15,12 @@ protection.
 
 The console speaks English, Korean, Japanese and German: it follows the browser, and the picker in the sidebar
 switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays English.
+
+## Default channels
+
+During workspace creation, optionally upload a photo and enter up to 10 channel names, one per line. Each channel is created with the owner as its first member and automatic participation enabled. The hosted onboarding page and admin console both use `CreateWorkspace.initial_channels`.
+
+Under **Workspace → Settings → Default channels**, select active, unencrypted public channels and save. Clear all selections to disable automatic participation (the initial state). New users joining by invite or open participation can read the selected channels' existing history. Existing members and bots are unaffected. Full channels are skipped; archiving a channel clears its selection.
 
 ## Why it lives in this repository
 

@@ -34,6 +34,9 @@ label { display: block; font-size: .925rem; font-weight: 600; margin: .4rem 0; }
 input, textarea, button { font: inherit; }
 #name, textarea { display: block; width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .8rem; }
 #name { margin-bottom: 1rem; }
+label[for="channels"] { margin-top: 1.4rem; }
+#channel-preview { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .75rem; }
+#channel-preview span { background: var(--soft); color: var(--brand); font-size: .875rem; padding: .25rem .6rem; border-radius: .4rem; overflow-wrap: anywhere; }
 textarea { resize: vertical; margin-bottom: .5rem; }
 small { display: block; font-size: .85rem; font-weight: 400; color: var(--muted); margin-top: .2rem; }
 .photo { display: flex; align-items: center; gap: 1rem; cursor: pointer; position: relative; border-radius: .8rem; margin-top: 1.25rem; }
@@ -76,8 +79,8 @@ button:disabled { opacity: .6; cursor: default; }
   button { padding-inline: .8rem; }
   #continue { flex: 1; min-width: 0; }
 }
-@media (max-width: 420px) {
-  ol:lang(de) { justify-content: space-between; }
-  ol:lang(de) li { flex: none; flex-direction: column; }
-  ol:lang(de) li::after { display: none; }
+@media (max-width: 550px) {
+  ol { justify-content: space-between; }
+  ol li, ol li:not(:last-child) { flex: 1; flex-direction: column; text-align: center; overflow-wrap: anywhere; }
+  ol li:not(:last-child)::after { display: none; }
 }

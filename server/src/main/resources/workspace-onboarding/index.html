@@ -27,6 +27,7 @@
     <form id="onboarding" hidden>
       <ol id="progress" aria-label="Setup progress">
         <li aria-current="step" data-copy="basicsStep">Basics</li>
+        <li data-copy="customizeStep">Customize</li>
         <li data-copy="visibilityStep">Visibility</li>
         <li data-copy="invitesStep">Invites</li>
       </ol>
@@ -36,6 +37,9 @@
         <input id="name" autocomplete="organization" maxlength="80" required>
         <label for="description" data-copy="description">Workspace description (optional)</label>
         <textarea id="description" rows="2" maxlength="500"></textarea>
+      </fieldset>
+      <fieldset data-step="1" hidden>
+        <legend data-copy="customizeTitle">Customize your first workspace</legend>
         <label class="photo" for="photo">
           <input id="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help">
           <span class="identity"><img id="photo-preview" alt="" hidden><span id="initials" aria-hidden="true">O</span></span>
@@ -44,8 +48,12 @@
           </span>
         </label>
         <button id="remove-photo" type="button" class="text" data-copy="removePhoto" hidden>Remove photo</button>
+        <label for="channels" data-copy="channels">Initial channels (optional)</label>
+        <textarea id="channels" rows="3" maxlength="1000" aria-describedby="channel-help" spellcheck="false" placeholder="#general&#10;#announcements"></textarea>
+        <small id="channel-help" data-copy="channelHelp">Enter up to 10 names, one per line. New members automatically join these public channels and can read earlier messages. You can change the defaults in the admin console.</small>
+        <div id="channel-preview"></div>
       </fieldset>
-      <fieldset data-step="1" hidden>
+      <fieldset data-step="2" hidden>
         <legend data-copy="visibilityTitle">Who can find your workspace?</legend>
         <label class="choice"><input type="radio" name="visibility" value="private" checked><span><strong data-copy="private">Private</strong><small data-copy="privateHelp">Hidden from the workspace directory. People need an invite to join.</small></span></label>
         <label class="choice"><input type="radio" name="visibility" value="listed"><span><strong data-copy="listed">Public on this server</strong><small data-copy="listedHelp">People signed in to this server can find it in the workspace directory.</small></span></label>
@@ -56,7 +64,7 @@
           <p data-copy="joiningHelp">The directory never shows the member list, channels, or messages. Even a public workspace requires an invite unless you allow people to join without one.</p>
         </details>
       </fieldset>
-      <fieldset data-step="2" hidden>
+      <fieldset data-step="3" hidden>
         <legend data-copy="invitesTitle">Invite your first teammates</legend>
         <label for="emails" data-copy="emails">Email addresses (optional)</label>
         <textarea id="emails" rows="4" maxlength="5200" aria-describedby="email-help" inputmode="email" spellcheck="false" placeholder="team@example.com"></textarea>

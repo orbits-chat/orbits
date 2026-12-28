@@ -8,6 +8,9 @@ const language = (params.get('lang') || (!embedded && localStorage.getItem('loca
 const translations = {
   ko: {
     title: '워크스페이스 만들기', basicsStep: '기본 정보', visibilityStep: '공개 범위', invitesStep: '초대', basicsTitle: '워크스페이스 이름을 정하세요',
+    customizeStep: '꾸미기', customizeTitle: '첫 워크스페이스 꾸미기', channels: '초기 채널 (선택)',
+    channelHelp: '한 줄에 하나씩 최대 10개까지 입력하세요. 새 멤버는 이 공개 채널에 자동으로 참여하고 이전 메시지도 볼 수 있어요. 기본 참여 채널은 관리 콘솔에서 변경할 수 있어요.',
+    invalidChannels: '채널 이름은 중복 없이 1~80자로, 최대 10개까지 입력하세요.',
     name: '워크스페이스 이름', description: '워크스페이스 소개 (선택)', descriptionLength: '소개는 500바이트 이하로 입력하세요.', photo: '워크스페이스 사진 (선택)', photoHelp: '10MB 미만의 JPEG, PNG, WebP를 선택하세요.', removePhoto: '사진 제거',
     visibilityTitle: '누가 이 워크스페이스를 찾을 수 있나요?', private: '비공개', privateHelp: '워크스페이스 탐색 목록에 나오지 않으며, 초대로만 참여할 수 있습니다.',
     listed: '공개 — 이 서버에서만', listedHelp: '이 서버에 로그인한 사용자가 탐색 목록에서 찾을 수 있습니다.', open: '로그인한 사용자가 초대 없이 참여할 수 있게 허용',
@@ -21,6 +24,9 @@ const translations = {
   },
   ja: {
     title: 'ワークスペースを作成', basicsStep: '基本情報', visibilityStep: '公開範囲', invitesStep: '招待', basicsTitle: 'ワークスペースの名前を決める',
+    customizeStep: '設定', customizeTitle: '最初のワークスペースをカスタマイズ', channels: '最初のチャンネル（任意）',
+    channelHelp: '1行に1つ、最大10個まで入力できます。新しいメンバーはこれらの公開チャンネルに自動参加し、過去のメッセージも読めます。既定の参加先は管理画面で変更できます。',
+    invalidChannels: '重複しない1〜80文字のチャンネル名を最大10個まで入力してください。',
     name: 'ワークスペース名', description: '説明（任意）', descriptionLength: '説明は 500 バイト以内で入力してください。', photo: 'ワークスペースの画像（任意）', photoHelp: '10 MB 未満の JPEG、PNG、WebP を選んでください。', removePhoto: '画像を削除',
     visibilityTitle: '誰がワークスペースを見つけられますか？', private: '非公開', privateHelp: 'ワークスペースの一覧には表示されず、参加には招待が必要です。',
     listed: '公開（このサーバー内のみ）', listedHelp: 'このサーバーにログインしたユーザーが一覧で見つけられます。', open: 'ログインしたユーザーは招待なしで参加できる',
@@ -34,6 +40,9 @@ const translations = {
   },
   de: {
     title: 'Arbeitsbereich erstellen', basicsStep: 'Grundlagen', visibilityStep: 'Sichtbarkeit', invitesStep: 'Einladungen', basicsTitle: 'Gib deinem Arbeitsbereich einen Namen',
+    customizeStep: 'Gestaltung', customizeTitle: 'Gestalte deinen ersten Arbeitsbereich', channels: 'Erste Kanäle (optional)',
+    channelHelp: 'Bis zu 10 Namen, einer pro Zeile. Neue Mitglieder treten diesen öffentlichen Kanälen automatisch bei und können den Verlauf lesen. Die Standardkanäle lassen sich in der Verwaltung ändern.',
+    invalidChannels: 'Gib bis zu 10 unterschiedliche Kanalnamen mit je 1–80 Zeichen ein.',
     name: 'Name des Arbeitsbereichs', description: 'Beschreibung (optional)', descriptionLength: 'Die Beschreibung darf höchstens 500 Byte lang sein.', photo: 'Bild des Arbeitsbereichs (optional)', photoHelp: 'Wähle ein JPEG, PNG oder WebP unter 10 MB.', removePhoto: 'Bild entfernen',
     visibilityTitle: 'Wer kann den Arbeitsbereich finden?', private: 'Privat', privateHelp: 'Nicht im Verzeichnis sichtbar. Der Beitritt ist nur mit einer Einladung möglich.',
     listed: 'Öffentlich auf diesem Server', listedHelp: 'Personen, die auf diesem Server angemeldet sind, können ihn im Verzeichnis finden.', open: 'Angemeldete Personen dürfen ohne Einladung beitreten',
@@ -47,6 +56,7 @@ const translations = {
   },
 }
 const copy = {
+  invalidChannels: 'Enter up to 10 unique channel names of 1–80 characters each.',
   next: 'Continue', create: 'Create workspace', descriptionLength: 'Use up to 500 bytes for the description.', expired: 'Setup expired. Open Create workspace again in the app.', signInAgain: 'Your session expired. Sign in again.',
   invalidEmail: 'Check the email addresses. You can add up to 20.', invalidPhoto: 'Choose a JPEG, PNG or WebP image under 10 MB.', failed: 'Could not create the workspace. Try again.',
   ...translations[language],
@@ -78,7 +88,7 @@ function show(index) {
   steps.forEach((el, i) => { el.hidden = el.disabled = i !== index })
   progress.forEach((el, i) => { if (i === index) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current') })
   $('back').hidden = index === 0
-  button.textContent = index === 2 ? copy.create : copy.next
+  button.textContent = index === steps.length - 1 ? copy.create : copy.next
   const legend = steps[index].querySelector('legend')
   legend.tabIndex = -1
   legend.focus()
@@ -91,6 +101,15 @@ $('back').onclick = () => { error(''); show(step - 1) }
 $('name').oninput = () => {
   $('name').setCustomValidity('')
   $('initials').textContent = [...$('name').value.trim()].slice(0, 2).join('').toUpperCase() || 'O'
+}
+const channelNames = () => $('channels').value.split('\n').map(line => line.trim()).filter(Boolean)
+$('channels').oninput = () => {
+  const names = channelNames().slice(0, 10)
+  $('channel-preview').replaceChildren(...names.map(name => {
+    const tag = document.createElement('span')
+    tag.textContent = '#' + name.replace(/^#/, '').trim()
+    return tag
+  }))
 }
 form.onchange = event => {
   if (event.target.name !== 'visibility') return
@@ -155,7 +174,12 @@ form.onsubmit = async event => {
   if (!name) { show(0); $('name').value = ''; $('name').reportValidity(); return }
   const description = $('description').value.trim()
   if (new TextEncoder().encode(description).length > 500) { show(0); error(copy.descriptionLength); $('description').focus(); return }
-  if (step < 2) { show(step + 1); return }
+  const initialChannels = channelNames()
+  const keys = initialChannels.map(name => name.replace(/^#/, '').trim().toLowerCase())
+  if (step > 0 && (keys.length > 10 || keys.some(key => !key || key.length > 80) || new Set(keys).size !== keys.length)) {
+    show(1); error(copy.invalidChannels); $('channels').focus(); return
+  }
+  if (step < steps.length - 1) { show(step + 1); return }
   const inviteEmails = [...new Set($('emails').value.trim().toLowerCase().split(/[,\s]+/).filter(Boolean))]
   if (inviteEmails.length > 20 || inviteEmails.some(email => email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
     error(copy.invalidEmail); $('emails').focus(); return
@@ -165,7 +189,7 @@ form.onsubmit = async event => {
   try {
     if (!grant) grant = await post('grant', token, {})
     if (!validGrant(grant)) throw Error(copy.failed)
-    const created = await post('complete', grant, { name, description, listed, openJoin: listed && $('open').checked, inviteEmails, avatarJpeg })
+    const created = await post('complete', grant, { name, description, listed, openJoin: listed && $('open').checked, inviteEmails, avatarJpeg, initialChannels })
     if (typeof created.id !== 'string' || !/^[1-9]\d*$/.test(created.id)) throw Error(copy.failed)
     location.replace(embedded ? `${path}?created=${created.id}` : `/?workspace=${created.id}`)
     return

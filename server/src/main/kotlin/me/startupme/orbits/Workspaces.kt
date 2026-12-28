@@ -37,7 +37,7 @@ import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
 
 /** Workspaces, their members, scopes and invites (D10). */
-class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService, private val mailer: Mailer) {
+class WorkspaceService(private val db: Db, private val hub: Hub, private val settings: Settings, private val notifier: Notifier, private val uploads: UploadService, private val mailer: Mailer, private val conversations: Conversations) {
     private val invitesMailedPerUser = RateLimiter(max = 50, windowMillis = 3_600_000)
 
     suspend fun create(p: Principal, r: CreateWorkspace): Workspace = db.tx { create(it, p, r) }
@@ -61,6 +61,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
             .set(WORKSPACES.CREATED_AT, now())
             .returning().fetchOne()!!
         joinWorkspace(dsl, ws.id, p.userId, Scopes.ADMIN_PRESET)
+        conversations.createInitialChannels(dsl, ws.id, p.userId, r.initialChannelsList)
         if (emails.isNotEmpty()) issueInvite(dsl, p, ws.id, emails, emails.size, DEFAULT_INVITE_SECONDS)
         return ws.toProto(Scopes.ADMIN_PRESET)
     }
@@ -150,6 +151,11 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         }).setNextAfterId(if (rows.size > DIRECTORY_PAGE) page.last().id else 0L).build()
     }
 
+    internal fun joinMember(dsl: DSLContext, workspaceId: Long, p: Principal) {
+        joinWorkspace(dsl, workspaceId, p.userId, Scopes.MEMBER_PRESET)
+        conversations.joinDefaults(dsl, workspaceId, p)
+    }
+
     suspend fun joinListed(p: Principal, workspaceId: Long): Workspace {
         if (p.user.isBot) throw forbidden("open participation requires a user account")
         var joined = false
@@ -158,7 +164,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
                 .forNoKeyUpdate().fetchOne() ?: throw notFound("workspace not found")
             val scopes = workspaceScopes(dsl, workspaceId, p.userId) ?: run {
                 if (!row.openJoin) throw forbidden("workspace requires an invite")
-                joinWorkspace(dsl, workspaceId, p.userId, Scopes.MEMBER_PRESET)
+                joinMember(dsl, workspaceId, p)
                 joined = true
                 Scopes.MEMBER_PRESET
             }
@@ -226,7 +232,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
                 ?: throw notFound("workspace not found")
             val scopes = workspaceScopes(dsl, workspaceId, p.userId) ?: run {
                 consumeInvite(dsl, code)
-                joinWorkspace(dsl, workspaceId, p.userId, Scopes.MEMBER_PRESET)
+                joinMember(dsl, workspaceId, p)
                 joined = true
                 Scopes.MEMBER_PRESET
             }

@@ -43,6 +43,7 @@ import me.startupme.orbits.proto.v1.SetSuspension
 import me.startupme.orbits.proto.v1.ServerPolicy
 import me.startupme.orbits.proto.v1.UpdateApp
 import me.startupme.orbits.proto.v1.UpdateMe
+import me.startupme.orbits.proto.v1.SetDefaultChannels
 import me.startupme.orbits.proto.v1.UpdateWorkspace
 import me.startupme.orbits.proto.v1.UpdateNotificationSettings
 import me.startupme.orbits.proto.v1.UpdateProfile
@@ -178,6 +179,10 @@ fun Route.restRoutes(s: Services) {
         val q = call.request.queryParameters
         ws.discover(p, q["query"].orEmpty(), q["after_id"]?.toLongOrNull()?.coerceAtLeast(0) ?: 0L)
     } }
+    get("/v1/workspaces/{id}/default-channels") { call.rpc { s.conversations.defaultChannels(call.principal(auth), call.id("id")) } }
+    put("/v1/workspaces/{id}/default-channels") {
+        call.rpc(SetDefaultChannels.newBuilder()) { s.conversations.defaultChannels(call.principal(auth), call.id("id"), it.channelIdsList.toSet()) }
+    }
     post("/v1/workspaces/{id}/join") { call.rpc { ws.joinListed(call.principal(auth), call.id("id")) } }
     get("/v1/workspaces/{id}") { call.rpc { ws.get(call.principal(auth), call.id("id")) } }
     put("/v1/workspaces/{id}") { call.rpc(UpdateWorkspace.newBuilder()) { ws.update(call.principal(auth), call.id("id"), it.build()) } }

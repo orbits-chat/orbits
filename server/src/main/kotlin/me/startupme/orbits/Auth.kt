@@ -36,7 +36,7 @@ data class Principal(val user: User, val deviceId: Long) {
     val userId: Long get() = user.id
 }
 
-class Auth(private val db: Db, private val settings: Settings, private val hub: Hub, private val notifier: Notifier, private val mail: AccountMail) {
+class Auth(private val db: Db, private val settings: Settings, private val hub: Hub, private val notifier: Notifier, private val mail: AccountMail, private val workspaces: WorkspaceService) {
     private val idleMillis = settings.sessionIdleDays * DAY
     val limits = Limits()
     private val signupsPerIp = RateLimiter(max = 10, windowMillis = HOUR)
@@ -76,9 +76,10 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
                 // The first account administers the server, so a fresh install can bootstrap itself (D10).
                 if (first) grantServerScopes(dsl, user.id, Scopes.SERVER)
                 mail.sendVerification(dsl, user.id, email)
-                if (workspaceId != null) joinWorkspace(dsl, workspaceId, user.id, Scopes.MEMBER_PRESET)
+                val result = issue(dsl, user, r.deviceName)
+                if (workspaceId != null) workspaces.joinMember(dsl, workspaceId, Principal(result.user, result.deviceId))
                 joined = workspaceId
-                issue(dsl, user, r.deviceName)
+                result
             }.also { result -> joined?.let { announceJoined(db, hub, it, result.user.id) } }
         } catch (e: DataAccessException) {
             if (e.isUniqueViolation()) throw invalid("handle or email is taken")

@@ -42,6 +42,8 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   POST   /v1/workspaces/{id}/join            signed-in account -> Workspace (listed, open join)
 //   GET    /v1/workspaces/{id}                 Workspace (member or server admin)
 //   PUT    /v1/workspaces/{id}                 workspace:admin UpdateWorkspace -> Workspace
+//   GET    /v1/workspaces/{id}/default-channels workspace:admin -> DefaultChannels
+//   PUT    /v1/workspaces/{id}/default-channels workspace:admin SetDefaultChannels -> DefaultChannels
 //   DELETE /v1/workspaces/{id}                 workspace:admin DeleteWorkspace -> Ok (everything in it goes)
 //   POST   /v1/workspaces/{id}/invites         members:invite CreateInvite -> Invite
 //   GET    /v1/workspaces/{id}/invites         members:invite            -> Invites (live invites; codes are not stored)
@@ -157,6 +159,7 @@ message CreateWorkspace {
   bool open_join = 4; // requires listed
   bytes avatar_jpeg = 5; // optional, up to 16 KiB and 128 × 128 pixels
   repeated string invite_emails = 6; // queue initial invitations as part of creation; same limits as CreateInvite
+  repeated string initial_channels = 7; // up to 10 unique names; public plaintext channels with automatic join
 }
 
 message WorkspaceDirectory {
@@ -231,6 +234,19 @@ message PasswordResetRequest {
 message PasswordResetConfirm {
   string token = 1;        // from the link in the mail; single use, one hour
   string new_password = 2;
+}
+
+message DefaultChannels {
+  message Channel {
+    int64 id = 1;
+    string name = 2;
+    bool auto_join = 3;
+  }
+  repeated Channel channels = 1; // eligible public channels only
+}
+
+message SetDefaultChannels {
+  repeated int64 channel_ids = 1; // replace the selection; empty disables automatic joins
 }
 
 message UpdateWorkspace {

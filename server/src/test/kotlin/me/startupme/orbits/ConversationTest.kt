@@ -10,6 +10,7 @@ import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.CreateConversation
 import me.startupme.orbits.proto.v1.CreateUpload
 import me.startupme.orbits.proto.v1.CreateWorkspace
+import me.startupme.orbits.proto.v1.DefaultChannels
 import me.startupme.orbits.proto.v1.DeleteConversation
 import me.startupme.orbits.proto.v1.Error
 import me.startupme.orbits.proto.v1.FileUrl
@@ -31,11 +32,13 @@ import me.startupme.orbits.proto.v1.Reaction
 import me.startupme.orbits.proto.v1.RemoveMember
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
+import me.startupme.orbits.proto.v1.SetDefaultChannels
 import me.startupme.orbits.proto.v1.SetMessageStyle
 import me.startupme.orbits.proto.v1.SetScopes
 import me.startupme.orbits.proto.v1.UpdateConversation
 import me.startupme.orbits.proto.v1.UpdateMe
 import me.startupme.orbits.proto.v1.UpdateProfile
+import me.startupme.orbits.proto.v1.UpdateWorkspace
 import me.startupme.orbits.proto.v1.UploadTicket
 import me.startupme.orbits.proto.v1.User
 import me.startupme.orbits.proto.v1.Workspace
@@ -79,6 +82,49 @@ class ConversationTest {
             assertEquals(channel.id, pushed.id)
             assertEquals(channel.topic, pushed.topic)
         }
+    }
+
+    @Test
+    fun `default channels apply only on workspace entry by signup, invite or open join`() = orbitsTest(Settings(openSignup = true)) {
+        val t = team("alice", "bob")
+        val owner = t["alice"].token
+        val (a, _) = connect(owner)
+        val ws = "/v1/workspaces/${t.workspace.id}"
+        val url = "$ws/default-channels"
+        suspend fun select(vararg ids: Long) = rest(HttpMethod.Put, url, owner, SetDefaultChannels.newBuilder().addAllChannelIds(ids.toList()).build())
+        suspend fun joined(token: String) = connect(token).first.request(ClientFrame.newBuilder().setListConversations(ListConversations.getDefaultInstance()))
+            .conversations.conversationsList.map { it.id }.toSet()
+        val news = a.request(create(t, Conversation.Kind.CHANNEL, "news")).conversations.getConversations(0).id
+        val help = a.request(create(t, Conversation.Kind.CHANNEL, "help")).conversations.getConversations(0).id
+        val privateId = a.request(create(t, Conversation.Kind.GROUP, "private")).conversations.getConversations(0).id
+        val encrypted = a.request(create(t, Conversation.Kind.CHANNEL, "encrypted", e2ee = true)).conversations.getConversations(0).id
+        val other = rest(HttpMethod.Post, "/v1/workspaces", owner, CreateWorkspace.newBuilder().setName("other").build()).parse(Workspace.newBuilder())
+        val foreign = a.request(create(t, Conversation.Kind.CHANNEL, "other").apply { createConversationBuilder.workspaceId = other.id })
+            .conversations.getConversations(0).id
+        assertEquals(listOf(news, help), rest(HttpMethod.Get, url, owner).parse(DefaultChannels.newBuilder()).channelsList.map { it.id })
+        assertEquals(403, rest(HttpMethod.Get, url, t["bob"].token).status.value)
+        assertEquals(403, rest(HttpMethod.Put, url, t["bob"].token, SetDefaultChannels.getDefaultInstance()).status.value)
+        assertEquals(listOf(news, help), select(news, help).parse(DefaultChannels.newBuilder()).channelsList.filter { it.autoJoin }.map { it.id })
+        for (invalid in listOf(privateId, encrypted, foreign)) assertEquals(400, select(invalid).status.value)
+        val code = invite(owner, t.workspace.id)
+        val invited = signup("invited", code)
+        assertEquals(setOf(news, help), joined(invited.token))
+        assertEquals(invited.user.id, a.request(history(news)).events.eventsList.single().membership.userId)
+        assertEquals(200, rest(HttpMethod.Post, "/v1/invites/$code/accept", t["bob"].token).status.value)
+        assertTrue(joined(t["bob"].token).isEmpty())
+        a.request(ClientFrame.newBuilder().setUpdateConversation(UpdateConversation.newBuilder().setConversationId(help).setArchived(true)))
+        assertEquals(400, select(help).status.value)
+        val existing = signup("existing")
+        assertEquals(200, rest(HttpMethod.Post, "/v1/invites/$code/accept", existing.token).status.value)
+        assertEquals(setOf(news), joined(existing.token))
+        rest(HttpMethod.Put, ws, owner, UpdateWorkspace.newBuilder().setListed(true).setOpenJoin(true).build()).parse(Workspace.newBuilder())
+        val visitor = signup("visitor")
+        repeat(2) { rest(HttpMethod.Post, "$ws/join", visitor.token).parse(Workspace.newBuilder()) }
+        assertEquals(setOf(news), joined(visitor.token))
+        assertEquals(3, a.request(history(news)).events.eventsCount)
+        assertEquals(200, select().status.value)
+        assertTrue(joined(signup("later", code).token).isEmpty())
+        assertEquals(setOf(news), joined(visitor.token))
     }
 
     @Test

@@ -180,16 +180,16 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
         outbox.handle(Outbox.Kind.FEEDBACK) { job, last -> feedback.run(job, last) }
     }
     val mail = AccountMail(db, hub, mailer, settings.publicUrl, settings.digestDelayMinutes * 60_000)
-    val auth = Auth(db, settings, hub, notifier, mail)
     val userBlocks = UserBlocks(db)
     val uploads = UploadService(db, storage, settings.maxUploadBytes)
-    val workspaces = WorkspaceService(db, hub, settings, notifier, uploads, mailer)
     val linkPreviews = LinkPreviews(db)
     val bots = BotService(db, hub, webhooks)
     val marketplace = Marketplace(db, settings, webhooks)
     val search = Search(db, settings.search)
     val timeline = Timeline(db, hub, uploads, webhooks, notifier, search, settings.moderatorDeletion)
     val conversations = Conversations(db, hub, timeline, uploads, notifier)
+    val workspaces = WorkspaceService(db, hub, settings, notifier, uploads, mailer, conversations)
+    val auth = Auth(db, settings, hub, notifier, mail, workspaces)
     val apps = AppService(db, hub, bots, webhooks, notifier, marketplace, conversations)
     val profiles = Profiles(db, hub, auth, uploads)
     val accounts = AccountService(db, hub, timeline, apps, uploads)

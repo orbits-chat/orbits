@@ -230,7 +230,7 @@ class AppService(
             }
             install(dsl, app, grant) { replaced = it }.also {
                 if (channel != null) {
-                    try { conversations.joinInstalledApp(dsl, channel, grant.userId, grant.approverDeviceId!!, it.botUserId) }
+                    try { conversations.joinInTransaction(dsl, channel, grant.userId, grant.approverDeviceId!!, it.botUserId) }
                     catch (e: ApiError) { throw OAuthFailure("invalid_grant", e.message) }
                 }
                 if (replaced == null) notifier.queueAppInstalled(dsl, grant.workspaceId, app.name)

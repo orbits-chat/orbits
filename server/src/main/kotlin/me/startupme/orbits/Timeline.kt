@@ -194,10 +194,10 @@ class Timeline(
         membershipDraft(change, userId, p.userId) { after?.invoke(dsl, c); emptyList() }
     }
 
-    /** The member row and this event are committed with the installation. */
-    internal fun appJoined(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, botId: Long) {
+    /** Commit the event with the membership and publish only after commit. */
+    internal fun channelJoined(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, userId: Long) {
         val (event, members) = writeEvent(dsl, channel, actorId, deviceId, Random.nextLong(1, Long.MAX_VALUE),
-            membershipDraft(Membership.Change.JOINED, botId, actorId), mutableListOf())
+            membershipDraft(Membership.Change.JOINED, userId, actorId), mutableListOf())
         afterCommit { publishEvent(event, members) }
     }
 

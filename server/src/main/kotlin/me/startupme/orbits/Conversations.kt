@@ -21,6 +21,7 @@ import me.startupme.orbits.proto.v1.ListConversations
 import me.startupme.orbits.proto.v1.ConversationRemoved
 import me.startupme.orbits.proto.v1.ConversationUpdated
 import me.startupme.orbits.proto.v1.CreateConversation
+import me.startupme.orbits.proto.v1.DefaultChannels
 import me.startupme.orbits.proto.v1.DeleteConversation
 import me.startupme.orbits.proto.v1.JoinChannel
 import me.startupme.orbits.proto.v1.ListChannels
@@ -81,24 +82,45 @@ class Conversations(
                     dsl.update(CONVERSATIONS).setNull(CONVERSATIONS.DM_KEY).where(CONVERSATIONS.ID.eq(old)).execute()
                 }
             }
-            val now = now()
-            val c = dsl.insertInto(CONVERSATIONS)
-                .set(CONVERSATIONS.WORKSPACE_ID, r.workspaceId)
-                .set(CONVERSATIONS.KIND, r.kind.number.toShort())
-                .set(CONVERSATIONS.NAME, r.name.trim())
-                .set(CONVERSATIONS.TOPIC, r.topic.trim())
-                .set(CONVERSATIONS.E2EE, r.e2Ee)
-                .set(CONVERSATIONS.CREATED_AT, now)
-                .set(CONVERSATIONS.LAST_ACTIVITY_AT, now)
-                .set(CONVERSATIONS.DM_KEY, dmKey)
-                .returning().fetchOne()!!
-            val insert = dsl.insertInto(MEMBERS, MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.JOINED_AT)
-            members.forEach { insert.values(c.id, it, now) }
-            insert.execute()
-            load(dsl, listOf(c.id), p.userId).single()
+            val id = insertConversation(dsl, r, members, dmKey)
+            load(dsl, listOf(id), p.userId).single()
         } }
         if (!existed) hub.publish(members, updated(conversation))
         return conversation
+    }
+
+    internal fun createInitialChannels(dsl: DSLContext, workspaceId: Long, ownerId: Long, names: List<String>) {
+        if (names.isEmpty()) return
+        if (names.size > 10) throw invalid("choose at most 10 initial channels")
+        val channels = names.map { it.trim().removePrefix("#").trim() }
+        if (channels.any { it.isEmpty() || it.length > 80 || it.contains('\n') || it.contains('\r') || it.contains('\u0000') } ||
+            channels.distinctBy { it.lowercase() }.size != channels.size) throw invalid("choose unique channel names of 1 to 80 characters")
+        val members = listOf(ownerId)
+        val ids = channels.map { name ->
+            val r = CreateConversation.newBuilder().setWorkspaceId(workspaceId).setKind(Conversation.Kind.CHANNEL).setName(name).build()
+            insertConversation(dsl, r, members, null, autoJoin = true)
+        }
+        val frames = load(dsl, ids, ownerId).map(::updated)
+        afterCommit { frames.forEach { hub.publish(members, it) } }
+    }
+
+    private fun insertConversation(dsl: DSLContext, r: CreateConversation, members: List<Long>, dmKey: String?, autoJoin: Boolean = false): Long {
+        val now = now()
+        val id = dsl.insertInto(CONVERSATIONS)
+            .set(CONVERSATIONS.WORKSPACE_ID, r.workspaceId)
+            .set(CONVERSATIONS.KIND, r.kind.number.toShort())
+            .set(CONVERSATIONS.NAME, r.name.trim())
+            .set(CONVERSATIONS.TOPIC, r.topic.trim())
+            .set(CONVERSATIONS.E2EE, r.e2Ee)
+            .set(CONVERSATIONS.AUTO_JOIN, autoJoin)
+            .set(CONVERSATIONS.CREATED_AT, now)
+            .set(CONVERSATIONS.LAST_ACTIVITY_AT, now)
+            .set(CONVERSATIONS.DM_KEY, dmKey)
+            .returningResult(CONVERSATIONS.ID).fetchSingle().value1()
+        val insert = dsl.insertInto(MEMBERS, MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.JOINED_AT)
+        members.forEach { insert.values(id, it, now) }
+        insert.execute()
+        return id
     }
 
     /** Two people opening their DM at the same moment: the loser hits the unique pair key and finds the winner's. */
@@ -183,8 +205,7 @@ class Conversations(
     }
 
     internal fun initialAppChannel(dsl: DSLContext, workspaceId: Long, channelId: Long, actorId: Long, lock: Boolean = false): ConversationsRecord {
-        val query = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(channelId), CONVERSATIONS.WORKSPACE_ID.eq(workspaceId),
-            CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), CONVERSATIONS.E2EE.isFalse, CONVERSATIONS.ARCHIVED.isFalse)
+        val query = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(channelId), eligibleChannels(workspaceId))
         val channel = (if (lock) query.forUpdate() else query).fetchOne()
         if (channel == null || !dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(channelId), MEMBERS.USER_ID.eq(actorId))) {
             throw invalid("choose an active, unencrypted channel you belong to in this workspace")
@@ -192,10 +213,42 @@ class Conversations(
         return channel
     }
 
-    internal fun joinInstalledApp(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, botId: Long) {
-        if (insertMember(dsl, channel.id, botId) == 0) return
-        if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(channel.id)) > MAX_MEMBERS) throw invalid("too many members")
-        timeline.appJoined(dsl, channel, actorId, deviceId, botId)
+    private fun eligibleChannels(workspaceId: Long) = CONVERSATIONS.WORKSPACE_ID.eq(workspaceId)
+        .and(CONVERSATIONS.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()))
+        .and(CONVERSATIONS.E2EE.isFalse).and(CONVERSATIONS.ARCHIVED.isFalse)
+
+    suspend fun defaultChannels(p: Principal, workspaceId: Long, selected: Set<Long>? = null): DefaultChannels = db.tx { dsl ->
+        requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+        val query = dsl.selectFrom(CONVERSATIONS).where(eligibleChannels(workspaceId)).orderBy(CONVERSATIONS.ID)
+        val rows = (if (selected == null) query else query.forUpdate()).fetch()
+        if (selected != null) {
+            if (!rows.map { it.id }.toSet().containsAll(selected)) throw invalid("choose active public plaintext channels in this workspace")
+            for (row in rows) if (row.autoJoin != (row.id in selected)) {
+                row.autoJoin = row.id in selected
+                row.store()
+            }
+        }
+        DefaultChannels.newBuilder().addAllChannels(rows.map {
+            DefaultChannels.Channel.newBuilder().setId(it.id).setName(it.name).setAutoJoin(it.autoJoin).build()
+        }).build()
+    }
+
+    internal fun joinDefaults(dsl: DSLContext, workspaceId: Long, p: Principal) {
+        if (p.user.isBot) return
+        val channels = dsl.selectFrom(CONVERSATIONS).where(eligibleChannels(workspaceId), CONVERSATIONS.AUTO_JOIN.isTrue)
+            .orderBy(CONVERSATIONS.ID).forUpdate().fetch()
+        for (channel in channels) {
+            joinInTransaction(dsl, channel, p.userId, p.deviceId, p.userId, skipFull = true)
+        }
+    }
+
+    internal fun joinInTransaction(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, userId: Long, skipFull: Boolean = false) {
+        if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(channel.id)) >= MAX_MEMBERS) {
+            if (skipFull || dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(channel.id), MEMBERS.USER_ID.eq(userId))) return
+            throw invalid("too many members")
+        }
+        if (insertMember(dsl, channel.id, userId) == 0) return
+        timeline.channelJoined(dsl, channel, actorId, deviceId, userId)
         val audience = memberIds(dsl, channel.id)
         val frame = updated(load(dsl, listOf(channel.id), null).single())
         afterCommit { hub.publish(audience, frame) }
@@ -237,6 +290,7 @@ class Conversations(
             if (r.hasName()) c.name = r.name.trim()
             if (r.hasTopic()) c.topic = r.topic.trim()
             if (r.hasArchived()) c.archived = r.archived
+            if (r.archived) c.autoJoin = false
             c.store()
         }
         return publishUpdated(r.conversationId, p.userId)

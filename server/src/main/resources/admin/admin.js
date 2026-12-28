@@ -425,10 +425,15 @@ const SERVER = {
     crumbs(t('Server'), t('Workspaces'));
     const create = () => {
       const f = workspaceFields();
+      const channels = h('textarea', { rows: 3, maxLength: 1000, placeholder: '#general\n#announcements' });
+      f.body.push(field(t('Default channels'), channels, t('Enter up to 10 public channel names, one per line. New members automatically join and can read earlier messages.')));
       return openDialog({ title: t('Create workspace'), text: t('You become the admin of workspaces you create. Open any workspace to manage it as server admin.'),
         body: f.body, submit: t('Create'), wide: true,
         ready: () => f.name.focus(),
-        onSubmit: async () => { await api('POST', '/v1/workspaces', await f.value()); await loadMe(); } })
+        onSubmit: async () => {
+          const initialChannels = channels.value.split('\n').map(line => line.trim()).filter(Boolean);
+          await api('POST', '/v1/workspaces', { ...await f.value(), initialChannels }); await loadMe();
+        } })
         .then(ok => ok && (toast(t('Workspace created')), route()));
     };
     const list = await paged([t('Workspace'), t('Who can join?'), { label: t('Members'), class: 'right' }, { label: t('Conversations'), class: 'right' }, t('Created'), ''],
@@ -656,7 +661,10 @@ const WORKSPACE = {
   },
 
   async settings(wsId, name) {
-    const policy = await api('GET', `/v1/workspaces/${wsId}`);
+    const defaultsUrl = `/v1/workspaces/${wsId}/default-channels`;
+    const [policy, { channels = [] }] = await Promise.all([api('GET', `/v1/workspaces/${wsId}`), api('GET', defaultsUrl)]);
+    const choices = h('div', { class: 'scope-list' }, channels.map(c => h('label', {},
+      h('input', { type: 'checkbox', value: c.id, checked: !!c.autoJoin }), h('span', {}, '#' + c.name))));
     const f = workspaceFields(policy);
     const moderation = h('input', { type: 'checkbox', 'aria-label': t('Allow moderator deletion'),
       checked: !!policy.moderatorDeletionEnabled, disabled: !!policy.moderatorDeletionLocked });
@@ -671,6 +679,12 @@ const WORKSPACE = {
           field(t('Allow moderator deletion'), moderation, policy.moderatorDeletionLocked
             ? t('This setting is controlled by the server.') : t('Moderators must give a reason visible to the conversation.')),
           h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
+      h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Default channels')),
+        h('p', {}, t('New members automatically join the selected public channels and can read their history. Existing members are not affected.'))),
+        channels.length ? h('form', { class: 'panel', onsubmit: act(() => api('PUT', defaultsUrl, {
+          channelIds: [...choices.querySelectorAll('input:checked')].map(i => i.value),
+        }), t('Saved')) }, choices, h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save default channels'))))
+          : h('p', { class: 'muted' }, t('No active, unencrypted public channels.'))),
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Danger zone')), h('p', {}, t('Actions here cannot be undone.'))),
         h('div', { class: 'panel danger-zone' }, h('h3', {}, t('Delete workspace')),
           h('p', { class: 'muted' }, t('Deletes every conversation, message, file, bot, app installation and invite in it. This cannot be undone.')),
