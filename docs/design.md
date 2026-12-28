@@ -134,7 +134,7 @@ Status: implemented, except mail (verification, reset by mail) and SSO.
 
 **Accounts are global, workspaces are many** (Discord-style, not Slack's account-per-workspace).
 
-- One account per person per server: `handle` (unique per server), `email` (unique, required), password and/or SSO identities.
+- One account per person per server: `handle` (unique per server), `email` (unique, required), password and/or SSO identities. Public signup without an explicit handle assigns a random adjective, animal and four digits (e.g. `brilliant_numbat_2345`), independent of the email and display name.
 - A server hosts many workspaces. A user joins workspaces as a workspace member.
 - Per-workspace profiles are **core** (revised: first planned as an extension service, but mentions depend on them). Each membership has a profile: display name, title, avatar. An empty profile name falls back to the account's global `display_name`. Profile changes are pushed (`ProfileUpdated`) to the workspace.
 - Mentions are pinned to user ids with a UTF-8 byte range (`Mention`), so renames and duplicate names do not break them. Clients find whom to mention with the member search, which matches the start of the handle or the start of any word of the profile name or global name (`@kim` finds "Minji Kim"). The server checks that mentioned users belong to the workspace.

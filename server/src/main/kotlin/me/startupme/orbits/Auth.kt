@@ -58,21 +58,24 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
                 val publicServer = isPublicServer(dsl)
                 val displayName = if (publicServer) r.displayName.trim() else r.displayName
                 if (publicServer && displayName.isEmpty()) throw invalid("display_name is required")
-                val handle = requestedHandle.ifEmpty {
-                    if (!publicServer) throw invalid("handle is required")
-                    "u_" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
-                }
+                if (!publicServer && requestedHandle.isEmpty()) throw invalid("handle is required")
                 val first = dsl.fetchCount(USERS) == 0
                 val workspaceId = r.inviteCode.takeIf { it.isNotEmpty() }?.let { consumeInvite(dsl, it) }
                 if (!first && !settings.openSignup && workspaceId == null) throw forbidden("signup requires an invite")
-                val user = dsl.insertInto(USERS)
+                fun insertUser(handle: String) = dsl.insertInto(USERS)
                     .set(USERS.HANDLE, handle)
                     .set(USERS.EMAIL, email)
                     .set(USERS.DISPLAY_NAME, displayName.ifBlank { handle })
                     .set(USERS.PASSWORD_HASH, hash)
                     .set(USERS.LOCALE, I18n.supported(r.locale))
                     .set(USERS.CREATED_AT, now())
-                    .returning().fetchOne()!!
+                    .onConflict(USERS.HANDLE).doNothing()
+                    .returning().fetchOne()
+                val user = if (requestedHandle.isNotEmpty()) {
+                    insertUser(requestedHandle) ?: throw invalid("handle or email is taken")
+                } else {
+                    (1..8).firstNotNullOfOrNull { insertUser(randomHandle()) } ?: throw rateLimited()
+                }
                 // The first account administers the server, so a fresh install can bootstrap itself (D10).
                 if (first) grantServerScopes(dsl, user.id, Scopes.SERVER)
                 mail.sendVerification(dsl, user.id, email)
@@ -251,6 +254,21 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         val REVOKED = CloseReason(CloseReason.Codes.VIOLATED_POLICY, "session revoked")
     }
 }
+
+private val adjectives = listOf(
+    "bold", "brave", "bright", "brilliant", "calm", "cheerful", "clever", "cool",
+    "curious", "eager", "friendly", "gentle", "happy", "jolly", "kind", "lively",
+    "lucky", "merry", "mighty", "playful", "proud", "quick", "quiet", "shiny",
+    "smart", "snowy", "sunny", "swift", "tiny", "warm", "wild", "wise",
+)
+private val animals = listOf(
+    "bear", "beaver", "bunny", "cat", "deer", "dog", "dolphin", "duck",
+    "eagle", "fox", "frog", "gecko", "giraffe", "hedgehog", "koala", "lion",
+    "numbat", "otter", "owl", "panda", "parrot", "penguin", "rabbit", "seal",
+    "sparrow", "squirrel", "swan", "tiger", "turtle", "whale", "wolf", "zebra",
+)
+
+private fun randomHandle() = "${adjectives.random()}_${animals.random()}_${(1000..9999).random()}"
 
 val HANDLE = Regex("[a-z0-9_.-]{2,32}")
 val EMAIL = Regex("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")

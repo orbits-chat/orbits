@@ -28,7 +28,12 @@ class PublicEmailAuthTest {
         assertEquals("민지", user.displayName)
         assertEquals(user.displayName, other.displayName)
         assertTrue(user.handle != other.handle)
+        val generated = Regex("[a-z]+_[a-z]+_[1-9][0-9]{3}")
+        assertTrue(generated.matches(user.handle) && generated.matches(other.handle))
         assertTrue(HANDLE.matches(user.handle))
+        val custom = signupRaw("custom", displayName = "Custom").parse(AuthResult.newBuilder()).user
+        assertEquals("custom", custom.handle)
+        assertEquals(400, signupRaw(user.handle, email = "taken@example.com", displayName = "Taken").status.value)
         assertFalse(user.handle.contains("private"))
         assertEquals(user.id, login(email.uppercase()).parse(AuthResult.newBuilder()).user.id)
         assertEquals(400, signupRaw("", email = email, displayName = "민지").status.value)
