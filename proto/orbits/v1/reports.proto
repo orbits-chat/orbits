@@ -31,10 +31,22 @@ message AbuseReport {
   string decision = 5;
   string note = 6;
   int64 reviewer_id = 7;
+  int64 workspace_id = 8;
 }
 message AbuseReports {
   repeated AbuseReport reports = 1;
   int64 next_after_id = 2;
+}
+message ReportNotifications {
+  int64 channel_id = 1;
+  string bot_token = 2; // write only; omit both fields to disable
+  message Channel {
+    int64 id = 1;
+    string name = 2;
+    int64 workspace_id = 3;
+  }
+  repeated Channel channels = 3;
+  repeated ReportReceipt receipts = 4; // workspace admins see status only
 }
 message ReviewReport {
   string decision = 1; // reviewing, dismissed, warned, resolved

@@ -123,6 +123,17 @@ fun Route.restRoutes(s: Services) {
     get("/v1/me") { call.rpc { auth.me(call.principal(auth)) } }
     post("/v1/me/reports") { call.rpc(me.startupme.orbits.proto.v1.SubmitReport.newBuilder()) { s.reports.submit(call.principal(auth), it.build()) } }
     get("/v1/me/reports") { call.rpc { s.reports.history(call.principal(auth)) } }
+    for (prefix in listOf("/v1/admin", "/v1/workspaces/{id}")) {
+        fun RoutingCall.reportScope() = if (prefix == "/v1/admin") 0L else id("id").takeIf { it > 0 } ?: throw invalid("bad workspace")
+        get("$prefix/report-notifications") {
+            call.manage("report.notifications.list") { s.reports.notifications(it, call.reportScope()) }
+        }
+        put("$prefix/report-notifications") {
+            call.manage("report.notifications.update", me.startupme.orbits.proto.v1.ReportNotifications.newBuilder()) { actor, body ->
+                s.reports.notifications(actor, call.reportScope(), body.build())
+            }
+        }
+    }
     get("/v1/admin/reports") {
         val q = call.request.queryParameters
         call.manage("report.list") { s.reports.list(it, q["after_id"]?.toLongOrNull() ?: 0, q["closed"] == "true") }

@@ -385,12 +385,32 @@ window.addEventListener('focus', () => {
 
 // ---- server (server:admin)
 
+async function reportNotifications(wsId) {
+  const url = (wsId ? `/v1/workspaces/${wsId}` : '/v1/admin') + '/report-notifications';
+  const { channelId, channels = [], receipts = [] } = await api('GET', url);
+  const title = t('Report notifications');
+  const select = h('select', { 'aria-label': title }, h('option', { value: '' }, t('Off')),
+    channels.map(c => h('option', { value: c.id }, `${wsId ? '' : (workspaceNames.get(c.workspaceId) || c.workspaceId) + ' / '}#${c.name} (${c.id})`)));
+  if (channelId && !channels.some(c => c.id === channelId)) select.append(h('option', { value: channelId, disabled: true }, `#${channelId}`));
+  select.value = channelId || '';
+  const token = h('input', { type: 'password', autocomplete: 'new-password', 'aria-label': t('Bot token'), disabled: !channelId, required: true });
+  select.onchange = () => { token.disabled = !select.value; token.value = ''; };
+  const states = { open: t('Received'), reviewing: t('Under review'), dismissed: t('Dismiss report'), resolved: t('Action taken') };
+  return h('div', { class: 'split' }, h('div', {}, h('h3', {}, title),
+    h('p', {}, t('Invite a dedicated bot to a private, unencrypted channel you belong to. Only the report number and console link are sent.'))),
+    h('form', { class: 'panel', onsubmit: act(async () => {
+      await api('PUT', url, select.value ? { channelId: select.value, botToken: token.value.trim() } : {});
+      token.value = '';
+    }, t('Saved')) }, select, field(t('Bot token'), token), h('button', { class: 'btn primary' }, t('Save')),
+      wsId && h('details', {}, h('summary', {}, t('Reports')), receipts.length ? receipts.map(r => h('p', {}, `#${r.id} · ${states[r.status]} · `, ago(r.createdAt))) : t('No reports'))));
+}
+
 const SERVER = {
   async reports() {
     const closed = location.hash.endsWith('/closed');
     crumbs(t('Server'), t('Reports'));
     const states = { open: t('Received'), reviewing: t('Under review'), warned: t('Warn user'), dismissed: t('Dismiss report'), resolved: t('Action taken') };
-    const list = await paged(['#', t('Created'), t('User'), t('Report reason'), ''], async after => {
+    const list = await paged(['#', t('Created'), t('Workspace'), t('User'), t('Report reason'), ''], async after => {
       const r = await api('GET', `/v1/admin/reports?after_id=${after}&closed=${closed}`);
       return { items: r.reports || [], next: r.nextAfterId };
     }, r => {
@@ -412,11 +432,11 @@ const SERVER = {
           onSubmit: closed ? null : () => api('PUT', `/v1/admin/reports/${receipt.id}`, { decision: decision.value, note: note.value })
         }).then(ok => { if (ok && !closed) route(); });
       };
-      return h('tr', {}, h('td', {}, receipt.id), h('td', {}, ago(receipt.createdAt)), h('td', {}, `#${s.userId}`),
+      return h('tr', {}, h('td', {}, receipt.id), h('td', {}, ago(receipt.createdAt)), h('td', {}, workspaceNames.get(r.workspaceId) || r.workspaceId || '—'), h('td', {}, `#${s.userId}`),
         h('td', {}, s.reason), h('td', {}, h('button', { class: 'btn sm', onclick: review }, states[r.decision])));
     }, empty('shield', t('No reports')));
     return h('div', {}, pageHead(t('Reports'), t('Review new reports within 24 hours.'),
-      h('a', { class: 'btn', href: closed ? '#/server/reports' : '#/server/reports/closed' }, closed ? t('Pending reports') : t('Closed reports'))), list);
+      h('a', { class: 'btn', href: closed ? '#/server/reports' : '#/server/reports/closed' }, closed ? t('Pending reports') : t('Closed reports'))), list, await reportNotifications());
   },
 
   async overview() {
@@ -713,6 +733,7 @@ const WORKSPACE = {
           field(t('Allow moderator deletion'), moderation, policy.moderatorDeletionLocked
             ? t('This setting is controlled by the server.') : t('Moderators must give a reason visible to the conversation.')),
           h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
+      await reportNotifications(wsId),
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Default channels')),
         h('p', {}, t('New members automatically join the selected public channels and can read their history. Existing members are not affected.'))),
         channels.length ? h('form', { class: 'panel', onsubmit: act(() => api('PUT', defaultsUrl, {

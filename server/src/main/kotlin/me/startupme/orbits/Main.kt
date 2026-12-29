@@ -198,8 +198,8 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val profiles = Profiles(db, hub, auth, uploads)
     val accounts = AccountService(db, hub, timeline, apps, uploads)
     val admin = AdminService(db, hub, accounts, apps)
-    val reports = Reports(db, timeline, outbox, settings)
-    init { outbox.handle(Outbox.Kind.REPORT) { job, _ -> reports.notify(auth, job.target) } }
+    val reports = Reports(db, timeline, outbox, settings, auth)
+    init { outbox.handle(Outbox.Kind.REPORT) { job, _ -> reports.notify(job.target, job.payload) } }
     val notifications = NotificationService(db, webhooks, settings.webhookAllowPrivate, vapid, settings.pushGateways.keys)
     val ephemeral = Ephemeral(db, hub)
     val streams = Streams(db, hub, timeline)
