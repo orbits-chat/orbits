@@ -29,14 +29,14 @@ class FeedbackTest {
     }
 
     @Test
-    fun `feedback is stored with its sender and relayed with the token, retried on 5xx`() {
+    fun `feedback omits identity and retries with the same random receipt on 5xx`() {
         val received = LinkedBlockingQueue<Pair<String, String>>() // authorization, body
         val calls = AtomicInteger()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/vocs") { ex ->
                 val body = ex.requestBody.readAllBytes().decodeToString()
-                if (calls.incrementAndGet() == 1) { ex.sendResponseHeaders(503, -1); ex.close(); return@createContext } // down once
                 received.add(ex.requestHeaders.getFirst("Authorization") to body)
+                if (calls.incrementAndGet() == 1) { ex.sendResponseHeaders(503, -1); ex.close(); return@createContext }
                 ex.sendResponseHeaders(201, -1); ex.close()
             }
             start()
@@ -60,14 +60,16 @@ class FeedbackTest {
                 val (authorization, body) = assertNotNull(received.poll(5, TimeUnit.SECONDS))
                 assertEquals("Bearer intake-1", authorization)
                 assertTrue("\"text\":\"다크 모드 주세요\"" in body, body)
-                assertTrue("\"author_handle\":\"alice\"" in body, body)
-                assertTrue("\"workspace\":\"${t.workspace.name}\"" in body, body)
+                assertEquals(authorization to body, received.poll(5, TimeUnit.SECONDS))
+                for (key in listOf("author_handle", "author_name", "user_id", "workspace", "server", "alice")) assertFalse(key in body, body)
                 assertTrue("\"client\":\"web\"" in body && "\"version\":\"0.6.0\"" in body, body)
                 DriverManager.getConnection(System.getenv("ORBITS_TEST_DB_URL"), "orbits", "orbits").use {
-                    val rs = it.createStatement().executeQuery("select count(*) filter (where relayed_at is not null), count(*) from feedback")
-                    rs.next()
-                    assertEquals(1, rs.getInt(1))
-                    assertEquals(1, rs.getInt(2))
+                    val rs = it.createStatement().executeQuery("select receipt_id from feedback where relayed_at is not null and user_id is null and workspace_id is null")
+                    assertTrue(rs.next())
+                    val receipt = java.util.UUID.fromString(rs.getString(1))
+                    assertEquals(4, receipt.version())
+                    assertTrue(receipt.toString() in body)
+                    assertFalse(rs.next())
                 }
 
                 // a workspace the sender is not in is not recorded; five in a row, then the per-user limit
@@ -76,7 +78,7 @@ class FeedbackTest {
                 assertEquals(200, rest(HttpMethod.Post, "/v1/feedback", t["bob"].token, feedback("from elsewhere", elsewhere)).status.value)
                 currentServices!!.outbox.drain()
                 val (_, other) = assertNotNull(received.poll(5, TimeUnit.SECONDS))
-                assertTrue("\"workspace\":\"\"" in other, other)
+                assertFalse("workspace" in other || "bob" in other)
                 repeat(4) { assertEquals(200, rest(HttpMethod.Post, "/v1/feedback", t["bob"].token, feedback("more $it")).status.value) }
                 assertEquals(429, rest(HttpMethod.Post, "/v1/feedback", t["bob"].token, feedback("too many")).status.value)
             }

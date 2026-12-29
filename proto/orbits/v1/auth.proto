@@ -99,11 +99,10 @@ message Me {
   bool feedback_enabled = 8; // POST /v1/feedback is on: the operator set ORBITS_FEEDBACK_URL
 }
 
-// Feedback about the app or the server. The server keeps it with the sender's account and relays it to the operator's
-// feedback service (ORBITS_FEEDBACK_URL); the sender is the signed-in account, never a field.
+// Feedback requires authentication for rate limiting. The server does not attach the account or workspace to new submissions.
 message SendFeedback {
   string text = 1;           // 1 to 5000 characters
-  int64 workspace_id = 2;    // where it was sent from, if the sender is a member; optional
+  int64 workspace_id = 2;    // legacy clients only; ignored by the server
   string client = 3;         // e.g. "web", "desktop", "ios", "android"
   string client_version = 4;
 }
