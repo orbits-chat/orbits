@@ -340,7 +340,8 @@ function renderSidebar() {
     h('nav', { class: 'nav', 'aria-label': t('Main') },
       isServerAdmin() && [h('div', { class: 'nav-group' }, t('Server')),
         link('#/server/overview', 'overview', t('Overview')), link('#/server/users', 'users', t('Users')),
-        link('#/server/workspaces', 'building', t('Workspaces')), link('#/server/apps', 'apps', t('Apps'))],
+        link('#/server/workspaces', 'building', t('Workspaces')), link('#/server/apps', 'apps', t('Apps')),
+        link('#/server/reports', 'shield', t('Reports'))],
       h('div', { class: 'nav-group' }, t('Your workspaces')),
       managed().map(w => link(`#/ws/${w.id}/members`, avatar(w.name, w.id, 'sq sm'), w.name, `#/ws/${w.id}/`)),
       managed().length === 0 && h('div', { class: 'empty' }, t('None to manage')),
@@ -385,6 +386,39 @@ window.addEventListener('focus', () => {
 // ---- server (server:admin)
 
 const SERVER = {
+  async reports() {
+    const closed = location.hash.endsWith('/closed');
+    crumbs(t('Server'), t('Reports'));
+    const states = { open: t('Received'), reviewing: t('Under review'), warned: t('Warn user'), dismissed: t('Dismiss report'), resolved: t('Action taken') };
+    const list = await paged(['#', t('Created'), t('User'), t('Report reason'), ''], async after => {
+      const r = await api('GET', `/v1/admin/reports?after_id=${after}&closed=${closed}`);
+      return { items: r.reports || [], next: r.nextAfterId };
+    }, r => {
+      const { receipt, submission: s } = r;
+      const review = () => {
+        const note = h('textarea', { rows: 3, maxLength: 1000, value: r.note || '', disabled: closed });
+        const decision = h('select', {}, ...['reviewing', 'dismissed', 'warned', 'resolved'].map(value => h('option', { value }, states[value])));
+        return openDialog({ title: `${t('Reports')} #${receipt.id}`, wide: true,
+          body: [h('p', {}, `${t('Reporter')} #${r.reporterId} → ${t('User')} #${s.userId} · ${s.reason}`),
+            s.seq && h('p', {}, `${t('Message reference')}: ${s.conversationId}/${s.seq}`),
+            h('p', {}, s.details || '—'), s.includeText && h('blockquote', {}, r.evidence || '—'),
+            closed ? h('p', {}, `${states[r.decision]} · #${r.reviewerId}`) : field(t('Decision'), decision),
+            field(t('Internal reason'), note),
+            !closed && h('button', { type: 'button', class: 'btn danger', onclick: async () => {
+              if (await openDialog({ title: `${t('Suspend')} #${s.userId}?`, danger: true, submit: t('Suspend'),
+                onSubmit: () => api('PUT', `/v1/admin/users/${s.userId}/suspension`, { suspended: true }) })) toast(t('Suspended'));
+            } }, `${t('Suspend')} #${s.userId}`)],
+          submit: closed ? null : t('Save'),
+          onSubmit: closed ? null : () => api('PUT', `/v1/admin/reports/${receipt.id}`, { decision: decision.value, note: note.value })
+        }).then(ok => { if (ok && !closed) route(); });
+      };
+      return h('tr', {}, h('td', {}, receipt.id), h('td', {}, ago(receipt.createdAt)), h('td', {}, `#${s.userId}`),
+        h('td', {}, s.reason), h('td', {}, h('button', { class: 'btn sm', onclick: review }, states[r.decision])));
+    }, empty('shield', t('No reports')));
+    return h('div', {}, pageHead(t('Reports'), t('Review new reports within 24 hours.'),
+      h('a', { class: 'btn', href: closed ? '#/server/reports' : '#/server/reports/closed' }, closed ? t('Pending reports') : t('Closed reports'))), list);
+  },
+
   async overview() {
     crumbs(t('Server'), t('Overview'));
     const [s, policy, notice] = await Promise.all([api('GET', '/v1/admin/stats'), api('GET', '/v1/admin/server-policy'), api('GET', '/v1/server-notice')]);

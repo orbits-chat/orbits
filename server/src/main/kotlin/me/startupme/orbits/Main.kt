@@ -98,6 +98,8 @@ fun main() {
             pushGateways = gateways,
             iosFcmApps = env["ORBITS_IOS_FCM_APPS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
             metricsToken = env["ORBITS_METRICS_TOKEN"]?.takeIf { it.isNotBlank() },
+            reportChannel = env["ORBITS_REPORT_CHANNEL_ID"]?.toLong()?.also { require(it > 0 && !env["ORBITS_REPORT_BOT_TOKEN"].isNullOrBlank()) },
+            reportBotToken = env["ORBITS_REPORT_BOT_TOKEN"],
             feedbackUrl = env["ORBITS_FEEDBACK_URL"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
                 require(it.startsWith("https://") || it.startsWith("http://")) { "ORBITS_FEEDBACK_URL must be an http(s) URL" }
             },
@@ -145,6 +147,8 @@ data class Settings(
     val webhookAllowPrivate: Boolean = false,   // allow outgoing requests to private/loopback addresses: bot webhooks, push endpoints, gateways on your own network
     val trustedHosts: Set<String> = emptySet(), // hosts reached even on a private address (split DNS), e.g. your own apps' host
     val iosFcmApps: Set<String> = emptySet(), // app IDs whose default gateway has been configured for iOS FCM
+    val reportChannel: Long? = null,
+    val reportBotToken: String? = null,
     val feedbackUrl: String? = null,            // "Send feedback" goes here (Feedback.kt); null = off
     val feedbackToken: String? = null,          // sent to feedbackUrl as a Bearer token
     val pwaLatestVersion: String? = null,       // fallback until the first authenticated release webhook
@@ -194,6 +198,8 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val profiles = Profiles(db, hub, auth, uploads)
     val accounts = AccountService(db, hub, timeline, apps, uploads)
     val admin = AdminService(db, hub, accounts, apps)
+    val reports = Reports(db, timeline, outbox, settings)
+    init { outbox.handle(Outbox.Kind.REPORT) { job, _ -> reports.notify(auth, job.target) } }
     val notifications = NotificationService(db, webhooks, settings.webhookAllowPrivate, vapid, settings.pushGateways.keys)
     val ephemeral = Ephemeral(db, hub)
     val streams = Streams(db, hub, timeline)
@@ -277,7 +283,7 @@ fun Application.orbits(s: Services) {
         val log = LoggerFactory.getLogger("cleanup")
         while (true) {
             delay(1.hours)
-            runCatching { s.auth.cleanup(); s.mls.cleanup(); s.apps.cleanup(); s.notifications.cleanup(); s.mail.cleanup(); s.webhooks.cleanup() }.onFailure { log.warn("cleanup failed", it) }
+            runCatching { s.auth.cleanup(); s.mls.cleanup(); s.apps.cleanup(); s.notifications.cleanup(); s.mail.cleanup(); s.webhooks.cleanup(); s.reports.cleanup() }.onFailure { log.warn("cleanup failed", it) }
         }
     }
 }

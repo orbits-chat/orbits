@@ -39,6 +39,7 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_DIGEST_DELAY_MINUTES` | `60` | |
 | `ORBITS_PUSH_PREVIEWS` | `true` | previews in pushes for plain conversations |
 | `ORBITS_PUSH_DELAY_SECONDS` | `10` | message pushes wait this long and are dropped if read meanwhile |
+| `ORBITS_REPORT_CHANNEL_ID` / `ORBITS_REPORT_BOT_TOKEN` | unset | Optional local plaintext moderation channel and dedicated bot already joined to it. Only a report number and admin URL are posted. Never use a user's session. Without these, check `/admin/#/server/reports` directly. |
 | `ORBITS_VAPID_SUBJECT` | `mailto:admin@localhost` | contact sent to Web Push services |
 | `ORBITS_ROLES` | `core` | `core`, `push-gateway`, or `core,push-gateway` (one image, see docs/notifications.md) |
 | `ORBITS_PUSH_GATEWAYS` | none | gateways core may use for APNs/FCM: `https://push.example.org=<this server's key>,...`; first is the default |

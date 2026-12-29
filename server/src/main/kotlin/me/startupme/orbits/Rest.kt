@@ -121,6 +121,17 @@ fun Route.restRoutes(s: Services) {
     post("/v1/auth/logout") { call.rpc { val p = call.principal(auth); auth.revokeDevice(p, p.deviceId); ok } }
 
     get("/v1/me") { call.rpc { auth.me(call.principal(auth)) } }
+    post("/v1/me/reports") { call.rpc(me.startupme.orbits.proto.v1.SubmitReport.newBuilder()) { s.reports.submit(call.principal(auth), it.build()) } }
+    get("/v1/me/reports") { call.rpc { s.reports.history(call.principal(auth)) } }
+    get("/v1/admin/reports") {
+        val q = call.request.queryParameters
+        call.manage("report.list") { s.reports.list(it, q["after_id"]?.toLongOrNull() ?: 0, q["closed"] == "true") }
+    }
+    put("/v1/admin/reports/{id}") {
+        call.manage("report.review", me.startupme.orbits.proto.v1.ReviewReport.newBuilder()) { actor, body ->
+            s.reports.review(actor, call.id("id"), body.build())
+        }
+    }
     get("/v1/me/blocks") { call.rpc { s.userBlocks.list(call.principal(auth)) } }
     put("/v1/me/blocks/{id}") { call.rpc { s.userBlocks.update(call.principal(auth), call.id("id"), block = true) } }
     delete("/v1/me/blocks/{id}") { call.rpc { s.userBlocks.update(call.principal(auth), call.id("id"), block = false) } }

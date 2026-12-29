@@ -44,6 +44,7 @@ internal suspend fun RoutingCall.auditAdmin(db: Db, actor: Principal, action: St
                 db.tx { it.execute("update admin_audit set status=? where id=? and status is null", status, attempt) }
             } else {
                 val users = when (val response = result) {
+                    is me.startupme.orbits.proto.v1.AbuseReports -> response.reportsList.flatMap { listOf(it.reporterId, it.submission.userId) }.distinct()
                     is AdminUsers -> response.usersList.map { it.user.id }
                     is AdminApps -> response.appsList.map { it.owner.id }
                     is AdminWorkspaces -> response.workspacesList.map { it.createdBy }

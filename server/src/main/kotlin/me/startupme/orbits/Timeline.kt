@@ -398,6 +398,14 @@ class Timeline(
         else -> throw invalid("kind is required")
     }
 
+    internal fun reportEvidence(dsl: DSLContext, actor: Long, request: me.startupme.orbits.proto.v1.SubmitReport): String? {
+        val c = requireMember(dsl, request.conversationId, actor)
+        if (c.e2ee) throw forbidden("encrypted messages cannot be reported")
+        val event = message(dsl, c.id, request.seq)?.takeIf { it.senderId == request.userId }
+            ?: throw notFound("message not found")
+        return if (request.includeText) currentContent(dsl, c.id, event).text else null
+    }
+
     /** A message's content after its latest edit (bots edit messages to update their blocks). */
     private fun currentContent(dsl: DSLContext, conversationId: Long, message: Event): Content =
         dsl.select(EVENTS.PAYLOAD).from(EVENTS)

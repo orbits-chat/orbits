@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+package orbits.v1;
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// POST /v1/me/reports. Omit both message coordinates for a user report.
+// No attachment, plaintext or ciphertext field. E2EE message reports are never accepted.
+message SubmitReport {
+  int64 user_id = 1;
+  int64 conversation_id = 2;
+  int64 seq = 3;
+  string reason = 4; // spam, harassment, fraud, content, privacy, other
+  string details = 5;
+  bool include_text = 6; // server snapshots the current text of this one non-encrypted message
+  bool block = 7;
+}
+// GET /v1/me/reports returns receipts and any account warnings, never another user's report.
+message ReportReceipt {
+  int64 id = 1;
+  int64 created_at = 2;
+  string status = 3; // open, reviewing, dismissed, resolved, warning (recipient only)
+}
+message ReportHistory { repeated ReportReceipt reports = 1; }
+// Server admins only: GET /v1/admin/reports?after_id=...&closed=true and PUT /v1/admin/reports/{id}.
+message AbuseReport {
+  ReportReceipt receipt = 1;
+  int64 reporter_id = 2;
+  SubmitReport submission = 3;
+  string evidence = 4;
+  string decision = 5;
+  string note = 6;
+  int64 reviewer_id = 7;
+}
+message AbuseReports {
+  repeated AbuseReport reports = 1;
+  int64 next_after_id = 2;
+}
+message ReviewReport {
+  string decision = 1; // reviewing, dismissed, warned, resolved
+  string note = 2; // internal only
+}
