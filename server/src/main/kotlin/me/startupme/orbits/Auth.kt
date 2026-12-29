@@ -45,6 +45,9 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
 
     suspend fun signup(r: SignupRequest, ip: String): AuthResult {
         if (!signupsPerIp.hit(ip)) throw rateLimited()
+        val agreement = r.acceptedAgreement.takeIf { settings.officialServer }
+        if (agreement != null && agreement != "terms:v1,acceptable-use:v1")
+            throw invalid("accept the current terms and content policy on the official signup page")
         val requestedHandle = r.handle.lowercase()
         val email = r.email.trim().lowercase()
         if (requestedHandle.isNotEmpty() && !HANDLE.matches(requestedHandle)) throw invalid("handle must match ${HANDLE.pattern}")
@@ -69,6 +72,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
                     .set(USERS.PASSWORD_HASH, hash)
                     .set(USERS.LOCALE, I18n.supported(r.locale))
                     .set(USERS.CREATED_AT, now())
+                    .set(USERS.SIGNUP_AGREEMENT, agreement)
                     .onConflict(USERS.HANDLE).doNothing()
                     .returning().fetchOne()
                 val user = if (requestedHandle.isNotEmpty()) {

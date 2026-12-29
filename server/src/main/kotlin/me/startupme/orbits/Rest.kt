@@ -93,7 +93,7 @@ fun Route.restRoutes(s: Services) {
 
     get("/v1/server-notice") { call.rpc { StringValue.of(s.db.tx { dsl ->
         dsl.select(SERVER_POLICY.NOTICE_URL).from(SERVER_POLICY).fetchSingle().value1()
-            ?: if (s.settings.publicUrl == "https://web.orbits-chat.team") "https://orbits-chat.team/legal/ko/" else ""
+            ?: if (s.settings.officialServer) "https://orbits-chat.team/legal/ko/" else ""
     }) } }
     put("/v1/admin/server-notice") { call.manage("server.notice.update", StringValue.newBuilder()) { principal, body ->
         s.db.tx { dsl ->

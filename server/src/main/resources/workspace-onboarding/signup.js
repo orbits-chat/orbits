@@ -8,7 +8,7 @@ const copy = ({
 })[lang] || ['Create an account', 'Display name', 'Email', 'Password', 'Invite code (optional)', 'Sign up', 'Account created. Return to the app and sign in with your email.', 'You have been invited.']
 document.documentElement.lang = ['ko','ja','de'].includes(lang) ? lang : 'en'
 $('host').textContent = location.host; $('heading').textContent = copy[0]; $('submit').textContent = copy[5]
-for (const [i, label] of [...document.querySelectorAll('label')].entries()) label.textContent = copy[i+1]
+for (const [i, label] of [...document.querySelectorAll('label[for]')].entries()) label.textContent = copy[i+1]
 $('invite-title').textContent = copy[4]
 const [nameHelp, passwordHelp] = ({ko:['팀원에게 보이는 이름입니다.', '8자 이상 입력하세요.'], ja:['チームに表示される名前です。', '8文字以上で入力してください。'], de:['Diesen Namen sieht dein Team.', 'Verwende mindestens 8 Zeichen.']})[lang] || ['The name your teammates will see.', 'Use at least 8 characters.']
 $('name-help').textContent = nameHelp; $('password-help').textContent = passwordHelp
@@ -20,13 +20,22 @@ $('login').href = login.href; $('login').hidden = q.get('native') === '1'
 $('login').textContent = ({ko:'이미 계정이 있나요? 로그인', ja:'登録済みの方はログイン', de:'Schon registriert? Anmelden'})[lang] || 'Already registered? Sign in'
 if (['https://web.orbits-chat.team', 'https://api.orbits-chat.team', 'https://orbits-app.startupme.me'].includes(location.origin)) {
   $('legal').textContent = ({ko:'이용약관 및 개인정보처리방침', ja:'利用規約とプライバシーポリシー（韓国語）', de:'Nutzungsbedingungen und Datenschutz (Koreanisch)'})[lang] || $('legal').textContent
+  const [terms, policy, accept] = ({
+    ko: ['서비스 이용약관', '콘텐츠 운영정책', '[필수] 서비스 이용약관과 콘텐츠 운영정책에 동의합니다.'],
+    ja: ['利用規約（韓国語）', 'コンテンツ運営方針（韓国語）', '利用規約とコンテンツ運営方針に同意します（必須）。'],
+    de: ['Nutzungsbedingungen (Koreanisch)', 'Inhaltsrichtlinie (Koreanisch)', 'Ich stimme den Nutzungsbedingungen und der Inhaltsrichtlinie zu (erforderlich).'],
+  })[lang] || ['Terms of service (Korean)', 'Content policy (Korean)', 'I agree to the terms of service and content policy (required).']
+  $('terms').textContent = terms; $('policy').textContent = policy; $('accept-label').textContent = accept
+  $('accept').required = true; $('agreement').hidden = false
   $('legal').hidden = false
 }
 $('signup').onsubmit = async e => {
   e.preventDefault(); if ($('submit').disabled) return
   $('submit').disabled = true; $('message').textContent = ''
   try {
-    const result = await fetch('/v1/auth/signup', {method:'POST', redirect:'error', headers:{'Content-Type':'application/json',Accept:'application/json'}, body:JSON.stringify({displayName:$('name').value.trim(),email:$('email').value.trim(),password:$('password').value,inviteCode:$('invite').value.trim(),locale:document.documentElement.lang,deviceName:'Orbits web signup'})})
+    const result = await fetch('/v1/auth/signup', {method:'POST', redirect:'error', headers:{'Content-Type':'application/json',Accept:'application/json'}, body:JSON.stringify({
+      acceptedAgreement: $('accept').required && $('accept').checked ? 'terms:v1,acceptable-use:v1' : undefined,
+      displayName:$('name').value.trim(),email:$('email').value.trim(),password:$('password').value,inviteCode:$('invite').value.trim(),locale:document.documentElement.lang,deviceName:'Orbits web signup'})})
     const data = await result.json(); if (!result.ok) throw Error(data.message || `HTTP ${result.status}`)
     $('signup').reset(); $('signup').hidden = true
     if (q.get('native') === '1') {

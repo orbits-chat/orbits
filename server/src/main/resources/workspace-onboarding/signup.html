@@ -21,6 +21,13 @@
         <div class="field"><label for="email">Email</label><input id="email" required type="email" maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false"></div>
         <div class="field"><label for="password">Password</label><input id="password" required type="password" minlength="8" autocomplete="new-password" aria-describedby="password-help"><small id="password-help">Use at least 8 characters.</small></div>
         <details id="invite-option"><summary id="invite-title">Invite code (optional)</summary><label for="invite" class="sr-only">Invite code (optional)</label><input id="invite" autocomplete="off" autocapitalize="none" spellcheck="false"><p id="invited" hidden></p></details>
+        <div id="agreement" hidden>
+          <div class="documents">
+            <a id="terms" href="https://orbits-chat.team/legal/ko/terms/v1/" hreflang="ko" target="_blank" rel="noreferrer"></a>
+            <a id="policy" href="https://orbits-chat.team/legal/ko/acceptable-use/v1/" hreflang="ko" target="_blank" rel="noreferrer"></a>
+          </div>
+          <label><input type="checkbox" id="accept" autocomplete="off"><span id="accept-label"></span></label>
+        </div>
         <button id="submit">Sign up</button>
       </form>
       <p id="message" role="status"></p>

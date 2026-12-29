@@ -50,6 +50,7 @@ The REST route lists live in the header comments of `auth.proto` (accounts, work
   device.** Store the token and device id in the platform's secure storage, and reuse them on every launch. Logging in
   again on every start would create a device each time and send the user a "new sign-in" notice (D1).
 - Signup needs an invite code unless the server allows open signup. The very first account becomes server admin.
+- On the official server use the hosted signup page, including for invites. Only after an explicit choice does it send `acceptedAgreement: "terms:v1,acceptable-use:v1"`. The server records this version pair at account creation (`users.created_at`); existing accounts, login and joining workspaces never require it. Independent servers ignore the field.
   Email is required; with mail configured the server sends a verification link (`Me.email_verified`).
 - Send the token as `Authorization: Bearer <token>` on REST, and in `Auth{token, protocol_version: 1}` as the first
   WebSocket frame. The token decides the device; `Ready.device_id` confirms which one (`Auth.device_id` may be 0).

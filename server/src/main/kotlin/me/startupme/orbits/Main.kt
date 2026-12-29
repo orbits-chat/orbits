@@ -154,6 +154,8 @@ data class Settings(
     val pwaLatestVersion: String? = null,       // fallback until the first authenticated release webhook
     val pwaReleaseToken: String? = null,        // dedicated Bearer token; null disables webhook writes
 ) {
+    val officialServer get() = publicUrl == "https://web.orbits-chat.team"
+
     init {
         require(pwaLatestVersion == null || stablePwaVersion.matches(pwaLatestVersion)) {
             "ORBITS_PWA_LATEST_VERSION must be a stable MAJOR.MINOR.PATCH version"

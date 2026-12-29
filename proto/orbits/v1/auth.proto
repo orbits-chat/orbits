@@ -73,6 +73,7 @@ message SignupRequest {
   string email = 5;        // required, unique per server
   string invite_code = 6;  // joins that workspace
   string locale = 7;       // "en", "ko", "ja" or "de" for mail and notifications; empty = from Accept-Language, else the server's
+  string accepted_agreement = 8; // official hosted signup only, after explicit acceptance of both versions
 }
 
 // Every login creates a new device.
