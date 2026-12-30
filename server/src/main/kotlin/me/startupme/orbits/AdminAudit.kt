@@ -16,7 +16,7 @@ import me.startupme.orbits.proto.v1.Members
 // Only server-defined actions and numeric path parameters. Never log requests, searches or error text.
 internal suspend fun RoutingCall.auditAdmin(db: Db, actor: Principal, action: String, workspace: Long?, run: suspend () -> Message): Message {
     val resource = workspace ?: pathParameters["id"]?.toLongOrNull()
-    val subject = (pathParameters["uid"] ?: pathParameters["app"])?.toLongOrNull()
+    val subject = (pathParameters["uid"] ?: pathParameters["app"] ?: pathParameters["runner"])?.toLongOrNull()
     if (action == "workspace.member.remove" && subject == actor.userId) return run() // voluntary leave
     val address = request.origin.remoteHost.takeIf { host ->
         host.length in 2..45 && ('.' in host || ':' in host) && host.all { it in "0123456789ABCDEFabcdef:." }

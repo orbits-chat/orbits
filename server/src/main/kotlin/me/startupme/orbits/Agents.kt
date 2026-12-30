@@ -1,0 +1,212 @@
+package me.startupme.orbits
+
+import com.google.protobuf.ByteString
+import io.ktor.websocket.CloseReason
+import java.net.URI
+import java.security.KeyFactory
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.X509EncodedKeySpec
+import me.startupme.orbits.db.Tables.AGENT_RUNNERS as R
+import me.startupme.orbits.db.Tables.CONVERSATIONS as C
+import me.startupme.orbits.db.Tables.DEVICES
+import me.startupme.orbits.db.Tables.MEMBERS
+import me.startupme.orbits.db.Tables.SERVER_POLICY
+import me.startupme.orbits.db.Tables.USERS
+import me.startupme.orbits.db.Tables.WORKSPACES
+import me.startupme.orbits.db.Tables.WORKSPACE_AGENTS as A
+import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
+import me.startupme.orbits.db.tables.records.AgentRunnersRecord
+import me.startupme.orbits.proto.v1.AgentRoster
+import me.startupme.orbits.proto.v1.AgentRunner
+import me.startupme.orbits.proto.v1.AgentSpec
+import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.PairRunner
+import me.startupme.orbits.proto.v1.RunnerCredential
+import me.startupme.orbits.proto.v1.RunnerInvite
+import me.startupme.orbits.proto.v1.WorkspaceAgent
+import org.jooq.DSLContext
+import org.jooq.exception.DataAccessException
+
+internal fun agentsDisabled(dsl: DSLContext) = dsl.select(SERVER_POLICY.AGENTS_DISABLED).from(SERVER_POLICY).fetchSingle().value1()
+
+internal fun AgentSpec.allows(id: Long, kind: Int, encrypted: Boolean) = !encrypted &&
+    if (kind == Conversation.Kind.DM_VALUE) allowDms else allChannels || id in channelIdsList
+
+/** Check inside the same transaction that adds the membership, including explicit invites and mentions. */
+internal fun checkAgentAccess(dsl: DSLContext, ids: Collection<Long>, conversation: Long, kind: Int, encrypted: Boolean) {
+    if (ids.isEmpty()) return
+    for (spec in dsl.select(A.SPEC).from(A).where(A.USER_ID.`in`(ids)).orderBy(A.USER_ID).forUpdate().fetch(A.SPEC)) {
+        if (!AgentSpec.parseFrom(spec).allows(conversation, kind, encrypted)) throw forbidden("agent not allowed in this conversation")
+    }
+}
+
+internal fun Hub.disconnectAgent(id: Long) = kick(id, CloseReason(CloseReason.Codes.VIOLATED_POLICY, "agent configuration changed")) { true }
+
+/** External execution only. No network client, provider credentials or model calls in the Orbits core. */
+class AgentService(private val db: Db, private val hub: Hub) {
+    private val pairing = RateLimiter(30, 60_000)
+    private val heartbeats = TokenBucket(1.0, 5.0)
+
+    private fun admin(dsl: DSLContext, p: Principal, workspace: Long, write: Boolean = false) {
+        if (p.user.isBot) throw forbidden("agent management requires a person")
+        requireWorkspaceScope(dsl, workspace, p.userId, Scopes.WORKSPACE_ADMIN)
+        if (write) dsl.select(WORKSPACES.ID).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).forUpdate().fetchSingle()
+    }
+
+    private fun AgentRunnersRecord.toProto() = AgentRunner.newBuilder().setId(id).setName(name)
+        .setExpiresAt(expiresAt).setLastSeen(lastSeen).setPublicKey(ByteString.copyFrom(publicKey ?: byteArrayOf())).build()
+
+    private fun roster(dsl: DSLContext, workspace: Long, runner: Long? = null): List<WorkspaceAgent> =
+        dsl.select(A.asterisk(), USERS.asterisk()).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
+            .where(A.WORKSPACE_ID.eq(workspace)).apply {
+                if (runner != null) and(A.RUNNER_ID.eq(runner)).and(USERS.SUSPENDED_AT.isNull).and(USERS.DELETED_AT.isNull)
+            }.orderBy(A.USER_ID).fetch { row -> WorkspaceAgent.newBuilder().setUser(row.into(USERS).toProto())
+                .setSpec(AgentSpec.parseFrom(row[A.SPEC])).setRevision(row[A.REVISION]).build() }
+
+    suspend fun list(p: Principal, workspace: Long): AgentRoster = db.tx { dsl ->
+        admin(dsl, p, workspace)
+        AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(roster(dsl, workspace))
+            .addAllRunners(dsl.selectFrom(R).where(R.WORKSPACE_ID.eq(workspace)).orderBy(R.ID).fetch { it.toProto() }).build()
+    }
+
+    suspend fun invite(p: Principal, workspace: Long, name: String): RunnerInvite = db.tx { dsl ->
+        admin(dsl, p, workspace, true)
+        if (agentsDisabled(dsl)) throw forbidden("agents disabled")
+        if (name.isBlank() || name.length > 80 || dsl.fetchExists(R, R.WORKSPACE_ID.eq(workspace), R.NAME.eq(name.trim()))) throw invalid("choose a unique runner name (1–80 characters)")
+        if (dsl.fetchCount(R, R.WORKSPACE_ID.eq(workspace)) >= 3) throw rateLimited()
+        val code = Tokens.new()
+        val runner = dsl.insertInto(R).set(R.NAME, name.trim()).set(R.WORKSPACE_ID, workspace)
+            .set(R.PAIRING_HASH, Tokens.hash(code)).set(R.EXPIRES_AT, now() + 600_000).returning().fetchOne()!!
+        RunnerInvite.newBuilder().setCode(code).setRunner(runner.toProto()).build()
+    }
+
+    suspend fun pair(request: PairRunner, ip: String): RunnerCredential {
+        if (!pairing.hit(ip)) throw rateLimited()
+        val key = request.publicKey.toByteArray()
+        if (key.size !in 384..1024 || runCatching {
+                (KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(key)) as RSAPublicKey).modulus.bitLength()
+            }.getOrNull() != 3072) throw invalid("expected RSA-3072 public key")
+        return db.tx { dsl ->
+            if (agentsDisabled(dsl)) throw forbidden("agents disabled")
+            val token = Tokens.new()
+            val updated = dsl.update(R).setNull(R.PAIRING_HASH).set(R.EXPIRES_AT, 0L).set(R.TOKEN_HASH, Tokens.hash(token))
+                .set(R.PUBLIC_KEY, key).set(R.LAST_SEEN, now()).where(R.PAIRING_HASH.eq(Tokens.hash(request.code)), R.EXPIRES_AT.gt(now())).execute()
+            if (updated != 1) throw unauthenticated("invalid or expired pairing code")
+            RunnerCredential.newBuilder().setToken(token).build()
+        }
+    }
+
+    suspend fun sync(token: String, revision: Long): AgentRoster = db.tx { dsl ->
+        val runner = dsl.selectFrom(R).where(R.TOKEN_HASH.eq(Tokens.hash(token))).fetchOne() ?: throw unauthenticated("runner revoked")
+        if (!heartbeats.take(runner.id)) throw rateLimited()
+        val result = AgentRoster.newBuilder()
+        if (agentsDisabled(dsl)) return@tx result.setDisabled(true).build()
+        if (runner.lastSeen < now() - 10_000) dsl.update(R).set(R.LAST_SEEN, now()).where(R.ID.eq(runner.id)).execute()
+        result.revision = runner.revision
+        if (revision == runner.revision) result.unchanged = true
+        else result.addAllAgents(roster(dsl, runner.workspaceId, runner.id).filterNot { it.spec.paused })
+        result.build()
+    }
+
+    suspend fun authenticate(token: String, agent: Long, revision: Long): Principal? = db.tx { dsl ->
+        val row = dsl.select(USERS.asterisk(), A.DEVICE_ID, A.SPEC, A.WORKSPACE_ID).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
+            .join(R).on(R.ID.eq(A.RUNNER_ID)).where(A.USER_ID.eq(agent), A.REVISION.eq(revision), USERS.SUSPENDED_AT.isNull,
+                USERS.DELETED_AT.isNull, R.TOKEN_HASH.eq(Tokens.hash(token))).fetchOne() ?: return@tx null
+        if (agentsDisabled(dsl) || AgentSpec.parseFrom(row[A.SPEC]).paused) return@tx null
+        Principal(row.into(USERS).toProto(), row[A.DEVICE_ID], row[A.WORKSPACE_ID], revision)
+    }
+
+    suspend fun revoke(p: Principal, workspace: Long, id: Long) = db.tx { dsl ->
+        admin(dsl, p, workspace, true)
+        val runner = dsl.selectFrom(R).where(R.ID.eq(id), R.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("runner not found")
+        for (agent in dsl.selectFrom(A).where(A.RUNNER_ID.eq(id)).fetch()) {
+            agent.spec = AgentSpec.parseFrom(agent.spec).toBuilder().clearRunnerId().clearMcpKey().clearModelKey().setPaused(true).build().toByteArray()
+            agent.revision += 1L
+            agent.store()
+            afterCommit { hub.disconnectAgent(agent.userId) }
+        }
+        runner.delete()
+    }
+
+    private fun validate(spec: AgentSpec) {
+        if (!HANDLE.matches(spec.handle) || spec.displayName.length > 80 || spec.model.isBlank() || spec.model.length > 256 ||
+            spec.systemPrompt.length > 16_384 || spec.serializedSize > 48 * 1024) throw invalid("invalid handle, model or agent settings size")
+        if (spec.channelIdsCount > 100 || (spec.allChannels && spec.channelIdsCount != 0) || spec.peersCount > 9 ||
+            spec.peersList.any { !HANDLE.matches(it) || it == spec.handle }) throw invalid("invalid channels or peers")
+        val name = Regex("[A-Za-z0-9_-]{1,64}")
+        if (spec.skillsCount > 32 || spec.skillsMap.any { !name.matches(it.key) || it.value.isBlank() }) throw invalid("invalid skill")
+        if (spec.toolsCount > 32 || spec.toolsList.any { !name.matches(it) || it == "load_skill" } ||
+            spec.mcpUrl.isEmpty() != (spec.toolsCount == 0)) throw invalid("MCP needs a URL and explicit tool names")
+        for ((url, key) in listOf(spec.modelUrl to spec.modelKey, spec.mcpUrl to spec.mcpKey)) {
+            if (!key.isEmpty && (key.size() != 384 || url.isEmpty())) throw invalid("expected sealed credential and endpoint")
+            if (url.isEmpty()) continue
+            val uri = runCatching { URI(url) }.getOrNull() ?: throw invalid("invalid endpoint")
+            if (url.length > 2048 || uri.scheme !in setOf("http", "https") || uri.host.isNullOrEmpty() || uri.rawUserInfo != null ||
+                uri.port > 65535 || uri.rawQuery != null || uri.rawFragment != null) throw invalid("expected HTTP(S) endpoint without credentials, query or fragment")
+        }
+    }
+
+    suspend fun save(p: Principal, workspace: Long, id: Long?, spec: AgentSpec): WorkspaceAgent {
+        validate(spec)
+        val saved = try { db.tx { dsl ->
+            admin(dsl, p, workspace, true)
+            if (agentsDisabled(dsl)) throw forbidden("agents disabled")
+            if (!dsl.fetchExists(R, R.ID.eq(spec.runnerId), R.WORKSPACE_ID.eq(workspace), R.TOKEN_HASH.isNotNull)) throw invalid("choose a paired runner in this workspace")
+            if (spec.channelIdsCount != dsl.fetchCount(C, C.WORKSPACE_ID.eq(workspace), C.ID.`in`(spec.channelIdsList),
+                    C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), C.E2EE.isFalse, C.ARCHIVED.isFalse)) throw invalid("choose active public plaintext channels in this workspace")
+            val uid = if (id == null) {
+                if (dsl.fetchCount(A, A.WORKSPACE_ID.eq(workspace)) >= 10) throw rateLimited()
+                val user = dsl.insertInto(USERS).set(USERS.HANDLE, spec.handle).set(USERS.DISPLAY_NAME, spec.displayName.ifBlank { spec.handle })
+                    .set(USERS.IS_BOT, true).set(USERS.IS_AGENT, true).set(USERS.CREATED_AT, now()).returningResult(USERS.ID).fetchSingle().value1()
+                joinWorkspace(dsl, workspace, user, emptySet())
+                val device = dsl.insertInto(DEVICES).set(DEVICES.USER_ID, user).set(DEVICES.NAME, "agent").set(DEVICES.CREATED_AT, now())
+                    .returningResult(DEVICES.ID).fetchSingle().value1()
+                dsl.insertInto(A).set(A.USER_ID, user).set(A.DEVICE_ID, device).set(A.WORKSPACE_ID, workspace)
+                    .set(A.RUNNER_ID, spec.runnerId).set(A.SPEC, spec.toByteArray()).execute()
+                user
+            } else {
+                val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
+                val old = AgentSpec.parseFrom(agent.spec)
+                if (old.handle != spec.handle) throw invalid("agent handle cannot change")
+                if (old.runnerId != spec.runnerId) touch(dsl, old.runnerId)
+                dsl.update(USERS).set(USERS.DISPLAY_NAME, spec.displayName.ifBlank { spec.handle }).where(USERS.ID.eq(id)).execute()
+                agent.runnerId = spec.runnerId
+                agent.spec = spec.toByteArray()
+                agent.revision += 1L
+                agent.store()
+                val dm = C.KIND.eq(Conversation.Kind.DM_VALUE.toShort())
+                val allowed = if (spec.allChannels) dm.not() else C.ID.`in`(spec.channelIdsList)
+                val permitted = C.E2EE.isFalse.and(if (spec.allowDms) allowed.or(dm) else allowed)
+                dsl.deleteFrom(MEMBERS).where(MEMBERS.USER_ID.eq(id), MEMBERS.CONVERSATION_ID.`in`(
+                    dsl.select(C.ID).from(C).where(C.WORKSPACE_ID.eq(workspace), permitted.not()))).execute()
+                afterCommit { hub.disconnectAgent(id) }
+                id
+            }
+            touch(dsl, spec.runnerId)
+            roster(dsl, workspace).single { it.user.id == uid }
+        } } catch (e: DataAccessException) {
+            if (e.isUniqueViolation()) throw invalid("handle is taken")
+            throw e
+        }
+        announceJoined(db, hub, workspace, saved.user.id)
+        return saved
+    }
+
+    private fun touch(dsl: DSLContext, runner: Long) {
+        dsl.update(R).set(R.REVISION, R.REVISION.plus(1L)).where(R.ID.eq(runner)).execute()
+    }
+
+    suspend fun delete(p: Principal, workspace: Long, id: Long) {
+        val audience = db.tx { dsl ->
+            admin(dsl, p, workspace, true)
+            val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
+            agent.runnerId?.let { touch(dsl, it) }
+            agent.delete()
+            dsl.deleteFrom(MEMBERS).where(MEMBERS.USER_ID.eq(id)).execute()
+            dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.USER_ID.eq(id), WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspace)).execute()
+            workspaceAudience(dsl, workspace)
+        }
+        hub.disconnectAgent(id)
+        announceLeft(hub, audience, workspace, id)
+    }
+}

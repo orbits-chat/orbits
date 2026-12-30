@@ -58,13 +58,17 @@ class Gateway(
     private val streams: Streams,
     private val mls: Mls,
     private val hub: Hub,
+    private val agents: AgentService,
 ) {
     private val log = LoggerFactory.getLogger(Gateway::class.java)
 
     suspend fun serve(ws: DefaultWebSocketServerSession, codec: Codec) {
         val first = withTimeoutOrNull(AUTH_TIMEOUT) { ws.incoming.receiveCatching().getOrNull() } ?: return
         val hello = runCatching { codec.decode(first) }.getOrNull()
-        val principal = hello?.takeIf { it.hasAuth() }?.let { auth.authenticate(it.auth.token) }
+        val principal = hello?.takeIf { it.hasAuth() }?.auth?.let {
+            if (it.agentId != 0L) agents.authenticate(it.token, it.agentId, it.agentRevision)
+            else auth.authenticate(it.token)
+        }
         if (hello == null || principal == null) {
             ws.send(codec.encode(errorFrame(hello?.reqId ?: 0L, ApiError(Error.Code.UNAUTHENTICATED, "first frame must be a valid Auth"))))
             ws.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "unauthenticated"))
@@ -76,8 +80,17 @@ class Gateway(
             Ready.newBuilder().setUser(principal.user).setDeviceId(principal.deviceId).setServerTime(now())
         ).build())
         hub.add(session)
-        mls.pendingWelcomes(principal).forEach { session.push(ServerFrame.newBuilder().setMlsWelcome(it).build()) }
-        mls.pendingJoinRequests(principal).forEach { session.push(ServerFrame.newBuilder().setJoinRequested(it).build()) }
+        if (principal.user.isAgent) {
+            // Close the race between credential verification and registering for revocation.
+            if (agents.authenticate(hello.auth.token, principal.userId, principal.agentRevision) == null) {
+                hub.remove(session)
+                ws.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "agent revoked"))
+                return
+            }
+        } else {
+            mls.pendingWelcomes(principal).forEach { session.push(ServerFrame.newBuilder().setMlsWelcome(it).build()) }
+            mls.pendingJoinRequests(principal).forEach { session.push(ServerFrame.newBuilder().setJoinRequested(it).build()) }
+        }
         val writer = ws.launch {
             for (frame in session.out) ws.send(codec.encode(frame))
             ws.close(session.closeReason ?: CloseReason(CloseReason.Codes.NORMAL, ""))
@@ -113,6 +126,8 @@ class Gateway(
         val out = ServerFrame.newBuilder().setReqId(f.reqId)
         try {
             if (f.opCase != ClientFrame.OpCase.AUTH) auth.limits.check(p.userId, f.opCase)
+            if (session.closeReason != null) throw unauthenticated("session closed")
+            if (p.user.isAgent && f.opCase !in AGENT_OPS) throw forbidden("operation unavailable to agents")
             when (f.opCase) {
                 ClientFrame.OpCase.SEND -> {
                     conversations.addMentionedBots(p, f.send)
@@ -204,6 +219,11 @@ class Gateway(
 
     private companion object {
         val AUTH_TIMEOUT = 10.seconds
+        val AGENT_OPS = setOf(
+            ClientFrame.OpCase.PING, ClientFrame.OpCase.LIST_CONVERSATIONS, ClientFrame.OpCase.GET_HISTORY,
+            ClientFrame.OpCase.GET_THREAD, ClientFrame.OpCase.TYPING, ClientFrame.OpCase.STREAM_START,
+            ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.STREAM_END,
+        )
         val CONNECTION_OPS = setOf(
             ClientFrame.OpCase.AUTH, ClientFrame.OpCase.SET_PRESENCE, ClientFrame.OpCase.SUBSCRIBE_PRESENCE,
             ClientFrame.OpCase.STREAM_START, ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.STREAM_END,

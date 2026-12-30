@@ -114,6 +114,8 @@ message Auth {
   string token = 1;          // session token or bot token
   int64 device_id = 2;
   uint32 protocol_version = 3; // 1
+  int64 agent_id = 4; // runner connections only (agent.proto)
+  int64 agent_revision = 5;
 }
 
 message Ready {
@@ -374,6 +376,7 @@ message StreamStart {
   uint64 stream_id = 2;      // chosen by the agent, unique per conversation
   int64 thread_root_seq = 3;
   int64 sender_id = 4;       // filled by server on push
+  int64 trigger_seq = 5;     // native agents must identify the event they are answering
 }
 
 message StreamDelta {

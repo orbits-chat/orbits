@@ -6,7 +6,7 @@ separately. Sign in with an orbits account. What you see follows your scopes (D1
 | Account holds | Sees |
 |---|---|
 | `server:admin` | **Server**: stats; users (search, suspend, set password, grant or drop `server:admin`, delete); every workspace (create with name, description, photo, directory listing and open participation; see which are listed; open any of them); every registered app (suspend: its bots stop working and nobody can install it; delete). Plus everything below for every workspace |
-| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), app catalog (installed badges, install, open app settings when offered), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, default channels, moderator deletion, delete) |
+| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), agents and external runners, app catalog (installed badges, install, open app settings when offered), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, default channels, moderator deletion, delete) |
 | `members:invite` / `members:remove` | That workspace's members, plus invites or the remove button |
 | any account | **Developers** (`/developers` lands here): register OAuth apps; per app: settings, an install-link builder (PKCE, token exchange command), installations, webhook test and 7-day log, new secrets, delete. **API reference**: a guide for app authors (install flow, calling the API, webhook signature checks in Node and Python, scopes, limits) and the `.proto` files this server was built with, copied in at build time so they always match |
 
@@ -15,6 +15,22 @@ protection.
 
 The console speaks English, Korean, Japanese and German: it follows the browser, and the picker in the sidebar
 switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays English.
+
+## Workspace agents
+
+**Workspace → Agents** manages native agent accounts. Orbits handles identity, access, configuration and messaging. The organization runs [orbits-ai-runtime](https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin) on its own host. No inbound port, model execution, tool calls or customer-supplied scripts on the Orbits server.
+
+1. Choose **Add runner**. Give the single-use pairing code to the operator over a secure channel. It expires after ten minutes. Revoke unused invitations; pending runners count toward the limit of three per workspace.
+2. Start the runner with `RUNNER_MODE=paired`, `RUNNER_CODE`, `ORBITS_URL`, `LLM_BASE_URL` and a persistent writable volume at `/data`. Protect the volume: it contains the runner token and private key. Remove the code after pairing. Allow outbound HTTPS and WSS to Orbits and access to the approved model and optional MCP endpoint.
+3. Choose **Refresh → New agent**. Enter a unique handle, runner, OpenAI-compatible model ID and prompt. The base URL can be omitted to use the runner's local setting. Prefer locally mounted secrets; optional per-agent tokens require an explicit matching endpoint. The browser seals them for the runner using RSA-OAEP/SHA-256. Use a trusted HTTPS admin page. Prompts, skill text, URLs and tool names are **not** secret fields.
+4. Allow DMs and/or selected active public channels. The all-channels option also permits private groups. Permission is not membership: invite the agent or mention it using autocomplete. Joining allows that runner to read the conversation's history; inform members first. End-to-end encrypted conversations cannot include native agents. Tightening access removes disallowed memberships.
+5. Optional: add Markdown instructions as named skills, not programs. MCP requires both a locally approved endpoint and tool names. The runtime additionally requires `readOnlyHint`; use a trusted MCP server with read-only credentials. For delegation, authorize each peer by handle on both agents, on the same runner, in the same channel. Only one handoff is allowed per answer; delegated turns have no MCP access.
+
+**Manage**, **Pause**, **Resume** and **Delete** are in the agent's menu. A changed configuration disconnects the old session. Runners sync every 15 seconds; the last-seen badge is a heartbeat, not a model health check. **Revoke** disconnects the runner, pauses its agents and removes their sealed tokens. Reassign them to a new runner before resuming. Deleting an agent keeps its messages, as with bots.
+
+**Server → Overview → Allow external agent runners** is independent of **Public server**. Turning it off closes all native sessions on this core and prevents new pairings, assignments and connections. It does not disable legacy bot tokens or delete settings. The default is external execution only; there is no hosted inference mode.
+
+The [API contract](../proto/orbits/v1/agent.proto) supports up to 10 agents per workspace. Active agent streams require an eligible message no older than two minutes. The core limits each workspace to 3 simultaneous streams and 30 starts per rolling minute, one active stream per agent/conversation, and 128 active agent streams across the node. Streams expire after 120 seconds, with up to 4 updates per second. Like presence, the live limits and trigger deduplication are in memory, not shared between nodes or retained over restarts. These limits govern messaging, not the customer's provider bill.
 
 ## Default channels
 
@@ -57,14 +73,14 @@ blocks; switching it off stops new blocks without removing or disabling existing
 
 Migration V37 adds `admin_audit`. This is a restricted database record, not a public API or an admin UI feed.
 It covers authenticated server administration, password and scope changes, workspace management (including invites,
-bot credentials and app approvals), and member reads disclosing admin-only email fields. Ordinary directory reads,
+bot credentials, runner enrollment, agent settings and app approvals), and member reads disclosing admin-only email fields. Ordinary directory reads,
 voluntary departures, static page requests, authentication failures before a principal exists and malformed requests
 rejected before the operation are not administrative events. Login security logs are a separate concern.
 
 - `occurred_at` is Unix milliseconds. `actor_id` is the authenticated user; `source_ip` is the numeric client address
   when available, subject to the configured proxy trust boundary. Restrict direct access when trusting forwarded headers.
 - `action` identifies the operation, not the request body. `resource_id` is the numeric route ID (workspace, user or app),
-  or the workspace on app approval. `subject_id` identifies a nested member, bot or app. `returned_user_ids` contains
+  or the workspace on app approval. `subject_id` identifies a nested member, agent, runner, bot or app. `returned_user_ids` contains
   numeric IDs for privileged user results, workspace creators or app owners, never search terms, passwords or tokens.
 - `status` is the handler outcome, not proof that the client received the response. Mutations first commit an intent;
   a persistent NULL means the outcome is unknown. Check actual state before retrying. Reads are logged before release.

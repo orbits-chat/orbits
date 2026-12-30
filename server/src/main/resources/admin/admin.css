@@ -228,6 +228,14 @@ td .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; max-width: 52
 .scope-list input { margin-top: 3px; }
 .scope-list code { background: none; padding: 0; font-weight: 600; color: var(--ink); }
 .scope-list .desc { display: block; color: var(--muted); font-size: 12.5px; }
+.agent-channels { max-height: 180px; overflow-y: auto; }
+.agent-channels:empty { display: none; }
+.agent-endpoint { align-items: flex-start; }
+.agent-options { border-top: 1px solid var(--line); padding-bottom: 8px; }
+.agent-options summary { cursor: pointer; font-weight: 600; padding: 12px 0 4px; }
+.agent-options[open] summary { margin-bottom: 10px; }
+.agent-skill { align-items: center; }
+.agent-skill input { min-width: 0; flex: 1 1 200px; }
 
 /* ---- code */
 .code { position: relative; margin: 8px 0 16px; }

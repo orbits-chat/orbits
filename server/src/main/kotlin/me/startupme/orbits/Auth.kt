@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-data class Principal(val user: User, val deviceId: Long) {
+data class Principal(val user: User, val deviceId: Long, val agentWorkspace: Long = 0, val agentRevision: Long = 0) {
     val userId: Long get() = user.id
 }
 
@@ -206,7 +206,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         val hash = withContext(Dispatchers.Default) { Passwords.hash(r.password) }
         val ended = db.tx { dsl ->
             requireServerAdmin(dsl, p.userId)
-            if (dsl.update(USERS).set(USERS.PASSWORD_HASH, hash).where(USERS.ID.eq(userId)).execute() == 0) throw notFound("user not found")
+            if (dsl.update(USERS).set(USERS.PASSWORD_HASH, hash).where(USERS.ID.eq(userId), USERS.IS_AGENT.isFalse).execute() == 0) throw notFound("user not found")
             dsl.deleteFrom(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.USER_ID.eq(userId)).execute()
             endSessions(dsl, SESSIONS.USER_ID.eq(userId))
         }
@@ -221,7 +221,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         if (userId == p.userId && Scopes.SERVER_ADMIN !in scopes) throw invalid("you cannot drop your own ${Scopes.SERVER_ADMIN}")
         db.tx { dsl ->
             requireServerAdmin(dsl, p.userId)
-            if (!dsl.fetchExists(USERS, USERS.ID.eq(userId))) throw notFound("user not found")
+            if (!dsl.fetchExists(USERS, USERS.ID.eq(userId), USERS.IS_AGENT.isFalse)) throw notFound("user not found")
             dsl.deleteFrom(SERVER_GRANTS).where(SERVER_GRANTS.USER_ID.eq(userId)).execute()
             grantServerScopes(dsl, userId, scopes)
         }
@@ -297,7 +297,7 @@ fun issueSession(dsl: DSLContext, userId: Long, deviceName: String): Pair<Long, 
 }
 
 fun UsersRecord.toProto(): User = User.newBuilder()
-    .setId(id).setHandle(handle).setDisplayName(displayName).setIsBot(isBot).build()
+    .setId(id).setHandle(handle).setDisplayName(displayName).setIsBot(isBot).setIsAgent(isAgent).build()
 
 /** Fixed-window counter per key. */
 // shortcut: in-process only, so limits are per node; move to PostgreSQL when running multi-node (D2).

@@ -125,7 +125,7 @@ const rich = text => text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h('code',
 function who(u, extra) {
   const name = u.displayName || u.handle;
   return h('div', { class: 'who' }, avatar(name, u.id),
-    h('div', { class: 'names' }, h('b', {}, name, u.isBot ? ' ' : '', u.isBot ? badge(t('bot')) : null), h('span', {}, '@' + u.handle, extra ? ' · ' : '', extra || '')));
+    h('div', { class: 'names' }, h('b', {}, name, u.isBot ? ' ' : '', u.isAgent ? badge('AGENT', 'accent') : u.isBot ? badge(t('bot')) : null), h('span', {}, '@' + u.handle, extra ? ' · ' : '', extra || '')));
 }
 
 // ---- feedback: toasts, dialogs, menus
@@ -444,6 +444,7 @@ const SERVER = {
     const [s, policy, notice] = await Promise.all([api('GET', '/v1/admin/stats'), api('GET', '/v1/admin/server-policy'), api('GET', '/v1/server-notice')]);
     const noticeUrl = h('input', { type: 'url', value: notice, maxlength: 2048, placeholder: 'https://…' });
     const publicServer = h('input', { type: 'checkbox', checked: !!policy.publicServer });
+    const agents = h('input', { type: 'checkbox', checked: !policy.agentsDisabled });
     const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
     return h('div', {},
       pageHead(t('Overview'), t('How this server is used right now.'), s.version && badge(/^\d/.test(s.version) ? 'v' + s.version : s.version, 'mono')),
@@ -452,9 +453,11 @@ const SERVER = {
         stat('building', count(s.workspaces), t('workspaces')), stat('chat', count(s.conversations), t('conversations')), stat('events', count(s.events), t('events')),
         stat('plug', count(s.connections), t('connections (this node)')), stat('file', bytes(s.uploadBytes), t('stored files')), stat('bell', count(s.pushRegistrations), t('push registrations'))),
       section(t('Public server'), null, null,
-        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked }), t('Saved')) },
+        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked, agentsDisabled: !agents.checked }), t('Saved')) },
           h('label', {}, publicServer, ' ', t('Public server')),
           h('p', { class: 'muted' }, t('Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.')),
+          h('label', {}, agents, ' ', t('Allow external agent runners')),
+          h('p', { class: 'muted' }, t('Models and tools run outside Orbits. Turning this off disconnects all native agents.')),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       section(t('Server notices'), null, null,
         h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-notice', noticeUrl.value.trim()), t('Saved')) },
@@ -589,7 +592,7 @@ function userRow(u) {
         : [t('Suspend'), () => confirmAction({ title: t('Suspend @{handle}?', { handle: u.user.handle }), text: t('They are signed out everywhere and cannot sign in until you lift this.'),
           submit: t('Suspend'), onSubmit: () => api('PUT', `/v1/admin/users/${u.user.id}/suspension`, { suspended: true }) }).then(ok => ok && (toast(t('Suspended')), route())), { icon: 'ban' }]),
       !self && '-',
-      !self && [t('Delete'), () => confirmByName({ title: t('Delete @{handle}?', { handle: u.user.handle }), text: t('Their messages stay as "Deleted user". This cannot be undone.'),
+      !self && !u.user.isAgent && [t('Delete'), () => confirmByName({ title: t('Delete @{handle}?', { handle: u.user.handle }), text: t('Their messages stay as "Deleted user". This cannot be undone.'),
         name: u.user.handle, submit: t('Delete'), onSubmit: () => api('DELETE', `/v1/admin/users/${u.user.id}`) }).then(ok => ok && (toast(t('Deleted')), route())), { icon: 'trash', danger: true }],
     ])));
 }
@@ -606,7 +609,7 @@ async function workspaceView(wsId, tab) {
     }
   }
   const tabs = [['members', t('Members'), true], ['invites', t('Invites'), can(wsId, 'members:invite')], ['bots', t('Bots'), true],
-    ['apps', t('Apps'), true], ['settings', t('Settings'), can(wsId, 'workspace:admin')]].filter(x => x[2]);
+    ['agents', t('Agents'), can(wsId, 'workspace:admin')], ['apps', t('Apps'), true], ['settings', t('Settings'), can(wsId, 'workspace:admin')]].filter(x => x[2]);
   if (!tabs.some(x => x[0] === tab)) tab = 'members';
   const name = workspaceNames.get(wsId) || t('Workspace {id}', { id: wsId });
   const label = tabs.find(x => x[0] === tab)[1];
@@ -618,7 +621,124 @@ async function workspaceView(wsId, tab) {
     body);
 }
 
+// Keys are sealed for one runner, agent and endpoint. The API never receives the cleartext.
+async function sealCredential(runner, purpose, handle, url, value) {
+  if (!crypto.subtle || !url) throw new Error(t('Use HTTPS and enter an endpoint before saving a token.'));
+  const key = await crypto.subtle.importKey('spki', Uint8Array.from(atob(runner.publicKey), c => c.charCodeAt(0)), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  const utf8 = s => new TextEncoder().encode(s);
+  const label = utf8(`orbits-agent-v1:${purpose}:${handle}:${url}`);
+  const sealed = await crypto.subtle.encrypt({ name: 'RSA-OAEP', label }, key, utf8(value));
+  return btoa(String.fromCharCode(...new Uint8Array(sealed)));
+}
+
+function editAgent(url, runners, channels, agent) {
+  const s = agent?.spec || { allowDms: true };
+  const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent });
+  const display = h('input', { value: s.displayName || '', maxLength: 80 });
+  const runner = h('select', { required: true }, runners.map(r => h('option', { value: r.id, selected: r.id === s.runnerId }, r.name)));
+  const model = h('input', { required: true, value: s.model || '', maxLength: 256 });
+  const prompt = h('textarea', { rows: 5, maxLength: 16384, value: s.systemPrompt || '' });
+  const peers = h('input', { value: (s.peers || []).join(', '), placeholder: 'scout, reviewer' });
+  const tools = h('input', { value: (s.tools || []).join(', '), placeholder: 'search_docs' });
+  const list = input => input.value.split(',').map(v => v.trim()).filter(Boolean);
+  const all = h('input', { type: 'checkbox', checked: s.allChannels });
+  const dms = h('input', { type: 'checkbox', checked: s.allowDms });
+  const choices = h('div', { class: 'scope-list agent-channels', hidden: all.checked }, channels.map(c => h('label', {},
+    h('input', { type: 'checkbox', value: c.id, checked: s.channelIds?.includes(c.id) }), ` #${c.name}`)));
+  all.onchange = () => { choices.hidden = all.checked; };
+  const input = (title, control, hint) => { control.setAttribute('aria-label', title); return field(title, control, hint); };
+  function endpoint(kind, title, tokenLabel) {
+    const old = s[kind + 'Key'];
+    const address = h('input', { type: 'url', value: s[kind + 'Url'] || '', placeholder: 'https://…' });
+    const secret = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 318 });
+    const clear = h('input', { type: 'checkbox' });
+    return {
+      fields: h('div', { class: 'row agent-endpoint' }, input(title, address),
+        input(tokenLabel, secret, old ? h('label', {}, clear, ' ', t('Clear saved token'), ' · ', t('Leave blank to keep the saved token.')) : t('Optional. Encrypted for the runner.'))),
+      async read() {
+        const dest = address.value.trim();
+        const changed = s.runnerId !== runner.value || dest !== s[kind + 'Url'];
+        if (old && changed && !clear.checked && !secret.value) throw new Error(t('Replace or clear saved tokens after changing a runner or endpoint.'));
+        const key = secret.value ? await sealCredential(runners.find(r => r.id === runner.value), kind, handle.value, dest, secret.value) : clear.checked ? undefined : old;
+        return { [kind + 'Url']: dest, [kind + 'Key']: key };
+      },
+    };
+  }
+  const provider = endpoint('model', t('Model base URL'), t('Model API token'));
+  const mcp = endpoint('mcp', t('MCP endpoint'), t('MCP token'));
+  const skills = h('div', {});
+  function addSkill(name = '', text = '') {
+    const title = h('input', { value: name, required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', placeholder: 'code-review', 'aria-label': t('Skill name') });
+    const body = h('textarea', { value: text, required: true, rows: 5, 'aria-label': 'SKILL.md' });
+    const file = h('input', { type: 'file', accept: '.md,text/markdown', 'aria-label': 'SKILL.md' });
+    file.onchange = async () => {
+      const selected = file.files[0];
+      if (!selected) return;
+      if (selected.size > 48 * 1024) return fail(new Error(t('Agent settings must fit in 48 KiB.')));
+      body.value = await selected.text();
+    };
+    const row = h('div', { class: 'field' }, h('div', { class: 'row agent-skill' }, title, file,
+      h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete'))), body);
+    row.read = () => [title.value, body.value];
+    skills.append(row);
+  }
+  Object.entries(s.skills || {}).forEach(([name, text]) => addSkill(name, text));
+  return openDialog({ title: agent ? '@' + s.handle : t('New agent'), wide: true, submit: t('Save'),
+    body: [h('div', { class: 'row' }, input(t('Handle'), handle), input(t('Display name'), display)),
+      h('div', { class: 'row' }, input(t('Runner'), runner), input(t('Model ID'), model)), provider.fields,
+      input(t('System prompt'), prompt), h('div', { class: 'field' }, h('div', { class: 'row' },
+        h('label', {}, dms, ' ', t('Allow direct messages')), h('label', {}, all, ' ', t('Allow all unencrypted channels and groups'))), choices),
+      input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
+      h('details', { class: 'agent-options', open: !!s.skills }, h('summary', {}, t('Markdown skills')), skills,
+        h('button', { type: 'button', class: 'btn sm', onclick: () => addSkill() }, t('Add skill'))),
+      h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools))],
+    onSubmit: async () => {
+      const entries = [...skills.children].map(row => row.read());
+      const files = Object.fromEntries(entries);
+      if (Object.keys(files).length !== entries.length) throw new Error(t('Skill names must be unique.'));
+      const body = { handle: handle.value, displayName: display.value, runnerId: runner.value, model: model.value.trim(), systemPrompt: prompt.value,
+        ...await provider.read(), ...await mcp.read(), skills: files, tools: list(tools), peers: list(peers), allowDms: dms.checked,
+        allChannels: all.checked, channelIds: all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value), paused: !!s.paused };
+      return api(agent ? 'PUT' : 'POST', agent ? `${url}/${agent.user.id}` : url, body);
+    } });
+}
+
 const WORKSPACE = {
+  async agents(wsId) {
+    const base = `/v1/workspaces/${wsId}`;
+    const url = `${base}/agents`;
+    const [{ runners = [], agents = [], disabled }, { channels = [] }] = await Promise.all([api('GET', url), api('GET', `${base}/default-channels`)]);
+    const paired = runners.filter(r => r.publicKey);
+    const add = act(async () => {
+      const name = h('input', { required: true, maxLength: 80, 'aria-label': t('Runner'), placeholder: 'office-runner' });
+      const invite = await openDialog({ title: t('Add runner'), body: field(t('Runner'), name), submit: t('Create'),
+        onSubmit: () => api('POST', `${base}/agent-runners`, { name: name.value }) });
+      if (!invite) return false;
+      await showSecret(invite.runner.name, [[t('Pairing code (valid for 10 minutes)'), invite.code]]);
+    });
+    const manage = a => act(async () => !!await editAgent(url, paired, channels, a));
+    const runnerTable = table([t('Runner'), t('Last seen'), ''], runners.map(r => h('tr', {},
+      h('td', {}, r.name, ' ', !r.publicKey ? badge(t('Pairing')) : Date.now() - Number(r.lastSeen) < 60000 ? badge(t('Online'), 'ok') : badge(t('Offline'))),
+      h('td', {}, r.publicKey ? ago(r.lastSeen) : [t('Expires'), ' ', when(r.expiresAt)]),
+      h('td', { class: 'actions' }, h('button', { class: 'btn sm danger', onclick: act(() => confirmAction({ title: t('Revoke'),
+        text: t('This disconnects the runner, pauses its agents and clears their saved tokens.'), submit: t('Revoke'),
+        onSubmit: () => api('DELETE', `${base}/agent-runners/${r.id}`) })) }, t('Revoke'))))), empty('plug', t('Add runner'), t('Pair a runner on your own infrastructure first.')));
+    const agentTable = table([t('Agents'), t('Runner'), t('Model ID'), ''], agents.map(a => h('tr', {},
+      h('td', {}, who(a.user, a.spec.paused ? t('Paused') : '')), h('td', {}, runners.find(r => r.id === a.spec.runnerId)?.name || '—'), h('td', {}, a.spec.model),
+      h('td', { class: 'actions' }, menu([
+        !disabled && paired.length > 0 && [t('Manage'), manage(a)],
+        !disabled && a.spec.runnerId && [a.spec.paused ? t('Resume') : t('Pause'), act(() => api('PUT', `${url}/${a.user.id}`, { ...a.spec, paused: !a.spec.paused }))],
+        [t('Delete'), act(() => confirmByName({ title: t('Delete @{handle}?', { handle: a.user.handle }), name: a.user.handle,
+          text: t('They lose access to its conversations. Their messages stay.'), submit: t('Delete'), onSubmit: () => api('DELETE', `${url}/${a.user.id}`) })), { danger: true }],
+      ])))), empty('bot', t('Agents'), paired.length ? t('New agent') : t('Pair a runner on your own infrastructure first.')));
+    return { head: h('button', { class: 'btn', onclick: () => route() }, t('Refresh')), body: [
+      disabled && h('p', { class: 'secret-note' }, t('Agents are disabled on this server.')),
+      section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
+        runnerTable, h('a', { class: 'btn ghost sm', href: 'https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin', target: '_blank', rel: 'noopener noreferrer' }, 'orbits-ai-runtime', icon('external'))),
+      section(t('Agents'), t('Only allow conversations whose content can be sent to the configured model.'),
+        h('button', { class: 'btn primary', disabled: disabled || !paired.length || agents.length >= 10, onclick: manage() }, t('New agent')), agentTable)] };
+  },
+
   async members(wsId) {
     const list = await paged([t('Member'), t('Email'), t('Permissions'), t('Joined'), ''],
       async after => {

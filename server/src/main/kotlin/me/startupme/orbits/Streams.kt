@@ -13,11 +13,12 @@ import java.util.concurrent.ConcurrentHashMap
  * relayed and never stored. StreamEnd turns the final text into an ordinary message.
  */
 class Streams(private val db: Db, private val hub: Hub, private val timeline: Timeline) {
-    private class Live(val owner: Session, val members: List<Long>, val e2ee: Boolean, val dmPeer: Long?) {
+    private class Live(val owner: Session, val members: List<Long>, val e2ee: Boolean, val dmPeer: Long?, val turn: AgentTurn?) {
         @Volatile var lastActivity = now()
         @Volatile var cancelled = false
     }
 
+    private val budget = AgentBudget()
     private val live = ConcurrentHashMap<Pair<Long, Long>, Live>() // (conversation, stream) -> stream
 
     suspend fun start(s: Session, r: StreamStart) {
@@ -28,9 +29,23 @@ class Streams(private val db: Db, private val hub: Hub, private val timeline: Ti
             val members = memberIds(dsl, c.id)
             val peer = if (c.kind.toInt() == me.startupme.orbits.proto.v1.Conversation.Kind.DM_VALUE) members.firstOrNull { it != s.principal.userId } else null
             if (peer != null) requireDmAllowed(dsl, s.principal.userId, peer)
-            Live(s, members, c.e2ee, peer)
+            val turn = if (s.principal.user.isAgent) {
+                if (c.e2ee || c.archived || c.workspaceId != s.principal.agentWorkspace) throw forbidden("agent access denied")
+                AgentTurn.begin(dsl, s.principal, r, peer != null)
+            } else null
+            Live(s, members, c.e2ee, peer, turn)
         }
-        if (live.putIfAbsent(r.conversationId to r.streamId, stream) != null) throw invalid("stream_id is in use")
+        val key = r.conversationId to r.streamId
+        if (stream.turn == null) {
+            if (live.putIfAbsent(key, stream) != null) throw invalid("stream_id is in use")
+        } else synchronized(budget) {
+            val workspace = live.values.filter { it.owner.principal.agentWorkspace == s.principal.agentWorkspace }
+            if (live.values.count { it.turn != null } >= 128 || workspace.size >= 3 || workspace.any {
+                    it.owner.principal.userId == s.principal.userId && it.turn?.start?.conversationId == r.conversationId
+                }) throw rateLimited()
+            budget.admit(s.principal, stream.turn)
+            if (live.putIfAbsent(key, stream) != null) throw invalid("stream_id is in use")
+        }
         hub.publish(stream.members - s.principal.userId, ServerFrame.newBuilder()
             .setStreamStart(r.toBuilder().setSenderId(s.principal.userId)).build())
     }
@@ -43,6 +58,7 @@ class Streams(private val db: Db, private val hub: Hub, private val timeline: Ti
         if (stream.e2ee != r.hasCiphertext() || (!r.hasText() && !r.hasCiphertext())) throw invalid(if (stream.e2ee) "ciphertext is required" else "text is required")
         val size = if (r.hasText()) r.textBytes.size() else r.ciphertext.mlsMessage.size()
         if (size > MAX_DELTA_BYTES) throw invalid("delta is too long")
+        stream.turn?.delta(size)
         stream.lastActivity = now()
         hub.publish(stream.members - s.principal.userId, ServerFrame.newBuilder()
             .setStreamDelta(r.toBuilder().setSenderId(s.principal.userId)).build())
@@ -50,7 +66,8 @@ class Streams(private val db: Db, private val hub: Hub, private val timeline: Ti
 
     suspend fun end(s: Session, r: StreamEnd): SendResult {
         val final = r.final
-        owned(s, final.conversationId, r.streamId)
+        val stream = owned(s, final.conversationId, r.streamId)
+        stream.turn?.let { turn -> db.tx { turn.checkFinal(it, s.principal, final, stream.cancelled) } }
         // The server can tag plain answers; inside ciphertext the agent sets stream_id itself.
         val tagged = when {
             final.hasCiphertext() -> final
@@ -75,7 +92,7 @@ class Streams(private val db: Db, private val hub: Hub, private val timeline: Ti
     fun closed(s: Session) = live.entries.filter { it.value.owner === s }.forEach { died(it.key) }
 
     /** Called periodically. */
-    fun expireIdle() = live.entries.filter { now() - it.value.lastActivity > IDLE_MILLIS }.forEach { died(it.key) }
+    fun expireIdle() = live.entries.filter { it.value.turn?.expired() == true || now() - it.value.lastActivity > IDLE_MILLIS }.forEach { died(it.key) }
 
     private fun died(key: Pair<Long, Long>) {
         val stream = live.remove(key) ?: return

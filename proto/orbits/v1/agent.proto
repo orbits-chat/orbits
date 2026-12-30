@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Workspace admin only, under /v1/workspaces/{id}:
+//   GET    /agents                       -> AgentRoster
+//   POST   /agents            AgentSpec  -> WorkspaceAgent
+//   PUT    /agents/{uid}      AgentSpec  -> WorkspaceAgent (full replacement, same handle)
+//   DELETE /agents/{uid}                 -> Ok
+//   POST   /agent-runners     NewRunner  -> RunnerInvite (single-use code, ten minutes)
+//   DELETE /agent-runners/{runner}       -> Ok (also pauses and unassigns its agents)
+// The runner pairs once and keeps its own key pair. Neither credential is an ordinary user/bot token.
+//   POST /v1/agent-runners/pair   PairRunner         -> RunnerCredential
+//   POST /v1/agent-runners/sync   SyncAgentRunner    -> AgentRoster (Bearer runner token, assigned agents only)
+// Open one /v1/ws per assigned active agent using Auth.token, Auth.agent_id and Auth.agent_revision.
+message NewRunner { string name = 1; }
+message AgentRunner {
+  int64 id = 1;
+  string name = 2;
+  int64 expires_at = 3;
+  int64 last_seen = 4;
+  bytes public_key = 5; // DER SubjectPublicKeyInfo, RSA-3072; present after pairing
+}
+message RunnerInvite {
+  AgentRunner runner = 1;
+  string code = 2;
+}
+message PairRunner {
+  string code = 1;
+  bytes public_key = 2;
+}
+message RunnerCredential { string token = 1; }
+message SyncAgentRunner { int64 revision = 1; }
+message AgentRoster {
+  repeated AgentRunner runners = 1;
+  repeated WorkspaceAgent agents = 2;
+  bool disabled = 3;
+  int64 revision = 4;
+  bool unchanged = 5;
+}
+message WorkspaceAgent {
+  User user = 1;
+  AgentSpec spec = 2;
+  int64 revision = 3;
+}
+message AgentSpec {
+  string handle = 1;
+  string display_name = 2;
+  int64 runner_id = 3;
+  string model = 4;
+  string system_prompt = 5;
+  bool all_channels = 6; // may join, not a grant to read before joining
+  repeated int64 channel_ids = 7;
+  bool allow_dms = 8;
+  repeated string peers = 9; // mutually permitted agent handles on this runner
+  map<string, string> skills = 10; // name -> Markdown, never a path
+  string model_url = 11; // must be allowed on the runner
+  bytes model_key = 12; // RSA-OAEP/SHA-256, label orbits-agent-v1:model:<handle>:<model_url>
+  string mcp_url = 13;
+  bytes mcp_key = 14; // RSA-OAEP/SHA-256, label orbits-agent-v1:mcp:<handle>:<mcp_url>
+  repeated string tools = 15;
+  bool paused = 16;
+}

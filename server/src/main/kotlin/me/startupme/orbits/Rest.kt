@@ -246,6 +246,24 @@ fun Route.restRoutes(s: Services) {
         call.manage("workspace.member.scopes", SetScopes.newBuilder()) { p, body -> ws.setScopes(p, call.id("id"), call.id("uid"), body.build()); ok }
     }
 
+    get("/v1/workspaces/{id}/agents") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.manage("workspace.agent.list") { s.agents.list(it, call.id("id")) }
+    }
+    post("/v1/workspaces/{id}/agents") { call.manage("workspace.agent.create", me.startupme.orbits.proto.v1.AgentSpec.newBuilder()) { p, body -> s.agents.save(p, call.id("id"), null, body.build()) } }
+    put("/v1/workspaces/{id}/agents/{uid}") { call.manage("workspace.agent.update", me.startupme.orbits.proto.v1.AgentSpec.newBuilder()) { p, body -> s.agents.save(p, call.id("id"), call.id("uid"), body.build()) } }
+    delete("/v1/workspaces/{id}/agents/{uid}") { call.manage("workspace.agent.delete") { s.agents.delete(it, call.id("id"), call.id("uid")); ok } }
+    post("/v1/workspaces/{id}/agent-runners") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.manage("workspace.runner.invite", me.startupme.orbits.proto.v1.NewRunner.newBuilder()) { p, body -> s.agents.invite(p, call.id("id"), body.name) }
+    }
+    delete("/v1/workspaces/{id}/agent-runners/{runner}") { call.manage("workspace.runner.revoke") { s.agents.revoke(it, call.id("id"), call.id("runner")); ok } }
+    post("/v1/agent-runners/pair") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc(me.startupme.orbits.proto.v1.PairRunner.newBuilder()) { s.agents.pair(it.build(), call.request.origin.remoteHost) }
+    }
+    post("/v1/agent-runners/sync") { call.rpc(me.startupme.orbits.proto.v1.SyncAgentRunner.newBuilder()) { s.agents.sync(call.bearer(), it.revision) } }
+
     post("/v1/workspaces/{id}/bots") { call.manage("workspace.bot.create", CreateBot.newBuilder()) { p, body -> s.bots.create(p, call.id("id"), body.build()) } }
     get("/v1/workspaces/{id}/bots") {
         val q = call.request.queryParameters

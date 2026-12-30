@@ -41,7 +41,10 @@ class Hub {
     private val presenceLock = Any()
 
     fun add(s: Session) = presenceChange(s.principal.userId) {
-        byUser.compute(s.principal.userId) { _, set -> (set ?: ConcurrentHashMap.newKeySet()).apply { add(s) } }
+        byUser.compute(s.principal.userId) { _, set ->
+            if (s.principal.user.isAgent) set?.forEach { it.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "runner replaced")) }
+            (set ?: ConcurrentHashMap.newKeySet()).apply { add(s) }
+        }
     }
 
     fun remove(s: Session) = presenceChange(s.principal.userId) {
@@ -52,6 +55,10 @@ class Hub {
     }
 
     fun connectionCount() = byUser.values.sumOf { it.size }
+
+    fun disconnectAgents() {
+        byUser.forEach { (id, sessions) -> if (sessions.any { it.principal.user.isAgent }) disconnectAgent(id) }
+    }
 
     fun publish(userIds: Iterable<Long>, frame: ServerFrame) {
         for (id in userIds) byUser[id]?.forEach { it.push(frame) }

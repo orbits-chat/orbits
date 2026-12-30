@@ -225,4 +225,5 @@ message User {
   string display_name = 3;
   int64 avatar_upload_id = 4;
   bool is_bot = 5;
+  bool is_agent = 6; // native workspace agent; also is_bot for v1 clients
 }
