@@ -93,7 +93,14 @@ class ConversationListTest {
         assertEquals("mine", mine.lastMessage.plain.message.content.text) // previews show any sender
         assertEquals(1, b.request(list()).conversations.getConversations(0).unreadCount) // for bob, alice's "mine" is unread
 
+        a.request(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(conv).setSeq(one)))
+        val partial = a.push(ServerFrame.BodyCase.READ_STATE).readState
+        assertEquals(1, partial.unreadCount)
+        assertEquals(1, partial.badge)
         a.request(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(conv).setSeq(two)))
+        val read = a.push(ServerFrame.BodyCase.READ_STATE).readState
+        assertEquals(0, read.unreadCount)
+        assertEquals(0, read.badge)
         assertEquals(0, a.request(list()).conversations.getConversations(0).unreadCount)
 
         // deleting the latest message moves the preview back to the previous one
@@ -105,6 +112,27 @@ class ConversationListTest {
         mine = a.request(list()).conversations.getConversations(0)
         assertEquals("mine", mine.lastMessage.plain.message.content.text)
         assertEquals(0, mine.unreadCount)
+    }
+
+    @Test
+    fun `read receipts reach peers at 50 but only the reader at 51`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        val peers = listOf(t["bob"].user.id) + bulkMembers(t.workspace.id, 49)
+        for (size in listOf(50, 51)) {
+            val id = a.request(create(t.workspace.id, Conversation.Kind.GROUP, peers.take(size - 1))).conversations.getConversations(0).id
+            val seq = b.request(post(id, "hello")).sendResult.seq
+            val mark = ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(id).setSeq(seq + 10))
+            assertEquals(true, a.request(mark).hasOk())
+            val own = a.push(ServerFrame.BodyCase.READ_STATE).readState
+            assertEquals(seq, own.lastReadSeq)
+            assertEquals(0, own.badge)
+            assertEquals(true, a.request(mark).hasOk())
+            b.request(list()) // receive queued pushes before checking the boundary
+            assertEquals(if (size == 50) 1 else 0, b.pending().count { it.hasReadState() && it.readState.conversationId == id })
+        }
+        a.close(); b.close()
     }
 
     @Test

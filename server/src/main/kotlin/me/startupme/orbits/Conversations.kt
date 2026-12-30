@@ -349,17 +349,23 @@ class Conversations(
     suspend fun markRead(p: Principal, r: MarkRead) {
         if (r.threadRootSeq != 0L) return markThreadRead(p, r)
         val (others, seq, unread, badge) = db.tx { dsl ->
-            val c = requireMember(dsl, r.conversationId, p.userId)
-            val seq = minOf(r.seq, c.lastSeq)
-            val moved = dsl.update(MEMBERS).set(MEMBERS.LAST_READ_SEQ, seq)
-                .where(MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId), MEMBERS.LAST_READ_SEQ.lt(seq))
-                .execute()
-            if (moved == 0) return@tx null
-            notifier.queueRead(dsl, p, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), seq)
-            val members = memberIds(dsl, c.id)
-            // Same rule as ListConversations.unread_count, so the reader's other devices can fix their badge.
-            val unread = dsl.fetchCount(EVENTS, EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.gt(seq), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(p.userId))
-            ReadResult(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, unread, badgeOf(dsl, p.userId))
+            // Bind membership, the watermark and the receipt audience to the same snapshot.
+            val row = dsl.fetchOne("""update members m set last_read_seq = least(?, c.last_seq)
+                from conversations c where c.id = ? and m.conversation_id = c.id and m.user_id = ?
+                  and m.last_read_seq < least(?, c.last_seq)
+                returning m.last_read_seq, c.workspace_id, c.kind, c.name, c.e2ee,
+                  array(select user_id from members where conversation_id = c.id limit ?) as audience""",
+                r.seq, r.conversationId, p.userId, r.seq, READ_RECEIPT_MAX_MEMBERS + 1)
+            if (row == null) {
+                requireMember(dsl, r.conversationId, p.userId) // distinguish a stale mark from a non-member
+                return@tx null
+            }
+            val seq = row["last_read_seq"] as Long
+            val c = Notifier.Conv(r.conversationId, row["workspace_id"] as Long, (row["kind"] as Number).toInt(), row["name"] as String, row["e2ee"] as Boolean)
+            notifier.queueRead(dsl, p, c, seq)
+            val members = row.get("audience", Array<Long>::class.java).asList()
+            val counts = readCounts(dsl, p.userId, c.id)
+            ReadResult(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, counts.unread, counts.badge)
         } ?: return
         val state = ReadState.newBuilder().setConversationId(r.conversationId).setUserId(p.userId).setLastReadSeq(seq)
         hub.publish(listOf(p.userId), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(unread).setBadge(badge)).build())
