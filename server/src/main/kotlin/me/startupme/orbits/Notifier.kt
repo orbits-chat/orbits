@@ -81,18 +81,24 @@ class Notifier(
     suspend fun runNotify(job: me.startupme.orbits.db.tables.records.OutboxRecord): Outbox.Outcome {
         val (seq, counts) = Outbox.unpack(job.payload)
         val loaded = db.tx { dsl ->
-            val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(job.target)).fetchOne() ?: return@tx null
-            val payload = dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.eq(seq.toLong()))
-                .fetchOne(EVENTS.PAYLOAD) ?: return@tx null
-            val event = Event.parseFrom(payload)
+            val row = dsl.select(CONVERSATIONS.WORKSPACE_ID, CONVERSATIONS.KIND, CONVERSATIONS.NAME, CONVERSATIONS.E2EE, EVENTS.PAYLOAD)
+                .from(CONVERSATIONS).join(EVENTS).on(EVENTS.CONVERSATION_ID.eq(CONVERSATIONS.ID))
+                .where(CONVERSATIONS.ID.eq(job.target), EVENTS.SEQ.eq(seq.toLong())).fetchOne() ?: return@tx null
+            val c = Conv(job.target, row.value1(), row.value2().toInt(), row.value3(), row.value4())
+            val event = Event.parseFrom(row.value5())
             val members = when {
                 event.hasMembership() -> emptyList() // targets the affected user directly
                 event.hasCiphertext() -> dsl.select(MEMBERS.USER_ID).from(MEMBERS)
                     .where(MEMBERS.CONVERSATION_ID.eq(c.id)).limit(E2EE_PUSH_MAX_MEMBERS + 1).fetch(MEMBERS.USER_ID)
-                else -> dsl.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id),
-                    MEMBERS.USER_ID.`in`(DSL.select(PUSH_REGISTRATIONS.USER_ID).from(PUSH_REGISTRATIONS))).fetch(MEMBERS.USER_ID)
+                // Filter online non-Android users before fetching addresses or resolving mentions.
+                // Silent retractions still target every registered member, including the author.
+                else -> dsl.select(MEMBERS.USER_ID, PUSH_REGISTRATIONS.CHANNEL).from(MEMBERS)
+                    .join(PUSH_REGISTRATIONS).on(PUSH_REGISTRATIONS.USER_ID.eq(MEMBERS.USER_ID))
+                    .where(MEMBERS.CONVERSATION_ID.eq(c.id)).fetch().mapNotNull { device ->
+                        device.value1().takeIf { event.plain.hasDelete() || device.value2().toInt() == Channel.FCM_VALUE || !hub.isActive(it) }
+                    }.distinct()
             }
-            Triple(Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), event, members)
+            Triple(c, event, members)
         } ?: return Outbox.Outcome.DONE // the conversation or event is gone
         val (c, e, members) = loaded
         return finish(job, decide(e, c, members, counts.toBoolean()))
@@ -159,6 +165,7 @@ class Notifier(
     }
 
     private suspend fun finish(job: me.startupme.orbits.db.tables.records.OutboxRecord, pushes: List<Push>): Outbox.Outcome {
+        if (pushes.isEmpty()) return Outbox.Outcome.DONE // the worker removes it; no atomic handoff needed
         db.tx { dsl ->
             pushes.forEach { enqueue(dsl, it) }
             dsl.deleteFrom(me.startupme.orbits.db.Tables.OUTBOX).where(me.startupme.orbits.db.Tables.OUTBOX.ID.eq(job.id)).execute()
@@ -185,7 +192,8 @@ class Notifier(
             e.hasCiphertext() -> if (countsAsMessage && members.size <= E2EE_PUSH_MAX_MEMBERS) others.forEach { intents[it] = Kind.MESSAGE }
             e.hasPlain() && e.plain.hasMessage() -> {
                 val m = e.plain.message
-                val (mentioned, root) = db.tx { dsl -> mentionsOf(dsl, c.id, e.seq) to (if (m.threadRootSeq != 0L) threadParticipants(dsl, c.id, m.threadRootSeq) else emptySet()) }
+                val (mentioned, root) = if (m.content.mentionsCount == 0 && m.threadRootSeq == 0L) emptySet<Long>() to emptySet<Long>()
+                else db.tx { dsl -> mentionsOf(dsl, c.id, e.seq) to (if (m.threadRootSeq != 0L) threadParticipants(dsl, c.id, m.threadRootSeq) else emptySet()) }
                 val everyone = m.content.mentionsList.any { it.hasChannel() && it.channel }
                 val small = c.kind != Conversation.Kind.CHANNEL_VALUE
                 for (u in others) {
