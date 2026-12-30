@@ -3,6 +3,9 @@
 `./scripts/loadtest.sh` starts a fresh compose stack, seeds users straight into PostgreSQL and runs
 `loadtest/` (Kotlin coroutines, binary protobuf) inside the compose network. Knobs: `USERS`, `RAMP_SECONDS`,
 `STEADY_SECONDS`, `MESSAGE_INTERVAL_SECONDS`, `READ_DEBOUNCE_SECONDS`, `ORBITS_DB_POOL`.
+Optional `WARMUP_SECONDS` (default 0) adds traffic before the measured window. ACK and delivery summaries
+classify samples by send time; connection and error totals include warmup. `LOAD_SEED` repeats each user's
+random choices, not exact timings or message IDs: clients still wait for ACKs before sending again.
 
 ## Scenario
 
