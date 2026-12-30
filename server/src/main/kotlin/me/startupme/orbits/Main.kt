@@ -7,6 +7,7 @@ import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.netty.Netty
+import kotlinx.coroutines.sync.withPermit
 import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -178,7 +179,9 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
 
     init {
         val pushes = dispatcher ?: pushDelivery
-        outbox.handle(Outbox.Kind.NOTIFY) { job, _ -> notifier.runNotify(job) }
+        // Bound DB-heavy notification decisions separately from external delivery.
+        val decisions = kotlinx.coroutines.sync.Semaphore(4)
+        outbox.handle(Outbox.Kind.NOTIFY) { job, _ -> decisions.withPermit { notifier.runNotify(job) } }
         outbox.handle(Outbox.Kind.TRIGGER) { job, _ -> notifier.runTrigger(job) }
         outbox.handle(Outbox.Kind.PUSH) { job, _ -> notifier.runPush(job, pushes) { pushDelivery.forget(it) } }
         outbox.handle(Outbox.Kind.MAIL, mailer::run)

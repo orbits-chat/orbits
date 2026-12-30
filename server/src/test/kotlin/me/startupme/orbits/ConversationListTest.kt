@@ -141,6 +141,33 @@ class ConversationListTest {
     }
 
     @Test
+    fun `messages without push registrations need no notification job`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (a, _) = connect(t["alice"].token)
+        val id = a.request(create(t.workspace.id, Conversation.Kind.DM, listOf(t["bob"].user.id))).conversations.getConversations(0).id
+        currentServices!!.db.tx { it.execute("alter table outbox add constraint no_notify check (kind <> ${Outbox.Kind.NOTIFY.id}) not valid") }
+        assertTrue(a.request(post(id, "no device")).hasSendResult())
+        a.close()
+    }
+
+    @Test
+    fun `fanout shares bytes by codec but not websocket frames`() {
+        val hub = Hub()
+        val sessions = (1L..2L).map { id ->
+            Session(Principal(me.startupme.orbits.proto.v1.User.newBuilder().setId(id).build(), id)).also(hub::add)
+        }
+        val message = ServerFrame.newBuilder().setReqId(123).build()
+        hub.publish(listOf(1L, 2L), message)
+        val (a, b) = sessions.map { it.out.tryReceive().getOrThrow() }
+        for (codec in listOf(Codec.Binary, Codec.Json)) {
+            val first = a.encode(codec)
+            val second = b.encode(codec)
+            assertTrue(first !== second && first.data === second.data)
+            assertTrue(first.data.contentEquals(codec.encode(message).data))
+        }
+    }
+
+    @Test
     fun `one read batch isolates nonmembers and computes one final badge per user`() = orbitsTest {
         val t = team("alice", "bob", "eve")
         val (a, _) = connect(t["alice"].token)

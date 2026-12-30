@@ -81,7 +81,7 @@ class Gateway(
         mls.pendingWelcomes(principal).forEach { session.push(ServerFrame.newBuilder().setMlsWelcome(it).build()) }
         mls.pendingJoinRequests(principal).forEach { session.push(ServerFrame.newBuilder().setJoinRequested(it).build()) }
         val writer = ws.launch {
-            for (frame in session.out) ws.send(codec.encode(frame))
+            for (frame in session.out) ws.send(frame.encode(codec))
             ws.close(session.closeReason ?: CloseReason(CloseReason.Codes.NORMAL, ""))
         }
         var pendingRead: Job? = null

@@ -68,11 +68,13 @@ internal class ReadBatch(private val db: Db, private val hub: Hub, private val n
                 select cid,array(select user_id from members where conversation_id=cid limit ?) as peers
                 from (select distinct cid from changed) ids
             )
-            select r.uid,r.cid,x.last_read_seq,x.workspace_id,x.kind,x.name,x.e2ee,x.push,a.peers
-            from requested r join members m on m.user_id=r.uid and m.conversation_id=r.cid
-            left join changed x using(uid,cid) left join audiences a on a.cid=x.cid""",
+            select r.uid,r.cid,x.last_read_seq,x.workspace_id,x.kind,x.name,x.e2ee,x.push,
+                case when cardinality(a.peers) <= ? then a.peers end as peers
+            from requested r left join changed x using(uid,cid) left join audiences a on a.cid=x.cid
+            where x.uid is not null or exists(select 1 from members m where m.user_id=r.uid and m.conversation_id=r.cid)""",
             requests.map { it.key.user }.toTypedArray(), requests.map { it.key.conversation }.toTypedArray(),
-            requests.map { it.seq }.toTypedArray(), requests.map { it.principal.deviceId }.toTypedArray(), READ_RECEIPT_MAX_MEMBERS + 1)
+            requests.map { it.seq }.toTypedArray(), requests.map { it.principal.deviceId }.toTypedArray(),
+            READ_RECEIPT_MAX_MEMBERS + 1, READ_RECEIPT_MAX_MEMBERS)
             .associateBy { ReadKey(it["uid"] as Long, it["cid"] as Long) }
         val changed = rows.filterValues { it["last_read_seq"] != null }
         if (changed.isEmpty()) return rows.keys
@@ -83,12 +85,12 @@ internal class ReadBatch(private val db: Db, private val hub: Hub, private val n
                 val c = Notifier.Conv(key.conversation, row["workspace_id"] as Long, (row["kind"] as Number).toInt(), row["name"] as String, row["e2ee"] as Boolean)
                 notifier.enqueueRead(dsl, latest.getValue(key).principal, c, seq)
             }
-            val peers = row.get("peers", Array<Long>::class.java).asList()
+            val peers = row.get("peers", Array<Long>::class.java)?.asList()
             val count = counts.getValue(key)
             afterCommit {
                 val state = ReadState.newBuilder().setConversationId(key.conversation).setUserId(key.user).setLastReadSeq(seq)
                 hub.publish(listOf(key.user), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(count.unread).setBadge(count.badge)).build())
-                if (peers.size <= READ_RECEIPT_MAX_MEMBERS) hub.publish(peers - key.user, ServerFrame.newBuilder().setReadState(state).build())
+                if (peers != null) hub.publish(peers - key.user, ServerFrame.newBuilder().setReadState(state).build())
             }
         }
         return rows.keys

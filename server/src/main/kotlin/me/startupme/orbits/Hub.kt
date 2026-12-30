@@ -1,15 +1,27 @@
 package me.startupme.orbits
 
 import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
 import kotlinx.coroutines.channels.Channel
 import me.startupme.orbits.proto.v1.Presence
 import me.startupme.orbits.proto.v1.PresenceStatus
 import me.startupme.orbits.proto.v1.ServerFrame
 import java.util.concurrent.ConcurrentHashMap
 
+/** Share immutable payloads across writers, never the transport frame itself. */
+class Outbound(private val message: ServerFrame) {
+    private val binary by lazy { message.toByteArray() }
+    private val json by lazy { Codec.Json.encode(message).data }
+
+    fun encode(codec: Codec): Frame = when (codec) {
+        Codec.Binary -> Frame.Binary(true, binary)
+        Codec.Json -> Frame.Text(true, json)
+    }
+}
+
 /** One authenticated WebSocket connection. */
 class Session(val principal: Principal) {
-    val out = Channel<ServerFrame>(OUT_BUFFER)
+    val out = Channel<Outbound>(OUT_BUFFER)
 
     /** Users whose presence this connection is subscribed to. Guarded by the Hub. */
     internal var watching: Set<Long> = emptySet()
@@ -20,7 +32,9 @@ class Session(val principal: Principal) {
         private set
 
     /** Never blocks. A client that cannot keep up is disconnected and must Sync on reconnect (D4). */
-    fun push(frame: ServerFrame) {
+    fun push(frame: ServerFrame) = push(Outbound(frame))
+
+    fun push(frame: Outbound) {
         if (out.trySend(frame).isFailure) close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "client too slow"))
     }
 
@@ -54,7 +68,8 @@ class Hub {
     fun connectionCount() = byUser.values.sumOf { it.size }
 
     fun publish(userIds: Iterable<Long>, frame: ServerFrame) {
-        for (id in userIds) byUser[id]?.forEach { it.push(frame) }
+        val shared = Outbound(frame)
+        for (id in userIds) byUser[id]?.forEach { it.push(shared) }
     }
 
     fun pushToDevice(userId: Long, deviceId: Long, frame: ServerFrame) {
