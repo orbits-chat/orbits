@@ -265,10 +265,7 @@ fun Application.orbits(s: Services) {
         restRoutes(s)
         gatewayRoutes(s.gateway)
     }
-    launch {
-        // Backfill after an upgrade or after search was off; live indexing joins each conversation once it is caught up.
-        runCatching { s.search.catchUp() }.onFailure { LoggerFactory.getLogger("search").warn("search backfill failed", it) }
-    }
+    launch { s.search.run() }
     launch {
         while (true) {
             delay(30.seconds)

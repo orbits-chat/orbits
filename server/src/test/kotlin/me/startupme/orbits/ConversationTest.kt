@@ -271,6 +271,7 @@ class ConversationTest {
             .setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText("file").addAttachments(
                 me.startupme.orbits.proto.v1.Attachment.newBuilder().setUploadId(ticket.uploadId).setName("plan.txt").setMime("text/plain").setSize(bytes.size.toLong())))))))
         fun thread() = ClientFrame.newBuilder().setGetThread(GetThread.newBuilder().setConversationId(secret.id).setRootSeq(root))
+        currentServices!!.search.catchUp()
         suspend fun searchHits(who: String) = rest(HttpMethod.Get, "/v1/search?query=falcon", t[who].token)
             .parse(me.startupme.orbits.proto.v1.SearchResults.newBuilder()).hitsCount
         suspend fun upload(who: String) = rest(HttpMethod.Get, "/v1/uploads/${ticket.uploadId}", t[who].token).status.value

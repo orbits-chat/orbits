@@ -84,7 +84,15 @@ class Notifier(
             val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(job.target)).fetchOne() ?: return@tx null
             val payload = dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.eq(seq.toLong()))
                 .fetchOne(EVENTS.PAYLOAD) ?: return@tx null
-            Triple(Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), Event.parseFrom(payload), memberIds(dsl, c.id))
+            val event = Event.parseFrom(payload)
+            val members = when {
+                event.hasMembership() -> emptyList() // targets the affected user directly
+                event.hasCiphertext() -> dsl.select(MEMBERS.USER_ID).from(MEMBERS)
+                    .where(MEMBERS.CONVERSATION_ID.eq(c.id)).limit(E2EE_PUSH_MAX_MEMBERS + 1).fetch(MEMBERS.USER_ID)
+                else -> dsl.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id),
+                    MEMBERS.USER_ID.`in`(DSL.select(PUSH_REGISTRATIONS.USER_ID).from(PUSH_REGISTRATIONS))).fetch(MEMBERS.USER_ID)
+            }
+            Triple(Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), event, members)
         } ?: return Outbox.Outcome.DONE // the conversation or event is gone
         val (c, e, members) = loaded
         return finish(job, decide(e, c, members, counts.toBoolean()))
@@ -161,6 +169,7 @@ class Notifier(
     // ---- deciding
 
     private suspend fun decide(e: Event, c: Conv, members: List<Long>, countsAsMessage: Boolean): List<Push> {
+        if (!e.hasMembership() && members.isEmpty()) return emptyList()
         val others = members - e.senderId
         val intents = LinkedHashMap<Long, Kind>()
         when {

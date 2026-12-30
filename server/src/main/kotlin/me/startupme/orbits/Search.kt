@@ -1,11 +1,14 @@
 package me.startupme.orbits
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import me.startupme.orbits.db.Tables.CONVERSATIONS
 import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.SEARCH_DOCS
-import me.startupme.orbits.db.tables.records.ConversationsRecord
 import me.startupme.orbits.proto.v1.Content
 import me.startupme.orbits.proto.v1.Event
 import me.startupme.orbits.proto.v1.SearchHit
@@ -116,21 +119,36 @@ object SearchText {
     private fun quote(t: String) = "'" + t.replace("\\", "\\\\").replace("'", "''") + "'" // tokens hold neither; kept safe anyway
 }
 
-/**
- * Message search over plain conversations, in PostgreSQL (docs/search.md). Indexing happens in the event's own
- * transaction; conversations.search_seq records how far each conversation is indexed, so turning search on later
- * (or upgrading) backfills from there.
- */
+/** Plain-message search. The durable work list is search_seq < last_seq, not the in-memory hints. */
 class Search(private val db: Db, val enabled: Boolean) {
     private val log = LoggerFactory.getLogger(Search::class.java)
 
-    /** In the transaction that appended [event] (the conversation row is locked). */
-    fun onAppend(dsl: DSLContext, c: ConversationsRecord, event: Event) {
-        if (!enabled || c.e2ee) return
-        // Only in order: if the backfill is still behind here, it picks this event up itself.
-        val inOrder = dsl.update(CONVERSATIONS).set(CONVERSATIONS.SEARCH_SEQ, event.seq)
-            .where(CONVERSATIONS.ID.eq(c.id), CONVERSATIONS.SEARCH_SEQ.eq(event.seq - 1)).execute() == 1
-        if (inOrder) apply(dsl, c.workspaceId, event)
+    private val pending = Channel<Long>(1024)
+
+    fun onAppend(conversationId: Long) {
+        if (enabled) afterCommit { pending.trySend(conversationId) }
+    }
+
+    suspend fun run() {
+        if (!enabled) return
+        var nextScan = 0L
+        while (true) {
+            try {
+                if (now() >= nextScan) {
+                    nextScan = now() + 30_000
+                    catchUp() // startup, dropped hints and retries
+                }
+                val first = withTimeoutOrNull(nextScan - now()) { pending.receive() } ?: continue
+                val ids = linkedSetOf(first)
+                for (i in 1..127) ids.add(pending.tryReceive().getOrNull() ?: break)
+                for (id in ids) if (!indexBatch(id)) pending.trySend(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.warn("search indexing failed; will retry from the last committed cursor", e)
+                delay(1000)
+            }
+        }
     }
 
     /** A message was wiped (deleted or redacted). Always, so a later switch-on does not resurrect it. */
@@ -156,37 +174,41 @@ class Search(private val db: Db, val enabled: Boolean) {
     private fun tokens(c: Content) =
         SearchText.documentTokens(c.text + "\n" + c.attachmentsList.joinToString("\n") { it.name }).joinToString(" ")
 
-    /** Indexes whatever is behind, conversation by conversation, in small locked batches. Runs at start. */
+    /** Recover missed work and backfill after search was disabled. */
     suspend fun catchUp() {
         if (!enabled) return
-        var conversations = 0
         while (true) {
             val pending = db.tx { dsl ->
                 dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
                     .where(CONVERSATIONS.E2EE.isFalse, CONVERSATIONS.SEARCH_SEQ.lt(CONVERSATIONS.LAST_SEQ)).limit(100).fetch(CONVERSATIONS.ID)
             }
             if (pending.isEmpty()) break
-            pending.forEach { catchUp(it) }
-            conversations += pending.size
-        }
-        if (conversations > 0) log.info("search index caught up in {} conversations", conversations)
-    }
-
-    private suspend fun catchUp(conversationId: Long) {
-        while (true) {
-            val done = db.tx { dsl ->
-                val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(conversationId)).forUpdate().fetchOne() ?: return@tx true
-                if (c.searchSeq >= c.lastSeq) return@tx true
-                val upTo = minOf(c.searchSeq + BATCH, c.lastSeq)
-                dsl.select(EVENTS.PAYLOAD).from(EVENTS)
-                    .where(EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.gt(c.searchSeq), EVENTS.SEQ.le(upTo)).orderBy(EVENTS.SEQ)
-                    .fetch(EVENTS.PAYLOAD).forEach { apply(dsl, c.workspaceId, Event.parseFrom(it)) }
-                dsl.update(CONVERSATIONS).set(CONVERSATIONS.SEARCH_SEQ, upTo).where(CONVERSATIONS.ID.eq(c.id)).execute()
-                upTo >= c.lastSeq
-            }
-            if (done) return
+            pending.forEach { indexBatch(it) }
             yield()
         }
+    }
+
+    private class Busy : RuntimeException()
+
+    private suspend fun indexBatch(id: Long): Boolean = try {
+        db.tx { dsl ->
+            val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(id)).fetchOne() ?: return@tx true
+            if (c.e2ee || c.searchSeq >= c.lastSeq) return@tx true
+            val upTo = minOf(c.searchSeq + BATCH, c.lastSeq)
+            dsl.select(EVENTS.PAYLOAD).from(EVENTS)
+                .where(EVENTS.CONVERSATION_ID.eq(id), EVENTS.SEQ.gt(c.searchSeq), EVENTS.SEQ.le(upTo)).orderBy(EVENTS.SEQ)
+                .forShare() // a wipe must not race the insertion of its tokens
+                .fetch(EVENTS.PAYLOAD).forEach { apply(dsl, c.workspaceId, Event.parseFrom(it)) }
+            // Lock the sequence row only at commit. Never wait behind a delete that itself needs our event locks.
+            val available = DSL.select(CONVERSATIONS.ID).from(CONVERSATIONS)
+                .where(CONVERSATIONS.ID.eq(id), CONVERSATIONS.SEARCH_SEQ.eq(c.searchSeq)).forNoKeyUpdate().skipLocked()
+            if (dsl.update(CONVERSATIONS).set(CONVERSATIONS.SEARCH_SEQ, upTo)
+                    .where(CONVERSATIONS.ID.`in`(available)).execute() != 1) throw Busy()
+            upTo >= c.lastSeq
+        }
+    } catch (_: Busy) {
+        delay(20)
+        false
     }
 
     data class Query(
@@ -237,6 +259,6 @@ class Search(private val db: Db, val enabled: Boolean) {
     }
 
     private companion object {
-        const val BATCH = 500
+        const val BATCH = 32
     }
 }

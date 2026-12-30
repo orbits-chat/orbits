@@ -189,7 +189,8 @@ Designed in [notifications.md](notifications.md): the catalogue (messages, agent
 ## D13. Search lives in core, on PostgreSQL
 
 Designed in [search.md](search.md). Search needs core's membership for access checks and must not lag behind
-deletes, so it runs in core (not as a D9 extension), indexed in the event's transaction. CJK text is indexed as
+deletes, so it runs in core (not as a D9 extension). New messages and edits are indexed after commit;
+deletes and redactions remove tokens in the event transaction. CJK text is indexed as
 bigrams and other scripts as words (accent-folded, compound tails, query endings dropped for English and German), as
 tokens made by the server, so no locale or extension is involved. It can be
 switched off (`ORBITS_SEARCH=false`) and backfills when switched on. E2EE conversations are never indexed.

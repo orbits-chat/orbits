@@ -76,10 +76,11 @@ class Webhooks(private val db: Db, private val allowPrivate: Boolean, private va
     fun <T> guarded(url: String, block: () -> T): T = if (allowPrivate || isTrusted(URI(url).host)) block() else SsrfGuard.during(URI(url).host, block)
 
     /** In the event's transaction: one job per recipient bot with a webhook, except the sender. */
-    fun enqueue(dsl: DSLContext, recipients: Collection<Long>, senderId: Long, frame: ServerFrame) {
+    fun enqueue(dsl: DSLContext, recipients: Collection<Long>, senderId: Long, frame: () -> ServerFrame) {
+        if (targets.isEmpty()) return
         val bots = recipients.filter { it != senderId && targets.containsKey(it) }
         if (bots.isEmpty()) return
-        val body = printer.print(frame).toByteArray()
+        val body = printer.print(frame()).toByteArray()
         bots.forEach { outbox.enqueue(dsl, Outbox.Kind.WEBHOOK, it, body) }
     }
 

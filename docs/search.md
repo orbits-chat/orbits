@@ -39,11 +39,11 @@ There is no relevance ranking: results are newest first, like most chat apps.
 - One row per message in `search_docs` holding its tokens, made in Kotlin (`SearchText`) and stored as text. A GIN
   index on `array_to_tsvector(string_to_array(tokens, ' '))` takes them as lexemes as they are, without Postgres'
   text parser. Queries are `tsquery`s in the same form. Stock PostgreSQL, no extension.
-- **Indexing runs in the transaction that writes the event**, so results are never stale and never show deleted
-  messages. Edits replace the tokens; deletes and redactions remove the row.
-- `conversations.search_seq` records how far each conversation is indexed. Live indexing only applies an event that
-  comes right after it. At start, a backfill brings every conversation that is behind up to date in locked batches
-  of 500. That covers upgrading an existing server and switching search back on.
+- **New messages and edits are indexed asynchronously.** Search may briefly miss a new message or match an old
+  term after an edit. Deletes and redactions still remove tokens in the transaction that wipes the event.
+- `conversations.search_seq` advances with the index in locked batches of up to 32 events. A bounded queue of
+  conversation IDs wakes the worker after commit. Startup and periodic scans recover missed hints, restarts and
+  periods with search disabled. No message content is copied into the queue.
 - Access is checked at query time against current membership: leaving a conversation removes it from your results.
 - **E2EE conversations are never indexed.** The server cannot read them. Clients search their own decrypted
   history.
@@ -71,7 +71,6 @@ D9 first listed search as an extension service. It moved into core (D13) because
 
 - Results must be limited to the caller's conversations, which needs core's membership. An extension would need a
   token that reads everything, plus a copy of the membership kept in sync.
-- An extension builds its index from webhooks/WebSocket, so it lags and can miss events across restarts. Indexing in
-  the event's transaction cannot.
+- An extension can miss webhook/WebSocket events across restarts. Core replays from the durable event cursor.
 - Self-hosting gets search without another service or store. Unlike the push gateway, search serves one server and
   needs no separate credentials, so a separate role buys nothing.
