@@ -115,13 +115,16 @@ class ConversationListTest {
     }
 
     @Test
-    fun `read receipts reach peers at 50 but only the reader at 51`() = orbitsTest {
+    fun `read receipts reach peers at 49 but only the reader at 50 and above`() = orbitsTest {
         val t = team("alice", "bob")
         val (a, _) = connect(t["alice"].token)
         val (b, _) = connect(t["bob"].token)
         val peers = listOf(t["bob"].user.id) + bulkMembers(t.workspace.id, 49)
-        for (size in listOf(50, 51)) {
-            val id = a.request(create(t.workspace.id, Conversation.Kind.GROUP, peers.take(size - 1))).conversations.getConversations(0).id
+        for (size in listOf(49, 50, 51)) {
+            val created = a.request(create(t.workspace.id, Conversation.Kind.GROUP, peers.take(size - 1))).conversations.getConversations(0)
+            val id = created.id
+            assertEquals(if (size <= 50) size else 0, created.memberIdsCount)
+            assertEquals(if (size < 50) size else 0, created.memberLastReadSeqCount)
             val seq = b.request(post(id, "hello")).sendResult.seq
             val mark = ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(id).setSeq(seq + 10))
             assertEquals(true, a.request(mark).hasOk())
@@ -129,8 +132,9 @@ class ConversationListTest {
             assertEquals(seq, own.lastReadSeq)
             assertEquals(0, own.badge)
             assertEquals(true, a.request(mark).hasOk())
-            b.request(list()) // receive queued pushes before checking the boundary
-            assertEquals(if (size == 50) 1 else 0, b.pending().count { it.hasReadState() && it.readState.conversationId == id })
+            val listed = b.request(list()).conversations.conversationsList.single { it.id == id }
+            assertEquals(if (size < 50) size else 0, listed.memberLastReadSeqCount)
+            assertEquals(if (size < 50) 1 else 0, b.pending().count { it.hasReadState() && it.readState.conversationId == id })
         }
         a.close(); b.close()
     }
@@ -150,7 +154,7 @@ class ConversationListTest {
         val listed = a.request(list()).conversations.conversationsList.single { it.id == big.id }
         assertEquals(0, listed.memberIdsCount)
         val pushed = a.push(ServerFrame.BodyCase.CONVERSATION_UPDATED).conversationUpdated.conversation
-        assertFalse(pushed.memberIdsCount > READ_RECEIPT_MAX_MEMBERS)
+        assertFalse(pushed.memberIdsCount > INLINE_MEMBER_MAX)
 
         val all = mutableListOf<Long>()
         var after = 0L

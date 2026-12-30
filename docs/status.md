@@ -9,7 +9,7 @@ Where the project stands. Decisions live in [design.md](design.md) (D1-D12), not
 |---|---|---|---|
 | Wire protocol | Protobuf over WebSocket, JSON subprotocol, REST with the same messages, `POST /v1/rpc`, fire-and-forget (`req_id 0`) | D3 | all tests, demo |
 | Timeline | Per-conversation `seq`, idempotent sends, sync after reconnect, history, jump to a message, threads | D4, D11 | `MessagingTest`, `ConversationTest` |
-| Messenger features | Edits, deletes (wipe + file removal), reactions, threads, typing, subscription-based presence, read receipts (conversations up to 50 members) | D5, D6 | `MessengerTest`, demo |
+| Messenger features | Edits, deletes (wipe + file removal), reactions, threads, typing, subscription-based presence, read receipts (conversations with fewer than 50 members) | D5, D6 | `MessengerTest`, demo |
 | Attachments | Presigned S3 upload/download (SeaweedFS bundled), server-owned metadata, binding to one event | D6 | `MessengerTest` |
 | Accounts | Signup (first account is server admin, invites after that), login, sessions with idle expiry, devices, logout, rate limits, password change, admin reset | D10 | `AccountTest`, `ConversationTest` |
 | Workspaces and scopes | Many workspaces per server, server and workspace scopes with presets, invites (list, revoke), member management, rename, delete (by name), join/leave/rename pushes | D10 | `AccountTest`, `AdminTest` |

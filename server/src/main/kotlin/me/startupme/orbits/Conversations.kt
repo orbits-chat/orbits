@@ -448,10 +448,10 @@ private const val SELF_CHAT = "self:"
 fun ConversationsRecord.isSelfChat() = dmKey?.startsWith(SELF_CHAT) == true
 
 /**
- * Small conversations carry their member ids and read receipts (other members' read positions) inline (D5, D11).
- * Bigger ones would fan out O(members^2); clients page members with ListConversationMembers.
+ * Peer receipts stop at 50. A 50-member conversation still carries the full roster for device discovery.
  */
-const val READ_RECEIPT_MAX_MEMBERS = 50
+const val READ_RECEIPT_MAX_MEMBERS = 49
+const val INLINE_MEMBER_MAX = 50
 
 /** Deletes a conversation and everything in it; returns the object keys of its files, to delete after commit. */
 fun deleteConversationData(dsl: DSLContext, conversationId: Long): List<String> {
@@ -492,7 +492,7 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
     val rows = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.`in`(ids)).orderBy(CONVERSATIONS.ID).fetch()
     val counts = dsl.select(MEMBERS.CONVERSATION_ID, DSL.count()).from(MEMBERS)
         .where(MEMBERS.CONVERSATION_ID.`in`(ids)).groupBy(MEMBERS.CONVERSATION_ID).fetchMap(MEMBERS.CONVERSATION_ID, DSL.count())
-    val small = ids.filter { (counts[it] ?: 0) <= READ_RECEIPT_MAX_MEMBERS }
+    val small = ids.filter { (counts[it] ?: 0) <= INLINE_MEMBER_MAX }
     val reads = dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.LAST_READ_SEQ).from(MEMBERS)
         .where(MEMBERS.CONVERSATION_ID.`in`(small)).fetchGroups(MEMBERS.CONVERSATION_ID)
     val mine = if (viewer == null) emptyMap() else dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ, MEMBERS.MESSAGE_STYLE).from(MEMBERS)
@@ -531,7 +531,7 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
                 last[c.id]?.let { setLastMessage(Event.parseFrom(it)) }
                 if (withMembers && c.id in small) {
                     addAllMemberIds(receipts.keys.sorted())
-                    putAllMemberLastReadSeq(receipts)
+                    if (memberCount <= READ_RECEIPT_MAX_MEMBERS && receipts.size <= READ_RECEIPT_MAX_MEMBERS) putAllMemberLastReadSeq(receipts)
                 }
             }
             .build()

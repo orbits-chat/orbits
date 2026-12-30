@@ -261,7 +261,8 @@ them (section 13).
   screen, the app is in the foreground, and the bottom is visible. Debounce (~1 s) and only move forward.
 - Your other devices receive `ReadState{unread_count}` and should update their unread count and badge, and clear
   notifications for that conversation. The server also sends a silent `READ` push to devices that are not connected.
-- Read receipts: in conversations of up to 50 members, `Conversation.member_last_read_seq` and `ReadState` pushes for
+- At 50 or more members, coalesce personal read marks for 10 seconds and try to flush the latest visible position on leaving or backgrounding. Never advance past unseen messages.
+- Read receipts: in conversations with fewer than 50 members, `Conversation.member_last_read_seq` and `ReadState` pushes for
   other members tell you how far each member has read (D5). Bigger conversations have none.
 - `unread_count` counts others' top-level messages after your read mark. `mention_count` counts unread messages that
   mention you (plain conversations).

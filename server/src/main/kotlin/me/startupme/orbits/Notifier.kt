@@ -170,7 +170,7 @@ class Notifier(
                 }
             }
             // E2EE: content-free, the device decrypts and decides (mentions are invisible here). Small conversations only.
-            e.hasCiphertext() -> if (countsAsMessage && members.size <= READ_RECEIPT_MAX_MEMBERS) others.forEach { intents[it] = Kind.MESSAGE }
+            e.hasCiphertext() -> if (countsAsMessage && members.size <= E2EE_PUSH_MAX_MEMBERS) others.forEach { intents[it] = Kind.MESSAGE }
             e.hasPlain() && e.plain.hasMessage() -> {
                 val m = e.plain.message
                 val (mentioned, root) = db.tx { dsl -> mentionsOf(dsl, c.id, e.seq) to (if (m.threadRootSeq != 0L) threadParticipants(dsl, c.id, m.threadRootSeq) else emptySet()) }
@@ -403,6 +403,7 @@ class Notifier(
         /** Internal marker for A5 (a channel message without a mention): only for users whose level is ALL. */
         val A5: Kind = Kind.KIND_UNSPECIFIED
 
+        const val E2EE_PUSH_MAX_MEMBERS = 50
         val REPLYABLE = setOf(Kind.MESSAGE, Kind.MENTION, Kind.THREAD_REPLY)
 
         /** Kinds about one message that reading it makes moot (notifications.md 2.1). */
