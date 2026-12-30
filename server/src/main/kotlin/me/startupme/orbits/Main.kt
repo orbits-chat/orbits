@@ -217,6 +217,7 @@ fun Application.orbits(s: Services) {
     }
     if (s.settings.trustProxy) install(XForwardedHeaders)
     s.outbox.start()
+    launch { s.conversations.reads.run() }
     launch { s.marketplace.offerConfigured() } // ORBITS_SERVER_APPS
     monitor.subscribe(io.ktor.server.application.ApplicationStopping) { s.outbox.close() } // unfinished jobs run after restart
     routing {

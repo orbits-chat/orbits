@@ -27,7 +27,6 @@ import me.startupme.orbits.proto.v1.JoinChannel
 import me.startupme.orbits.proto.v1.ListChannels
 import me.startupme.orbits.proto.v1.MarkRead
 import me.startupme.orbits.proto.v1.Membership
-import me.startupme.orbits.proto.v1.ReadState
 import me.startupme.orbits.proto.v1.RemoveMember
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
@@ -342,37 +341,11 @@ class Conversations(
         return publishUpdated(r.conversationId, p.userId)
     }
 
-    /**
-     * Moves the caller's read watermark forward (D5). The caller's own devices always hear about it; other members
-     * only in conversations small enough for read receipts, since a big channel would fan out O(members^2).
-     */
-    suspend fun markRead(p: Principal, r: MarkRead) {
-        if (r.threadRootSeq != 0L) return markThreadRead(p, r)
-        val (others, seq, unread, badge) = db.tx { dsl ->
-            // Bind membership, the watermark and the receipt audience to the same snapshot.
-            val row = dsl.fetchOne("""update members m set last_read_seq = least(?, c.last_seq)
-                from conversations c where c.id = ? and m.conversation_id = c.id and m.user_id = ?
-                  and m.last_read_seq < least(?, c.last_seq)
-                returning m.last_read_seq, c.workspace_id, c.kind, c.name, c.e2ee,
-                  array(select user_id from members where conversation_id = c.id limit ?) as audience""",
-                r.seq, r.conversationId, p.userId, r.seq, READ_RECEIPT_MAX_MEMBERS + 1)
-            if (row == null) {
-                requireMember(dsl, r.conversationId, p.userId) // distinguish a stale mark from a non-member
-                return@tx null
-            }
-            val seq = row["last_read_seq"] as Long
-            val c = Notifier.Conv(r.conversationId, row["workspace_id"] as Long, (row["kind"] as Number).toInt(), row["name"] as String, row["e2ee"] as Boolean)
-            notifier.queueRead(dsl, p, c, seq)
-            val members = row.get("audience", Array<Long>::class.java).asList()
-            val counts = readCounts(dsl, p.userId, c.id)
-            ReadResult(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, counts.unread, counts.badge)
-        } ?: return
-        val state = ReadState.newBuilder().setConversationId(r.conversationId).setUserId(p.userId).setLastReadSeq(seq)
-        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(unread).setBadge(badge)).build())
-        if (others.isNotEmpty()) hub.publish(others, ServerFrame.newBuilder().setReadState(state).build())
-    }
+    internal val reads = ReadBatch(db, hub, notifier)
 
-    private data class ReadResult(val others: List<Long>, val seq: Long, val unread: Int, val badge: Int)
+    suspend fun markRead(p: Principal, r: MarkRead) {
+        if (r.threadRootSeq != 0L) markThreadRead(p, r) else reads.submit(p, r)
+    }
 
     /** Reads one thread of a plain conversation; only the reader's own devices hear about it. */
     private suspend fun markThreadRead(p: Principal, r: MarkRead) {

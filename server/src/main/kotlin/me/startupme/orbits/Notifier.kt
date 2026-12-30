@@ -99,9 +99,12 @@ class Notifier(
     /** E2: the reader's other devices clear the conversation (or only [threadRoot]'s thread) and update their badge. */
     fun queueRead(dsl: DSLContext, p: Principal, c: Conv, seq: Long, threadRoot: Long = 0) {
         if (hasPushTargets(dsl, listOf(p.userId), exceptDevice = p.deviceId)) {
-            trigger(dsl, "read", *c.fields(), seq.toString(), p.userId.toString(), p.deviceId.toString(), threadRoot.toString())
+            enqueueRead(dsl, p, c, seq, threadRoot)
         }
     }
+
+    internal fun enqueueRead(dsl: DSLContext, p: Principal, c: Conv, seq: Long, threadRoot: Long = 0) =
+        trigger(dsl, "read", *c.fields(), seq.toString(), p.userId.toString(), p.deviceId.toString(), threadRoot.toString())
 
     fun queueAppInstalled(dsl: DSLContext, workspaceId: Long, appName: String) = trigger(dsl, "app", workspaceId.toString(), appName)
 
@@ -411,15 +414,16 @@ class Notifier(
     }
 }
 
-fun badgeOf(dsl: DSLContext, userId: Long): Int = readCounts(dsl, userId).badge
+fun badgeOf(dsl: DSLContext, userId: Long): Int = readCounts(dsl, setOf(ReadKey(userId, 0))).values.single().badge
 
 data class ReadCounts(val unread: Int, val badge: Int)
 
 /** One snapshot for the conversation and the account badge, including thread-only mentions. */
-fun readCounts(dsl: DSLContext, userId: Long, conversationId: Long = 0): ReadCounts {
-    // Count only unread ranges in the user's conversations, not the whole event history.
-    val row = dsl.fetchSingle("""with counts as materialized (select c.id,
-            case when c.id=? or c.kind<>? or s.badge=? then (
+internal fun readCounts(dsl: DSLContext, keys: Set<ReadKey>): Map<ReadKey, ReadCounts> {
+    return dsl.fetch("""with requested as (
+            select * from unnest(?::bigint[], ?::bigint[]) as r(uid,cid)
+        ), counts as materialized (select m.user_id as uid, c.id as cid,
+            case when r.cid is not null or c.kind<>? or s.badge=? then (
                 select count(*) from events e where e.conversation_id=c.id and e.seq>m.last_read_seq
                     and e.message and e.sender_id<>m.user_id) end as unread,
             case when c.kind=? and s.badge is distinct from ? then (
@@ -429,12 +433,16 @@ fun readCounts(dsl: DSLContext, userId: Long, conversationId: Long = 0): ReadCou
                     and (t.last_read_seq is null or em.seq>t.last_read_seq)) end as mentions
         from members m join conversations c on c.id=m.conversation_id
         left join notification_settings s on s.user_id=m.user_id
-        where m.user_id=? and c.last_seq>m.last_read_seq)
-        select coalesce(max(unread) filter (where id=?),0)::int as unread,
-               coalesce(sum(coalesce(mentions,unread)),0)::int as badge from counts""",
-        conversationId, Conversation.Kind.CHANNEL_VALUE, BadgeMode.ALL_UNREAD_VALUE,
-        Conversation.Kind.CHANNEL_VALUE, BadgeMode.ALL_UNREAD_VALUE, userId, conversationId)
-    return ReadCounts(row["unread"] as Int, row["badge"] as Int)
+        left join requested r on r.uid=m.user_id and r.cid=c.id
+        where m.user_id in (select uid from requested) and c.last_seq>m.last_read_seq),
+        badges as (select uid, sum(coalesce(mentions,unread))::int as badge from counts group by uid)
+        select r.uid,r.cid,coalesce(c.unread,0)::int as unread,coalesce(b.badge,0) as badge
+        from requested r left join counts c using(uid,cid) left join badges b using(uid)""",
+        keys.map { it.user }.toTypedArray(), keys.map { it.conversation }.toTypedArray(),
+        Conversation.Kind.CHANNEL_VALUE, BadgeMode.ALL_UNREAD_VALUE,
+        Conversation.Kind.CHANNEL_VALUE, BadgeMode.ALL_UNREAD_VALUE).associate {
+        ReadKey(it["uid"] as Long, it["cid"] as Long) to ReadCounts(it["unread"] as Int, it["badge"] as Int)
+    }
 }
 
 /** Mentions of [userId] after their watermark and, in a thread, after their mark for that thread (MarkRead.thread_root_seq). */

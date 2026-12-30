@@ -1,6 +1,9 @@
 package me.startupme.orbits
 
 import io.ktor.http.HttpMethod
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.Content
 import me.startupme.orbits.proto.v1.Conversation
@@ -112,6 +115,67 @@ class ConversationListTest {
         mine = a.request(list()).conversations.getConversations(0)
         assertEquals("mine", mine.lastMessage.plain.message.content.text)
         assertEquals(0, mine.unreadCount)
+    }
+
+    @Test
+    fun `a locked read does not block send or publish a receipt before commit`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        val id = a.request(create(t.workspace.id, Conversation.Kind.DM, listOf(t["bob"].user.id))).conversations.getConversations(0).id
+        val seq = b.request(post(id, "incoming")).sendResult.seq
+        DriverManager.getConnection(System.getenv("ORBITS_TEST_DB_URL"), "orbits", "orbits").use { lock ->
+            lock.autoCommit = false
+            lock.prepareStatement("select 1 from members where conversation_id=? and user_id=? for update").use {
+                it.setLong(1, id)
+                it.setLong(2, t["alice"].user.id)
+                assertTrue(it.executeQuery().next())
+            }
+            a.fire(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(id).setSeq(seq)))
+            assertTrue(a.request(post(id, "outgoing")).hasSendResult())
+            assertFalse(a.pending().any { it.hasReadState() })
+            lock.rollback()
+        }
+        assertEquals(seq, a.push(ServerFrame.BodyCase.READ_STATE).readState.lastReadSeq)
+        a.close(); b.close()
+    }
+
+    @Test
+    fun `one read batch isolates nonmembers and computes one final badge per user`() = orbitsTest {
+        val t = team("alice", "bob", "eve")
+        val (a, _) = connect(t["alice"].token)
+        val (b, _) = connect(t["bob"].token)
+        val s = currentServices!!
+        val alice = s.auth.authenticate(t["alice"].token)!!
+        val bob = s.auth.authenticate(t["bob"].token)!!
+        val eve = s.auth.authenticate(t["eve"].token)!!
+        val first = a.request(create(t.workspace.id, Conversation.Kind.GROUP, listOf(bob.userId))).conversations.getConversations(0).id
+        val second = a.request(create(t.workspace.id, Conversation.Kind.DM, listOf(bob.userId))).conversations.getConversations(0).id
+        val one = b.request(post(first, "one")).sendResult.seq
+        val two = b.request(post(first, "two")).sendResult.seq
+        b.request(post(first, "still unread"))
+        val last = b.request(post(second, "dm")).sendResult.seq
+        val mine = a.request(post(second, "reply")).sendResult.seq
+        coroutineScope {
+            fun submit(p: Principal, id: Long, seq: Long) = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { s.conversations.markRead(p, MarkRead.newBuilder().setConversationId(id).setSeq(seq).build()) }.exceptionOrNull()
+            }
+            val valid = listOf(submit(alice, first, one), submit(alice, first, two), submit(alice, first, one),
+                submit(alice, second, last), submit(bob, second, mine))
+            val denied = submit(eve, first, Long.MAX_VALUE)
+            valid.forEach { assertEquals(null, it.await()) }
+            assertEquals(notFound("").code, (denied.await() as ApiError).code)
+        }
+        a.request(list())
+        val own = a.pending().filter { it.hasReadState() && it.readState.userId == alice.userId }.map { it.readState }
+        assertEquals(2, own.size)
+        assertEquals(two, own.single { it.conversationId == first }.lastReadSeq)
+        assertEquals(1, own.single { it.conversationId == first }.unreadCount)
+        assertEquals(0, own.single { it.conversationId == second }.unreadCount)
+        assertTrue(own.all { it.badge == 1 })
+        b.request(list())
+        assertEquals(0, b.pending().single { it.hasReadState() && it.readState.userId == bob.userId }.readState.badge)
+        a.close(); b.close()
     }
 
     @Test
