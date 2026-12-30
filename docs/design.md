@@ -37,7 +37,7 @@ No DI framework: plain constructor injection.
 - Attachments go through the S3 API only (one code path). `docker-compose.yml` bundles a self-hosted S3-compatible server; AWS S3, R2, GCS (S3 mode) etc. work by changing the endpoint.
 - SQL migrations ship inside the server and run on start.
 - Bundled S3 store: SeaweedFS (Apache-2.0, actively maintained). Not MinIO: the community repo was archived in 2026 and ships source-only. The core uses only presigned PUT/GET, so any S3-compatible store can replace it.
-- Fan-out goes through an in-process hub. 10k connections fit on one node.
+- Fan-out goes through an in-process hub. Each broadcast shares serialized bytes per codec, but each socket gets a separate transport frame. `orbits_append_seconds` tracks DB entry wait, sequence update, post-numbering time to commit, and cumulative time through commit and publication (not client receipt).
 - HA/multi-node (later, if needed): fan-out via Postgres `LISTEN/NOTIFY` behind the same hub interface. No NATS/Redis/Kafka until measured.
 - We ship a `docker-compose.yml` (orbits + postgres + S3-compatible store).
 - Builds run in Docker (multi-stage `Dockerfile`); a local JDK/Gradle is optional.

@@ -212,7 +212,11 @@ class Notifier(
 
     /** Applies registrations, levels, pause, DND and activity, then builds and dispatches each user's payload. */
     private suspend fun send(intents: Map<Long, Kind>, c: Conv, e: Event, exceptDevice: Long? = null, readThread: Long = 0): List<Push> {
-        val regs = registrations(intents.keys, exceptDevice)
+        // Avoid loading preferences and previews when every device will suppress this push.
+        val regs = registrations(intents.keys, exceptDevice).filter { (user, devices) ->
+            val kind = intents.getValue(user)
+            kind == Kind.RETRACT || kind == Kind.READ || devices.any { it.isFcm() } || !hub.isActive(user)
+        }
         if (regs.isEmpty()) return emptyList()
         val out = mutableListOf<Push>()
         val users = regs.keys
