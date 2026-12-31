@@ -305,6 +305,9 @@ dialog {
   box-shadow: 0 24px 64px -16px #1b1f2759, 0 4px 12px #1b1f271f; color: var(--ink);
 }
 dialog.wide { width: min(880px, calc(100vw - 32px)); }
+dialog[role=alertdialog] h2 { display: flex; align-items: center; gap: 8px; color: var(--danger); }
+dialog[role=alertdialog] svg { width: 20px; height: 20px; }
+dialog[role=alertdialog] .dialog-main { overflow-wrap: anywhere; }
 dialog::backdrop { background: #1b1f2766; }
 dialog[open] { animation: rise .16s ease-out; }
 @keyframes rise { from { opacity: 0; translate: 0 8px; } }

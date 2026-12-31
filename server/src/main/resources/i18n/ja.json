@@ -153,6 +153,8 @@
  "Result": "結果",
  "Attempts": "試行",
  "Error": "エラー",
+ "This field is required.": "入力が必要です。",
+ "Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.": "@ を付けず、英小文字、数字、ピリオド（.）、アンダースコア（_）、ハイフン（-）のみで2〜32文字を入力してください。",
  "create channels and groups": "チャンネルとグループの作成",
  "rename, archive and delete channels, remove members from them": "チャンネルの名前変更・アーカイブ・削除、メンバーの削除",
  "create invites to the workspace": "ワークスペースへの招待の作成",

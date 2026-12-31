@@ -153,6 +153,8 @@
  "Result": "Ergebnis",
  "Attempts": "Versuche",
  "Error": "Fehler",
+ "This field is required.": "Dies ist ein Pflichtfeld.",
+ "Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.": "Bitte 2–32 Zeichen ohne @ eingeben: a–z, 0–9, Punkt, Unterstrich oder Bindestrich.",
  "create channels and groups": "Channels und Gruppen erstellen",
  "rename, archive and delete channels, remove members from them": "Channels umbenennen, archivieren und löschen, Mitglieder daraus entfernen",
  "create invites to the workspace": "Einladungen in den Workspace erstellen",

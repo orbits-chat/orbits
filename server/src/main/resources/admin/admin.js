@@ -144,25 +144,43 @@ const act = (fn, done) => async ev => {
   try { const r = await fn(ev); if (r === false) return; if (done) toast(done); await route(); } catch (e) { fail(e); }
 };
 
-/**
- * A modal. [onSubmit] runs with the dialog open (its error is shown inside); resolves with its result, or null when
- * cancelled. Without [submit] it is an information dialog with one Done button.
- */
-function openDialog({ title, text, body = [], submit, danger, wide, onSubmit, ready }) {
+async function dialogError(message, input) {
+  const label = input?.getAttribute('aria-label') || input?.closest('.field')?.querySelector('label')?.textContent;
+  await openDialog({ title: t('Error'), alert: true, body: [label && h('b', {}, label + ': '), message] });
+  input?.closest('details')?.setAttribute('open', '');
+  input?.focus();
+}
+
+/** Submit errors open above the form. Only success or cancellation resolves the original dialog. */
+function openDialog({ title, text, body = [], submit, danger, wide, onSubmit, ready, alert }) {
   return new Promise(resolve => {
-    const error = h('div', { class: 'form-error', role: 'alert' });
     const ok = submit ? h('button', { class: 'btn ' + (danger ? 'danger solid' : 'primary'), type: 'submit' }, submit) : null;
-    const dialog = h('dialog', { class: wide ? 'wide' : '' });
+    const dialog = h('dialog', { class: wide ? 'wide' : '', 'aria-label': title,
+      role: alert ? 'alertdialog' : null, 'aria-describedby': alert ? 'dialog-error' : null });
     const close = value => { dialog.close(); dialog.remove(); resolve(value); };
-    const form = h('form', { novalidate: false },
-      h('div', { class: 'dialog-head' }, h('h2', {}, title), text && h('p', {}, text)),
-      h('div', { class: 'dialog-main' }, body, error),
-      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, submit ? t('Cancel') : t('Done')), ok));
+    const form = h('form', {},
+      h('div', { class: 'dialog-head' }, h('h2', {}, alert && icon('alert'), title), text && h('p', {}, text)),
+      h('div', { class: 'dialog-main', id: alert ? 'dialog-error' : null }, body),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => close(null) },
+        submit ? t('Cancel') : alert ? t('Dismiss') : t('Done')), ok));
+    form.addEventListener('invalid', e => {
+      e.preventDefault();
+      const input = e.target;
+      if (input !== form.querySelector(':invalid')) return; // One popup per attempt, not one per field.
+      const message = input.validity.valueMissing ? t('This field is required.') :
+        input.validity.patternMismatch && input.title ? input.title : input.validationMessage;
+      dialogError(message, input);
+    }, true);
     form.addEventListener('submit', async e => {
       e.preventDefault();
       if (!onSubmit) return close(true);
-      ok.disabled = true; error.textContent = '';
-      try { close((await onSubmit()) ?? true); } catch (x) { error.textContent = x.message; ok.disabled = false; }
+      ok.disabled = true;
+      try { close((await onSubmit()) ?? true); } catch (x) {
+        if (!dialog.isConnected) return fail(x);
+        ok.disabled = false;
+        ok.focus();
+        dialogError(x.message || String(x));
+      }
     });
     dialog.addEventListener('cancel', e => { e.preventDefault(); close(null); });
     dialog.append(form);
@@ -633,7 +651,8 @@ async function sealCredential(runner, purpose, handle, url, value) {
 
 function editAgent(url, runners, channels, agent) {
   const s = agent?.spec || { allowDms: true };
-  const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent });
+  const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent,
+    title: t('Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.') });
   const display = h('input', { value: s.displayName || '', maxLength: 80 });
   const runner = h('select', { required: true }, runners.map(r => h('option', { value: r.id, selected: r.id === s.runnerId }, r.name)));
   const model = h('input', { required: true, value: s.model || '', maxLength: 256 });
@@ -674,8 +693,13 @@ function editAgent(url, runners, channels, agent) {
     file.onchange = async () => {
       const selected = file.files[0];
       if (!selected) return;
-      if (selected.size > 48 * 1024) return fail(new Error(t('Agent settings must fit in 48 KiB.')));
-      body.value = await selected.text();
+      try {
+        if (selected.size > 48 * 1024) throw new Error(t('Agent settings must fit in 48 KiB.'));
+        body.value = await selected.text();
+      } catch (e) {
+        file.value = '';
+        if (file.isConnected) dialogError(e.message, file);
+      }
     };
     const row = h('div', { class: 'field' }, h('div', { class: 'row agent-skill' }, title, file,
       h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete'))), body);

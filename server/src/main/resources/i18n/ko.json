@@ -153,6 +153,8 @@
  "Result": "결과",
  "Attempts": "시도",
  "Error": "오류",
+ "This field is required.": "필수 입력 항목입니다.",
+ "Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.": "@ 없이 영문 소문자, 숫자, 마침표(.), 밑줄(_), 하이픈(-)만 사용해 2~32자로 입력하세요.",
  "create channels and groups": "채널과 그룹 만들기",
  "rename, archive and delete channels, remove members from them": "채널 이름 변경, 보관, 삭제와 채널에서 멤버 내보내기",
  "create invites to the workspace": "워크스페이스 초대 만들기",
