@@ -140,6 +140,8 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
             spec.mcpUrl.isEmpty() != (spec.toolsCount == 0)) throw invalid("MCP needs a URL and explicit tool names")
         if (spec.restToolsCount > 8) throw invalid("at most 8 REST tools per agent")
         val used = spec.toolsList.toMutableSet().apply { add("load_skill"); add("web_search") }
+        val builtins = setOf("calculator", "datetime", "unit_convert", "data_analysis", "python", "read_url")
+        if (spec.builtins.enabledList.any { it !in builtins || !used.add(it) }) throw invalid("unknown or duplicate built-in tool")
         val parameter = Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}")
         for (tool in spec.restToolsList) {
             if (!name.matches(tool.name) || !used.add(tool.name) || tool.description.isBlank() || tool.description.length > 512 || tool.url.isBlank())

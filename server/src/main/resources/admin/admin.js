@@ -789,6 +789,16 @@ function editAgent(url, runners, channels, agent) {
     rest.append(row);
   }
   for (const tool of s.restTools || []) addRest(tool);
+  const inherit = h('input', { type: 'checkbox', checked: !s.builtins });
+  const builtinOptions = [
+    ['calculator', t('Arithmetic and percentages')], ['datetime', t('Dates and time zones')],
+    ['unit_convert', t('Unit conversion')], ['data_analysis', t('CSV and JSON statistics')],
+    ['python', t('Isolated Python without network or files')], ['read_url', t('Read public HTTPS links in the current question')],
+  ];
+  const builtinList = h('div', { class: 'scope-list', hidden: inherit.checked }, builtinOptions.map(([name, description]) =>
+    h('label', {}, h('input', { type: 'checkbox', value: name, checked: s.builtins?.enabled?.includes(name), 'aria-label': name }),
+      h('span', {}, h('code', {}, name), h('span', { class: 'desc' }, description)))));
+  inherit.onchange = () => { builtinList.hidden = inherit.checked; };
   const skills = h('div', {});
   function addSkill(name = '', text = '') {
     const title = h('input', { value: name, required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', placeholder: 'code-review', 'aria-label': t('Skill name') });
@@ -819,6 +829,10 @@ function editAgent(url, runners, channels, agent) {
       automation.fields, input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
       h('details', { class: 'agent-options', open: !!s.skills }, h('summary', {}, t('Markdown skills')), skills,
         h('button', { type: 'button', class: 'btn sm', onclick: () => addSkill() }, t('Add skill'))),
+      h('details', { class: 'agent-options', open: !!s.builtins }, h('summary', {}, t('Built-in tools')),
+        agent && h('code', {}, t('Agent ID: {id}', { id: agent.user.id })),
+        h('p', { class: 'muted small' }, t('Only tools granted locally for this agent can run. No grants by default. Direct questions only. Results go to the model.')),
+        h('label', {}, inherit, ' ', t('Use runner defaults')), builtinList),
       h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools)),
       h('details', { class: 'agent-options', open: !!rest.children.length }, h('summary', {}, t('REST API tools')),
         h('p', { class: 'muted small' }, t('Up to 8 read-only JSON tools. Match the URL and comma-separated query names approved by the runner. Keep secrets out of URLs. Results go to the model.')),
@@ -830,6 +844,7 @@ function editAgent(url, runners, channels, agent) {
       const channelIds = all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value);
       const body = { handle: handle.value, displayName: display.value, runnerId: runner.value, model: model.value.trim(), systemPrompt: prompt.value,
         ...automation.read(all.checked ? null : channelIds, dms.checked), ...await provider.read(), ...await mcp.read(),
+        builtins: inherit.checked ? undefined : { enabled: [...builtinList.querySelectorAll('input:checked')].map(c => c.value) },
         restTools: await Promise.all([...rest.children].map(row => row.read())), skills: files, tools: list(tools), peers: list(peers),
         allowDms: dms.checked, allChannels: all.checked, channelIds, paused: !!s.paused };
       return api(agent ? 'PUT' : 'POST', agent ? `${url}/${agent.user.id}` : url, body);

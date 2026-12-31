@@ -77,6 +77,11 @@ with sync_playwright() as pw:
     form.get_by_label('Minutes of silence').fill('120')
     form.get_by_label('Message instructions').last.fill('Check back')
     form.get_by_label('Follow-up enabled').uncheck()
+    form.get_by_text('Built-in tools', exact=True).click()
+    expect(form.get_by_label('Use runner defaults')).to_be_checked()
+    form.get_by_label('Use runner defaults').uncheck()
+    form.get_by_label('calculator', exact=True).check()
+    form.get_by_label('python', exact=True).check()
     form.get_by_text('REST API tools').click()
     form.get_by_role('button', name='Add REST tool').click()
     form.get_by_label('Tool name', exact=True).fill('lookup')
@@ -93,6 +98,7 @@ with sync_playwright() as pw:
         save.click()
     body = request.value.post_data_json
     assert 'rest-browser-fixture' not in request.value.post_data
+    assert body['builtins'] == {'enabled': ['calculator', 'python']}
     tool, = body['restTools']
     assert tool['query'] == ['project', 'id'] and tool['apiKeyHeader'] and tool['name'] == 'lookup'
     assert page.evaluate('''async key => {

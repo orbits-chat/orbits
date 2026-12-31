@@ -61,6 +61,26 @@ class AgentTest {
         assertEquals(200, rest(Delete, "$base/agents/$uid", admin).status.value)
     }
 
+    @Test fun `built-in tools preserve explicit denial and reject unknown or conflicting names`() = orbitsTest {
+        val t = team("alice")
+        val (id, token) = register(t)
+        val path = "/v1/workspaces/${t.workspace.id}/agents"
+        val admin = t["alice"].token
+        fun request(vararg names: String) = spec(id).setBuiltins(AgentBuiltins.newBuilder().addAllEnabled(names.toList()))
+        for (bad in listOf(request("shell"), request("python", "python"), request("datetime").setMcpUrl("https://tools.example/mcp").addTools("datetime"),
+                request("read_url").addRestTools(AgentRestTool.newBuilder().setName("read_url").setUrl("https://tools.example/test").setDescription("Test"))))
+            assertEquals(400, rest(Post, path, admin, bad.build()).status.value)
+        val enabled = request("python", "calculator", "datetime", "unit_convert", "data_analysis", "read_url").build()
+        val saved = rest(Post, path, admin, enabled).parse(WorkspaceAgent.newBuilder())
+        assertEquals(enabled, rest(Post, syncPath, token).parse(AgentRoster.newBuilder()).agentsList.single().spec)
+        rest(Put, "$path/${saved.user.id}", admin, request().build()).parse(WorkspaceAgent.newBuilder())
+        val denied = rest(Post, syncPath, token).parse(AgentRoster.newBuilder()).agentsList.single().spec
+        assertTrue(denied.hasBuiltins())
+        assertEquals(0, denied.builtins.enabledCount)
+        val defaults = rest(Put, "$path/${saved.user.id}", admin, spec(id).build()).parse(WorkspaceAgent.newBuilder())
+        assertFalse(defaults.spec.hasBuiltins())
+    }
+
     @Test fun `REST tools have fixed endpoints, distinct names and sealed credentials that are cleared on revocation`() = orbitsTest {
         val t = team("alice", "bob")
         val admin = t["alice"].token

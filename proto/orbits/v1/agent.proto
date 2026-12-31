@@ -72,6 +72,11 @@ message AgentSpec {
   repeated AgentSchedule schedules = 20;
   int32 reply_interval_seconds = 21; // minimum gap between main-timeline mention replies per conversation; 0 = every mention
   repeated AgentRestTool rest_tools = 22;
+  AgentBuiltins builtins = 23; // absent: inherit local grants for this agent; present and empty: deny all
+}
+
+message AgentBuiltins {
+  repeated string enabled = 1; // can only narrow the runner's per-agent allowlist
 }
 
 // Read-only JSON GET. The runner must independently approve the endpoint and query names.

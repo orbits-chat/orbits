@@ -30,6 +30,12 @@ switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays
 
 **Server → Overview → Allow external agent runners** is independent of **Public server**. Turning it off closes all native sessions on this core and prevents new pairings, assignments and connections. It does not disable legacy bot tokens or delete settings. The default is external execution only; there is no hosted inference mode.
 
+### Built-in tools
+
+In **Manage → Built-in tools**, give the displayed numeric agent ID to the runner operator. They must grant tools for that ID in the [local policy](https://github.com/orbits-chat/orbits-ai-runtime#built-in-tools). No local grants means no built-ins. **Use runner defaults** inherits those grants, including on older servers. Uncheck it to select an explicit subset, or leave every tool unchecked to deny all. The console cannot expand the local policy. Changes sync like other agent settings. Use distinct names for MCP, REST and built-in functions.
+
+The six tools are `calculator`, `datetime`, `unit_convert`, `data_analysis`, `python` and `read_url`. The first five use a separate networkless sandbox. The URL reader accepts only a public HTTPS link supplied in the current question. Only direct conversations, mentions and normal thread replies can use built-ins, not delegated or automated turns. Tool inputs may contain message text, and results go to the configured model. Do not submit private links or credentials.
+
 ### REST API tools
 
 Upgrade both the server and the paired runner. First have the operator approve the exact GET endpoint and required parameter names in the [runner's `REST_ENDPOINTS_FILE`](https://github.com/orbits-chat/orbits-ai-runtime#rest-api-tools-paired-mode). No endpoints are enabled by default.
