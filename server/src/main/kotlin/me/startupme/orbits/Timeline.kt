@@ -6,6 +6,7 @@ import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.db.Tables.EVENT_MENTIONS
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.MLS_WELCOMES
+import me.startupme.orbits.db.Tables.PUSH_REGISTRATIONS
 import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.ConversationsRecord
@@ -28,6 +29,7 @@ import me.startupme.orbits.proto.v1.SubmitCommit
 import me.startupme.orbits.proto.v1.Sync
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
+import org.jooq.impl.DSL
 import kotlin.random.Random
 
 /** Appends to and reads conversation timelines (D4). */
@@ -239,7 +241,9 @@ class Timeline(
         prepare: (DSLContext, ConversationsRecord) -> Draft,
     ): SendResult {
         val deletedKeys = mutableListOf<String>()
+        val queued = System.nanoTime()
         val (event, members) = db.tx { dsl ->
+            Metrics.appendTime("db_wait", queued)
             deletedKeys.clear()
             val dup = dsl.select(EVENTS.CONVERSATION_ID, EVENTS.PAYLOAD).from(EVENTS)
                 .where(EVENTS.SENDER_DEVICE_ID.eq(p.deviceId), EVENTS.CLIENT_MSG_ID.eq(clientMsgId))
@@ -253,8 +257,10 @@ class Timeline(
             if (c.archived) throw invalid("conversation is archived")
             writeEvent(dsl, c, p.userId, p.deviceId, clientMsgId, prepare(dsl, c), deletedKeys)
         }
+        Metrics.appendTime("through_commit", queued)
         uploads.deleteObjects(deletedKeys)
         if (members != null) publishEvent(event, members)
+        Metrics.appendTime("through_publish", queued)
         return SendResult.newBuilder()
             .setConversationId(event.conversationId).setSeq(event.seq).setCreatedAt(event.createdAt).build()
     }
@@ -263,10 +269,16 @@ class Timeline(
                            draft: Draft, deletedKeys: MutableList<String>): Pair<Event, List<Long>> {
         // The row lock taken here serializes appends per conversation until commit.
         val createdAt = now()
+        val started = System.nanoTime()
         val seq = dsl.update(CONVERSATIONS).set(CONVERSATIONS.LAST_SEQ, CONVERSATIONS.LAST_SEQ.plus(1))
             .set(CONVERSATIONS.LAST_ACTIVITY_AT, createdAt)
             .where(CONVERSATIONS.ID.eq(c.id))
             .returning(CONVERSATIONS.LAST_SEQ).fetchOne()!!.lastSeq
+        val numbered = System.nanoTime()
+        afterCommit {
+            Metrics.appendTime("number_to_commit", numbered)
+            Metrics.appendTime("sequence_update", started, numbered)
+        }
         val event = Event.newBuilder()
             .setConversationId(c.id)
             .setSeq(seq)
@@ -276,7 +288,7 @@ class Timeline(
             .setClientMsgId(clientMsgId)
             .apply(draft.fill)
             .build()
-        dsl.insertInto(EVENTS)
+        val insert = dsl.insertInto(EVENTS)
             .set(EVENTS.CONVERSATION_ID, c.id)
             .set(EVENTS.SEQ, seq)
             .set(EVENTS.SENDER_DEVICE_ID, deviceId)
@@ -287,20 +299,30 @@ class Timeline(
             .set(EVENTS.CREATED_AT, createdAt)
             .set(EVENTS.MESSAGE, draft.countsAsMessage)
             .set(EVENTS.PAYLOAD, event.toByteArray())
-            .execute()
-        search.onAppend(dsl, c, event)
+        // A leave changes membership in draft.after; other events can return the audience with the insert.
+        val audience = if (event.hasMembership()) {
+            insert.execute()
+            null
+        } else {
+            val users = DSL.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id))
+            val push = DSL.exists(DSL.selectOne().from(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.USER_ID.`in`(users)))
+            insert.returningResult(DSL.array(users), push).fetchSingle()
+        }
         deletedKeys += draft.after(seq)
-        val members = memberIds(dsl, c.id)
+        val members = audience?.value1()?.asList() ?: memberIds(dsl, c.id)
+        if (!c.e2ee) search.onAppend(c.id)
         // Outgoing work is queued in this transaction: it happens exactly when the event exists.
-        webhooks.enqueue(dsl, members, actorId, ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build())
-        notifier.enqueue(dsl, event, c.id, draft.countsAsMessage)
+        webhooks.enqueue(dsl, members, actorId) { eventFrame(event) }
+        // Membership changes can notify a user no longer in the audience.
+        if (audience?.value2() != false) notifier.enqueue(dsl, event, c.id, draft.countsAsMessage)
         return event to members
     }
 
+    private fun eventFrame(event: Event) = ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build()
+
     private fun publishEvent(event: Event, members: List<Long>) {
         // Published after commit, so concurrent sends may arrive out of seq order; clients fill gaps with Sync.
-        val frame = ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build()
-        hub.publish(members, frame)
+        hub.publish(members, eventFrame(event))
         Metrics.count("orbits_events_total", "kind", event.bodyCase.name.lowercase())
     }
 
@@ -316,12 +338,12 @@ class Timeline(
     private fun mentionedUsers(c: Content): Set<Long> = c.mentionsList.filter { it.hasUserId() }.map { it.userId }.toSet()
 
     private fun wipe(dsl: DSLContext, conversationId: Long, ev: Event, redacted: Redacted = Redacted.getDefaultInstance()) {
-        search.forget(dsl, conversationId, ev.seq)
         dsl.deleteFrom(EVENT_MENTIONS).where(EVENT_MENTIONS.CONVERSATION_ID.eq(conversationId), EVENT_MENTIONS.SEQ.eq(ev.seq)).execute()
         dsl.update(EVENTS).set(EVENTS.PAYLOAD, ev.toBuilder().setRedacted(redacted).build().toByteArray())
             .set(EVENTS.MESSAGE, false) // a wiped message no longer counts as unread or shows as a preview
             .where(EVENTS.CONVERSATION_ID.eq(conversationId), EVENTS.SEQ.eq(ev.seq))
             .execute()
+        search.forget(dsl, conversationId, ev.seq) // take the event lock before removing asynchronously indexed tokens
     }
 
     /** Events after each cursor, oldest first. has_more means: send Sync again with the new cursors. */

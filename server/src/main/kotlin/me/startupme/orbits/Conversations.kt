@@ -27,7 +27,6 @@ import me.startupme.orbits.proto.v1.JoinChannel
 import me.startupme.orbits.proto.v1.ListChannels
 import me.startupme.orbits.proto.v1.MarkRead
 import me.startupme.orbits.proto.v1.Membership
-import me.startupme.orbits.proto.v1.ReadState
 import me.startupme.orbits.proto.v1.RemoveMember
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
@@ -366,31 +365,11 @@ class Conversations(
         return publishUpdated(r.conversationId, p.userId)
     }
 
-    /**
-     * Moves the caller's read watermark forward (D5). The caller's own devices always hear about it; other members
-     * only in conversations small enough for read receipts, since a big channel would fan out O(members^2).
-     */
-    suspend fun markRead(p: Principal, r: MarkRead) {
-        if (r.threadRootSeq != 0L) return markThreadRead(p, r)
-        val (others, seq, unread, badge) = db.tx { dsl ->
-            val c = requireMember(dsl, r.conversationId, p.userId)
-            val seq = minOf(r.seq, c.lastSeq)
-            val moved = dsl.update(MEMBERS).set(MEMBERS.LAST_READ_SEQ, seq)
-                .where(MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId), MEMBERS.LAST_READ_SEQ.lt(seq))
-                .execute()
-            if (moved == 0) return@tx null
-            notifier.queueRead(dsl, p, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), seq)
-            val members = memberIds(dsl, c.id)
-            // Same rule as ListConversations.unread_count, so the reader's other devices can fix their badge.
-            val unread = dsl.fetchCount(EVENTS, EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.gt(seq), EVENTS.MESSAGE.isTrue, EVENTS.SENDER_ID.ne(p.userId))
-            ReadResult(if (members.size <= READ_RECEIPT_MAX_MEMBERS) members - p.userId else emptyList(), seq, unread, badgeOf(dsl, p.userId))
-        } ?: return
-        val state = ReadState.newBuilder().setConversationId(r.conversationId).setUserId(p.userId).setLastReadSeq(seq)
-        hub.publish(listOf(p.userId), ServerFrame.newBuilder().setReadState(state.clone().setUnreadCount(unread).setBadge(badge)).build())
-        if (others.isNotEmpty()) hub.publish(others, ServerFrame.newBuilder().setReadState(state).build())
-    }
+    internal val reads = ReadBatch(db, hub, notifier)
 
-    private data class ReadResult(val others: List<Long>, val seq: Long, val unread: Int, val badge: Int)
+    suspend fun markRead(p: Principal, r: MarkRead) {
+        if (r.threadRootSeq != 0L) markThreadRead(p, r) else reads.submit(p, r)
+    }
 
     /** Reads one thread of a plain conversation; only the reader's own devices hear about it. */
     private suspend fun markThreadRead(p: Principal, r: MarkRead) {
@@ -466,10 +445,10 @@ private const val SELF_CHAT = "self:"
 fun ConversationsRecord.isSelfChat() = dmKey?.startsWith(SELF_CHAT) == true
 
 /**
- * Small conversations carry their member ids and read receipts (other members' read positions) inline (D5, D11).
- * Bigger ones would fan out O(members^2); clients page members with ListConversationMembers.
+ * Peer receipts stop at 50. A 50-member conversation still carries the full roster for device discovery.
  */
-const val READ_RECEIPT_MAX_MEMBERS = 50
+const val READ_RECEIPT_MAX_MEMBERS = 49
+const val INLINE_MEMBER_MAX = 50
 
 /** Deletes a conversation and everything in it; returns the object keys of its files, to delete after commit. */
 fun deleteConversationData(dsl: DSLContext, conversationId: Long): List<String> {
@@ -510,7 +489,7 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
     val rows = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.`in`(ids)).orderBy(CONVERSATIONS.ID).fetch()
     val counts = dsl.select(MEMBERS.CONVERSATION_ID, DSL.count()).from(MEMBERS)
         .where(MEMBERS.CONVERSATION_ID.`in`(ids)).groupBy(MEMBERS.CONVERSATION_ID).fetchMap(MEMBERS.CONVERSATION_ID, DSL.count())
-    val small = ids.filter { (counts[it] ?: 0) <= READ_RECEIPT_MAX_MEMBERS }
+    val small = ids.filter { (counts[it] ?: 0) <= INLINE_MEMBER_MAX }
     val reads = dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.USER_ID, MEMBERS.LAST_READ_SEQ).from(MEMBERS)
         .where(MEMBERS.CONVERSATION_ID.`in`(small)).fetchGroups(MEMBERS.CONVERSATION_ID)
     val mine = if (viewer == null) emptyMap() else dsl.select(MEMBERS.CONVERSATION_ID, MEMBERS.LAST_READ_SEQ, MEMBERS.MESSAGE_STYLE).from(MEMBERS)
@@ -549,7 +528,7 @@ fun load(dsl: DSLContext, ids: List<Long>, viewer: Long?, withMembers: Boolean =
                 last[c.id]?.let { setLastMessage(Event.parseFrom(it)) }
                 if (withMembers && c.id in small) {
                     addAllMemberIds(receipts.keys.sorted())
-                    putAllMemberLastReadSeq(receipts)
+                    if (memberCount <= READ_RECEIPT_MAX_MEMBERS && receipts.size <= READ_RECEIPT_MAX_MEMBERS) putAllMemberLastReadSeq(receipts)
                 }
             }
             .build()

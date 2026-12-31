@@ -10,6 +10,8 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.startupme.orbits.proto.v1.ClientFrame
@@ -92,15 +94,25 @@ class Gateway(
             mls.pendingJoinRequests(principal).forEach { session.push(ServerFrame.newBuilder().setJoinRequested(it).build()) }
         }
         val writer = ws.launch {
-            for (frame in session.out) ws.send(codec.encode(frame))
+            for (frame in session.out) ws.send(frame.encode(codec))
             ws.close(session.closeReason ?: CloseReason(CloseReason.Codes.NORMAL, ""))
         }
+        var pendingRead: Job? = null
         try {
             for (raw in ws.incoming) {
                 val request = try {
                     codec.decode(raw)
                 } catch (e: Exception) {
                     session.push(errorFrame(0, invalid("malformed frame")))
+                    continue
+                }
+                // Only sends may overtake a read. Bound in-flight work to one read per socket.
+                if (!request.hasSend()) pendingRead?.join()
+                if (request.hasMarkRead() && request.markRead.threadRootSeq == 0L) {
+                    pendingRead = ws.launch(start = CoroutineStart.UNDISPATCHED) {
+                        val result = handle(session, request)
+                        if (request.reqId != 0L) session.push(result)
+                    }
                     continue
                 }
                 val response = handle(session, request)

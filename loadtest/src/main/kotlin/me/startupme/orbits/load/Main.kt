@@ -46,6 +46,8 @@ data class Config(
     val users: Int,
     val rampSeconds: Int,
     val steadySeconds: Int,
+    val warmupSeconds: Int,
+    val seed: Long?,
     val messageIntervalSeconds: Double, // mean time between a user's messages (exponential)
     val readDebounceSeconds: Int,       // a user marks a conversation read at most this often
     val announceIntervalSeconds: Double,// user 1 posts to the big channel this often
@@ -61,6 +63,8 @@ data class Config(
             users = env["USERS"]?.toInt() ?: 10_000,
             rampSeconds = env["RAMP_SECONDS"]?.toInt() ?: 60,
             steadySeconds = env["STEADY_SECONDS"]?.toInt() ?: 180,
+            warmupSeconds = env["WARMUP_SECONDS"]?.toInt()?.also { require(it >= 0) } ?: 0,
+            seed = env["LOAD_SEED"]?.toLong(),
             messageIntervalSeconds = env["MESSAGE_INTERVAL_SECONDS"]?.toDouble() ?: 30.0,
             readDebounceSeconds = env["READ_DEBOUNCE_SECONDS"]?.toInt() ?: 10,
             announceIntervalSeconds = env["ANNOUNCE_INTERVAL_SECONDS"]?.toDouble() ?: 2.0,
@@ -93,6 +97,8 @@ class Stats {
     val connect = Metric("connect+auth")
     val ack = Metric("send ack")
     val delivery = Metric("delivery")
+    val warmAck = Metric("warmup ack")
+    val warmDelivery = Metric("warmup delivery")
     val connected = AtomicLong()
     val ready = AtomicLong()
     val connectFailed = AtomicLong()
@@ -119,9 +125,10 @@ fun main() = runBlocking {
         }
     }
     val start = System.currentTimeMillis()
-    val steadyStart = start + cfg.rampSeconds * 1000L + 5_000
+    val trafficStart = start + cfg.rampSeconds * 1000L + 5_000
+    val steadyStart = trafficStart + cfg.warmupSeconds * 1000L
     val end = steadyStart + cfg.steadySeconds * 1000L
-    println("ramp ${cfg.users} connections over ${cfg.rampSeconds}s, then ${cfg.steadySeconds}s steady load")
+    println("ramp ${cfg.users} connections over ${cfg.rampSeconds}s, warmup ${cfg.warmupSeconds}s, then ${cfg.steadySeconds}s steady load, seed=${cfg.seed}")
 
     val reporter = launch {
         while (isActive) {
@@ -139,14 +146,18 @@ fun main() = runBlocking {
     val users = (1..cfg.users).map { i ->
         launch(Dispatchers.Default) {
             delay((i - 1).toLong() * cfg.rampSeconds * 1000 / cfg.users)
-            runUser(i, cfg, client, stats, steadyStart, end)
+            runUser(i, cfg, client, stats, trafficStart, steadyStart, end)
         }
     }
     // Sessions end ~5s after `end`; do not wait on slow close handshakes beyond that.
     withTimeoutOrNull(end - System.currentTimeMillis() + 15_000) { users.joinAll() }
     users.forEach { it.cancel() }
     reporter.cancel()
-    listOf(stats.connect, stats.ack, stats.delivery).forEach { it.roll() }
+    listOf(stats.connect, stats.ack, stats.delivery, stats.warmAck, stats.warmDelivery).forEach { it.roll() }
+    if (cfg.warmupSeconds > 0) {
+        println("warmup ack        : ${stats.warmAck.total.summary()}")
+        println("warmup delivery   : ${stats.warmDelivery.total.summary()}")
+    }
 
     println("\n==== result: ${cfg.users} users, ${cfg.steadySeconds}s steady, mean message interval ${cfg.messageIntervalSeconds}s ====")
     println("connected=${stats.connected} connectFailed=${stats.connectFailed} dropped=${stats.dropped} sendErrors=${stats.sendErrors}")
@@ -158,19 +169,20 @@ fun main() = runBlocking {
     client.close()
 }
 
-suspend fun runUser(i: Int, cfg: Config, client: HttpClient, stats: Stats, steadyStart: Long, end: Long) {
+suspend fun runUser(i: Int, cfg: Config, client: HttpClient, stats: Stats, trafficStart: Long, steadyStart: Long, end: Long) {
+    val random = cfg.seed?.let { Random(it + i) } ?: Random.Default
     val started = System.currentTimeMillis()
     var connected = false
     try {
         client.webSocket(cfg.wsUrl) {
-            var reqId = 0L
+            val reqId = AtomicLong()
             val pending = ConcurrentHashMap<Long, CompletableDeferred<ServerFrame>>()
             val lastRead = ConcurrentHashMap<Long, Long>()
             var me = 0L
 
-            suspend fun fire(f: ClientFrame.Builder) = send(Frame.Binary(true, f.setReqId(++reqId).build().toByteArray()))
+            suspend fun fire(f: ClientFrame.Builder) = send(Frame.Binary(true, f.setReqId(reqId.incrementAndGet()).build().toByteArray()))
             suspend fun request(f: ClientFrame.Builder): ServerFrame {
-                val id = ++reqId
+                val id = reqId.incrementAndGet()
                 val d = CompletableDeferred<ServerFrame>()
                 pending[id] = d
                 send(Frame.Binary(true, f.setReqId(id).build().toByteArray()))
@@ -187,7 +199,9 @@ suspend fun runUser(i: Int, cfg: Config, client: HttpClient, stats: Stats, stead
                     val now = System.currentTimeMillis()
                     for (ev in f.events.eventsList) {
                         if (ev.senderId == me || !ev.plain.hasMessage()) continue
-                        ev.plain.message.content.text.toLongOrNull()?.let { stats.delivery.record(now - it) }
+                        ev.plain.message.content.text.toLongOrNull()?.let { sent ->
+                            (if (sent < steadyStart) stats.warmDelivery else stats.delivery).record(now - sent)
+                        }
                         if (now - (lastRead[ev.conversationId] ?: 0) > cfg.readDebounceSeconds * 1000L) {
                             lastRead[ev.conversationId] = now
                             fire(ClientFrame.newBuilder().setMarkRead(MarkRead.newBuilder().setConversationId(ev.conversationId).setSeq(ev.seq)))
@@ -210,18 +224,18 @@ suspend fun runUser(i: Int, cfg: Config, client: HttpClient, stats: Stats, stead
 
             val announcer = i == 1
             val targets = if (announcer) convs.filter { it.kind == Conversation.Kind.CHANNEL } else convs.filter { it.kind != Conversation.Kind.CHANNEL }
-            delay((steadyStart - System.currentTimeMillis()).coerceAtLeast(0))
+            delay((trafficStart - System.currentTimeMillis()).coerceAtLeast(0))
             while (System.currentTimeMillis() < end) {
                 val mean = if (announcer) cfg.announceIntervalSeconds else cfg.messageIntervalSeconds
-                delay((-ln(1 - Random.nextDouble()) * mean * 1000).toLong()) // exponential inter-arrival
+                delay((-ln(1 - random.nextDouble()) * mean * 1000).toLong()) // exponential inter-arrival
                 if (System.currentTimeMillis() >= end) break
-                val target = targets.random().id
-                if (Random.nextDouble() < 0.3) fire(ClientFrame.newBuilder().setTyping(Typing.newBuilder().setConversationId(target).setKind(Typing.Kind.TYPING)))
+                val target = targets.random(random).id
+                if (random.nextDouble() < 0.3) fire(ClientFrame.newBuilder().setTyping(Typing.newBuilder().setConversationId(target).setKind(Typing.Kind.TYPING)))
                 val sentAt = System.currentTimeMillis()
                 val r = request(ClientFrame.newBuilder().setSend(Send.newBuilder()
                     .setConversationId(target).setClientMsgId(Random.nextLong())
                     .setPlain(Plain.newBuilder().setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText(sentAt.toString()))))))
-                if (r.hasSendResult()) stats.ack.record(System.currentTimeMillis() - sentAt)
+                if (r.hasSendResult()) (if (sentAt < steadyStart) stats.warmAck else stats.ack).record(System.currentTimeMillis() - sentAt)
                 else { stats.sendErrors.incrementAndGet(); stats.count(stats.errors, "send: ${r.error.code}") }
             }
             delay(5_000) // let in-flight deliveries arrive

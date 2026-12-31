@@ -199,7 +199,7 @@ message Conversation {
   repeated int64 member_ids = 8;  // only for conversations of up to 50 members; see member_count and ListConversationMembers
   int64 created_at = 9;
   int64 workspace_id = 10;
-  map<int64, int64> member_last_read_seq = 11; // user id -> last read seq; only in conversations of up to 50 members
+  map<int64, int64> member_last_read_seq = 11; // user id -> last read seq; only in conversations with fewer than 50 members
   uint64 mls_epoch = 12;                         // E2EE: current MLS epoch (0 until the first commit)
   uint32 member_count = 13;
   bool archived = 14;

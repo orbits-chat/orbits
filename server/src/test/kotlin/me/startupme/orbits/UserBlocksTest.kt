@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 class UserBlocksTest {
     @Test
     fun `public policy is admin-only and personal blocks stop DMs without modifying channels`() = orbitsTest(Settings(openSignup = true)) {
-        val team = team("alice", "bob")
+        val team = team("alice", "bob", "carol")
         val alice = team["alice"]
         val bob = team["bob"]
         val outsider = signup("outsider")
@@ -60,6 +60,8 @@ class UserBlocksTest {
         assertEquals(Error.Code.FORBIDDEN, rpc(alice.token, post(dm)).error.code)
         assertEquals(Error.Code.FORBIDDEN, rpc(bob.token, post(encrypted, true)).error.code)
         assertTrue(rpc(bob.token, post(channel)).hasSendResult())
+        val unrelated = rpc(team["carol"].token, create(Conversation.Kind.DM)).conversations.getConversations(0)
+        assertTrue(rpc(bob.token, post(unrelated)).hasSendResult())
 
         assertEquals(200, rest(HttpMethod.Put, policy, alice.token, ServerPolicy.getDefaultInstance()).status.value)
         assertFalse(publicEnabled())

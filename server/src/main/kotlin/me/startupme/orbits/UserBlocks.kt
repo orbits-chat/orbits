@@ -1,5 +1,6 @@
 package me.startupme.orbits
 
+import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.SERVER_POLICY
 import me.startupme.orbits.db.Tables.USER_BLOCKS
 import me.startupme.orbits.db.Tables.USERS
@@ -48,14 +49,20 @@ fun isPublicServer(dsl: DSLContext): Boolean = dsl.select(SERVER_POLICY.PUBLIC_S
 fun blocks(dsl: DSLContext, viewer: Long, sender: Long): Boolean =
     dsl.fetchExists(USER_BLOCKS, USER_BLOCKS.BLOCKER_ID.eq(viewer), USER_BLOCKS.BLOCKED_ID.eq(sender))
 
-fun requireDmAllowed(dsl: DSLContext, userId: Long, otherId: Long) {
+private fun blockedPair(userId: Long, otherId: org.jooq.Field<Long>): org.jooq.Condition {
     val a = USER_BLOCKS.BLOCKER_ID
     val b = USER_BLOCKS.BLOCKED_ID
-    if (dsl.fetchExists(USER_BLOCKS, a.eq(userId).and(b.eq(otherId)).or(a.eq(otherId).and(b.eq(userId)))))
+    return a.eq(userId).and(b.eq(otherId)).or(a.eq(otherId).and(b.eq(userId)))
+}
+
+fun requireDmAllowed(dsl: DSLContext, userId: Long, otherId: Long) {
+    if (dsl.fetchExists(USER_BLOCKS, blockedPair(userId, org.jooq.impl.DSL.`val`(otherId))))
         throw forbidden("direct messaging is unavailable")
 }
 
 fun requireDmAllowed(dsl: DSLContext, c: ConversationsRecord, userId: Long) {
-    if (c.kind.toInt() == Conversation.Kind.DM_VALUE)
-        memberIds(dsl, c.id).filter { it != userId }.forEach { requireDmAllowed(dsl, userId, it) }
+    if (c.kind.toInt() != Conversation.Kind.DM_VALUE) return
+    val blockedPeers = MEMBERS.join(USER_BLOCKS).on(blockedPair(userId, MEMBERS.USER_ID))
+    if (dsl.fetchExists(blockedPeers, MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.ne(userId)))
+        throw forbidden("direct messaging is unavailable")
 }

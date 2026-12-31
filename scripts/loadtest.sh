@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the 10k-connection load test against a fresh compose stack. Only Docker is required.
-# Knobs (env): USERS RAMP_SECONDS STEADY_SECONDS MESSAGE_INTERVAL_SECONDS READ_DEBOUNCE_SECONDS ORBITS_DB_POOL
+# Knobs (env): USERS RAMP_SECONDS WARMUP_SECONDS LOAD_SEED STEADY_SECONDS MESSAGE_INTERVAL_SECONDS READ_DEBOUNCE_SECONDS ORBITS_DB_POOL
 set -euo pipefail
 cd "$(dirname "$0")/.."
 project=spaceload
@@ -22,7 +22,7 @@ curl -sf localhost:8080/health >/dev/null || { echo 'server did not start'; dock
 
 docker run --rm --network ${project}_default --ulimit nofile=65536:65536 \
   -e DB_PASSWORD="$(grep '^ORBITS_DB_PASSWORD=' .env | cut -d= -f2-)" \
-  -e USERS -e RAMP_SECONDS -e STEADY_SECONDS -e MESSAGE_INTERVAL_SECONDS -e READ_DEBOUNCE_SECONDS \
+  -e USERS -e RAMP_SECONDS -e WARMUP_SECONDS -e LOAD_SEED -e STEADY_SECONDS -e MESSAGE_INTERVAL_SECONDS -e READ_DEBOUNCE_SECONDS \
   -e JAVA_OPTS="-Xmx6g" \
   -v "$PWD/loadtest/build/install/loadtest:/app:ro" eclipse-temurin:21-jre /app/bin/loadtest | tee build/loadtest/result.txt
 

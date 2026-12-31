@@ -37,7 +37,7 @@ No DI framework: plain constructor injection.
 - Attachments go through the S3 API only (one code path). `docker-compose.yml` bundles a self-hosted S3-compatible server; AWS S3, R2, GCS (S3 mode) etc. work by changing the endpoint.
 - SQL migrations ship inside the server and run on start.
 - Bundled S3 store: SeaweedFS (Apache-2.0, actively maintained). Not MinIO: the community repo was archived in 2026 and ships source-only. The core uses only presigned PUT/GET, so any S3-compatible store can replace it.
-- Fan-out goes through an in-process hub. 10k connections fit on one node.
+- Fan-out goes through an in-process hub. Each broadcast shares serialized bytes per codec, but each socket gets a separate transport frame. `orbits_append_seconds` tracks DB entry wait, sequence update, post-numbering time to commit, and cumulative time through commit and publication (not client receipt).
 - HA/multi-node (later, if needed): fan-out via Postgres `LISTEN/NOTIFY` behind the same hub interface. No NATS/Redis/Kafka until measured.
 - We ship a `docker-compose.yml` (orbits + postgres + S3-compatible store).
 - Builds run in Docker (multi-stage `Dockerfile`); a local JDK/Gradle is optional.
@@ -67,7 +67,8 @@ No DI framework: plain constructor injection.
 - Typing, presence and agent "thinking" are ephemeral: fanned out to currently connected members only.
 - Typing goes to the conversation's other members. The server drops a device's repeats within 2.5s per conversation; clients expire it after 6s.
 - Presence is **subscription-based**: a connection subscribes to up to 500 users who share a workspace with it and gets their changes. A connect does not broadcast to a whole 10k-member workspace. Status: OFFLINE without sessions, ONLINE if any session is active, otherwise AWAY.
-- **Read state** is one watermark per (user, conversation): `last_read_seq`. It is stored, but as a single row per (user, conversation), never per message. Read receipts (other members' watermarks, as `ReadState` pushes and `Conversation.member_last_read_seq`) exist only in conversations of up to 50 members; the reader's own devices always get them. Broadcasting in a big channel is O(members²): the load test measured 3.1M pushes in 30s for one 1,000-member channel.
+- Ordinary `MarkRead` requests share a bounded in-memory queue (1,024 slots). One worker collects up to 128 requests after a 100 ms window, advances the highest requested position per user and conversation subject to membership and the conversation tail, and computes badges once per affected user. A socket can send messages while its read waits; subsequent non-send operations wait for the read. Only committed advances generate receipts. A crash can lose pending, unacknowledged marks; sending the same position again is safe. Thread reads remain separate.
+- **Read state** is one watermark per (user, conversation): `last_read_seq`. It is stored, but as a single row per (user, conversation), never per message. Read receipts (other members' watermarks, as `ReadState` pushes and `Conversation.member_last_read_seq`) exist only in conversations with fewer than 50 members; the reader's own devices always get them. Broadcasting in a big channel is O(members²): the load test measured 3.1M pushes in 30s for one 1,000-member channel.
 
 ## D6. Attachments are uploaded out of band
 
@@ -178,7 +179,7 @@ Status: implemented, except mail (verification, reset by mail) and SSO.
 - Rename and archive: any member of a GROUP, `channels:manage` for a CHANNEL; topic: any member. Archived conversations refuse new events. Delete (`channels:manage`) removes events and files.
 - Threads are indexed for plain conversations (`GetThread`); `GetHistory.around_seq` jumps to a message.
 - `ListConversations` is the sidebar: optionally one workspace, most recently active first (`last_activity_at`, bumped by every event), keyset-paged. For the caller it adds `unread_count` (others' top-level messages after the read mark; in E2EE conversations the sender's `counts_as_unread` hint decides) and `last_message` for previews. Deleted messages stop counting and drop out of previews. The reader's own devices get the remaining `unread_count` in their `ReadState` push, so reading on one device fixes the badge on the others; `ConversationUpdated` stays viewer-independent (it is not what changes unread counts, and personalizing it would cost one count per member).
-- Only conversations of up to 50 members carry `member_ids` and read receipts, in lists and in `ConversationUpdated` pushes; bigger ones page members with `ListConversationMembers`. The 1,000-user load test's connect p99 went from 636 to 410 ms with this.
+- Only conversations of up to 50 members carry `member_ids` (peer receipts require fewer than 50), in lists and in `ConversationUpdated` pushes; bigger ones page members with `ListConversationMembers`. The 1,000-user load test's connect p99 went from 636 to 410 ms with this.
 - Every account (people and bots) has token-bucket limits: 10 writes/s (burst 30), 50 ephemeral ops/s (typing, deltas, read marks), 30 other calls/s including REST. Per node for now.
 
 ## D12. Notifications
@@ -188,7 +189,8 @@ Designed in [notifications.md](notifications.md): the catalogue (messages, agent
 ## D13. Search lives in core, on PostgreSQL
 
 Designed in [search.md](search.md). Search needs core's membership for access checks and must not lag behind
-deletes, so it runs in core (not as a D9 extension), indexed in the event's transaction. CJK text is indexed as
+deletes, so it runs in core (not as a D9 extension). New messages and edits are indexed after commit;
+deletes and redactions remove tokens in the event transaction. CJK text is indexed as
 bigrams and other scripts as words (accent-folded, compound tails, query endings dropped for English and German), as
 tokens made by the server, so no locale or extension is involved. It can be
 switched off (`ORBITS_SEARCH=false`) and backfills when switched on. E2EE conversations are never indexed.

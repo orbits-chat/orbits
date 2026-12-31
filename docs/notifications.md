@@ -165,8 +165,10 @@ Mattermost (push proxy) solve this with a relay, and so do we, as a module of th
 
 ## 4.5 Delivery guarantees
 
-All outgoing work goes through the outbox (`Outbox.kt`, table `outbox`). An event's transaction queues a NOTIFY job,
-so an event that exists will be considered for notifications even if the server dies right after the commit. The
+All outgoing work goes through the outbox (`Outbox.kt`, table `outbox`). An eligible event's transaction queues a
+NOTIFY job unless no member has a push registration at event insertion. Membership events bypass that shortcut
+because they can target departing users. Up to four notification decisions run concurrently, separately from
+external delivery. Queued decisions survive a crash after commit. The
 worker turns it into one PUSH job per device and removes the NOTIFY job in the same transaction, so pushes are
 neither lost nor doubled by a crash. PUSH, MAIL and WEBHOOK jobs are delivered at least once with exponential backoff
 (2 s, 8 s, 32 s, ... at most hourly; pushes 5 attempts, mail 6, webhooks 8), and then dropped

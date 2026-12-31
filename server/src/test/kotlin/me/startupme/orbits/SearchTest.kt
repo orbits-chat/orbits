@@ -2,6 +2,10 @@ package me.startupme.orbits
 
 import io.ktor.http.HttpMethod
 import io.ktor.server.testing.ApplicationTestBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import me.startupme.orbits.proto.v1.AuthResult
 import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.Content
@@ -16,6 +20,7 @@ import me.startupme.orbits.proto.v1.SearchResults
 import me.startupme.orbits.proto.v1.Send
 import me.startupme.orbits.proto.v1.ServerFrame
 import java.net.URLEncoder
+import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -68,8 +73,10 @@ class SearchTest {
 
     private fun text(t: String) = Plain.newBuilder().setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText(t)))
 
-    private suspend fun ApplicationTestBuilder.search(who: AuthResult, query: String, extra: String = "") =
-        rest(HttpMethod.Get, "/v1/search?query=${URLEncoder.encode(query, Charsets.UTF_8)}$extra", who.token).parse(SearchResults.newBuilder()).build()
+    private suspend fun ApplicationTestBuilder.search(who: AuthResult, query: String, extra: String = ""): SearchResults {
+        currentServices!!.search.catchUp()
+        return rest(HttpMethod.Get, "/v1/search?query=${URLEncoder.encode(query, Charsets.UTF_8)}$extra", who.token).parse(SearchResults.newBuilder()).build()
+    }
 
     private suspend fun ApplicationTestBuilder.texts(who: AuthResult, query: String) = search(who, query).hitsList.map { it.content.text }
 
@@ -77,6 +84,40 @@ class SearchTest {
         .setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id).addAllMemberIds(members.toList())
             .apply { if (members.isEmpty()) setKind(Conversation.Kind.CHANNEL).setName("notes-${ids.incrementAndGet()}") else setKind(Conversation.Kind.GROUP) }))
         .conversations.getConversations(0).id
+
+    @Test
+    fun `send commits while the index is locked and the worker catches up after release`() = orbitsTest {
+        val t = team("alice")
+        val alice = t["alice"]
+        val id = channel(t, alice)
+        val seq = DriverManager.getConnection(System.getenv("ORBITS_TEST_DB_URL"), "orbits", "orbits").use { lock ->
+            lock.autoCommit = false
+            lock.createStatement().use { it.execute("lock table search_docs in access exclusive mode") }
+            try {
+                withContext(Dispatchers.IO) {
+                    withTimeout(5000) {
+                        assertTrue(send(alice, id, text("first")) > 0)
+                        lock.createStatement().use { stmt ->
+                            while (!stmt.executeQuery("select exists(select 1 from pg_locks where relation='search_docs'::regclass and not granted)").use { it.next(); it.getBoolean(1) }) delay(20)
+                        }
+                        send(alice, id, text("asynchronous"))
+                    }
+                }
+            } finally {
+                lock.rollback()
+            }
+        }
+        assertTrue(seq > 0)
+        val search = currentServices!!.search
+        val me = Principal(alice.user, alice.deviceId)
+        withContext(Dispatchers.IO) {
+            withTimeout(5000) {
+                while (search.search(me, Search.Query("asynchronous")).hitsCount != 1) delay(20)
+            }
+        }
+        send(alice, id, Plain.newBuilder().setDelete(MessageDeleted.newBuilder().setTargetSeq(seq)))
+        assertEquals(0, search.search(me, Search.Query("asynchronous")).hitsCount)
+    }
 
     @Test
     fun `finds Korean inside words and English by prefix, only where the caller is`() = orbitsTest {

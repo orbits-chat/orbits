@@ -33,6 +33,10 @@ object Metrics {
 
     fun count(name: String, vararg tags: String) = Counter.builder(name).tags(*tags).register(registry).increment()
 
+    fun appendTime(stage: String, start: Long, end: Long = System.nanoTime()) {
+        registry.timer("orbits_append", "stage", stage).record(end - start, java.util.concurrent.TimeUnit.NANOSECONDS)
+    }
+
     fun connections(hub: Hub) {
         Gauge.builder("orbits_connections", hub) { it.connectionCount().toDouble() }.description("open WebSockets").register(registry)
     }
