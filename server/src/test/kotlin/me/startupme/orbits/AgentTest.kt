@@ -61,6 +61,33 @@ class AgentTest {
         assertEquals(200, rest(Delete, "$base/agents/$uid", admin).status.value)
     }
 
+    @Test fun `REST tools have fixed endpoints, distinct names and sealed credentials that are cleared on revocation`() = orbitsTest {
+        val t = team("alice", "bob")
+        val admin = t["alice"].token
+        val (id, token) = register(t)
+        val path = "/v1/workspaces/${t.workspace.id}"
+        val tool = AgentRestTool.newBuilder().setName("lookup").setDescription("Look up an issue")
+            .setUrl("https://tools.example.test/issue").addQuery("issue_id").setApiKeyHeader(true).setKey(ByteString.copyFrom(ByteArray(384)))
+        fun request(r: AgentRestTool.Builder) = spec(id).addRestTools(r)
+        suspend fun rejected(r: AgentSpec.Builder) = assertEquals(400, rest(Post, "$path/agents", admin, r.build()).status.value)
+        for (url in listOf("", "file:///etc/hosts", "https://u:p@example.test", "https://example.test/?key=x", "https://example.test/#x"))
+            rejected(request(tool.clone().setUrl(url)))
+        rejected(request(tool.clone().setKey(ByteString.copyFromUtf8("plaintext"))))
+        rejected(request(tool.clone().setName("load_skill")))
+        rejected(request(tool.clone().addQuery("issue_id")))
+        rejected(request(tool.clone().addQuery("a&b")))
+        rejected(request(tool).addRestTools(tool))
+        rejected(request(tool).setMcpUrl("https://tools.example.test/mcp").addTools("lookup"))
+        assertEquals(403, rest(Post, "$path/agents", t["bob"].token, request(tool).build()).status.value)
+        val saved = rest(Post, "$path/agents", admin, request(tool).build()).parse(WorkspaceAgent.newBuilder())
+        assertEquals(tool.build(), saved.spec.restToolsList.single())
+        assertEquals(saved.spec, rest(Post, syncPath, token).parse(AgentRoster.newBuilder()).agentsList.single().spec)
+        assertEquals(200, rest(Delete, "$path/agent-runners/$id", admin).status.value)
+        val revoked = rest(Get, "$path/agents", admin).parse(AgentRoster.newBuilder()).agentsList.single().spec
+        assertTrue(revoked.paused)
+        assertEquals(tool.clearKey().build(), revoked.restToolsList.single())
+    }
+
     @Test fun `only one response per trigger and only one mutually authorized handoff`() = orbitsTest {
         val t = team("alice")
         val (id, token) = register(t)

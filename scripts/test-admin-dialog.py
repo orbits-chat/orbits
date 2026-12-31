@@ -30,7 +30,14 @@ with sync_playwright() as pw:
     page = browser.new_page(locale='en-US', viewport={'width': 390, 'height': 640})
     page.route('**/*', serve)
     page.add_init_script("localStorage.setItem('token', 'test')")
-    page.goto('http://orbits.test/admin/index.html#/ws/1/agents')
+    page.goto('https://orbits.test/admin/index.html#/ws/1/agents')
+    responses['/v1/workspaces/1/agents']['runners'][0]['publicKey'] = page.evaluate('''async () => {
+        const pair = await crypto.subtle.generateKey({name:'RSA-OAEP', modulusLength:3072,
+          publicExponent:new Uint8Array([1,0,1]), hash:'SHA-256'}, false, ['encrypt','decrypt']);
+        window.testPrivate = pair.privateKey;
+        return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey))));
+    }''')
+    page.get_by_role('button', name='Refresh').click()
     page.get_by_role('button', name='New agent').click()
     form = page.get_by_role('dialog', name='New agent')
     alert = page.get_by_role('alertdialog', name='Error')
@@ -70,9 +77,29 @@ with sync_playwright() as pw:
     form.get_by_label('Minutes of silence').fill('120')
     form.get_by_label('Message instructions').last.fill('Check back')
     form.get_by_label('Follow-up enabled').uncheck()
+    form.get_by_text('REST API tools').click()
+    form.get_by_role('button', name='Add REST tool').click()
+    form.get_by_label('Tool name', exact=True).fill('lookup')
+    form.get_by_label('Description', exact=True).fill('Find issue')
+    form.get_by_label('GET endpoint').fill('https://api.example.test/issue?key=fixture')
+    save.click()
+    expect(alert).to_contain_text('without credentials, query or fragment')
+    page.keyboard.press('Escape')
+    form.get_by_label('GET endpoint').fill('https://api.example.test/issue')
+    form.get_by_label('Required query parameters').fill('project, id')
+    form.get_by_label('Authentication header').select_option('key')
+    form.get_by_label('REST API token').fill('rest-browser-fixture')
     with page.expect_request(lambda r: r.method == 'POST') as request:
         save.click()
     body = request.value.post_data_json
+    assert 'rest-browser-fixture' not in request.value.post_data
+    tool, = body['restTools']
+    assert tool['query'] == ['project', 'id'] and tool['apiKeyHeader'] and tool['name'] == 'lookup'
+    assert page.evaluate('''async key => {
+        const label = new TextEncoder().encode('orbits-agent-v1:rest:lookup:key:helper:https://api.example.test/issue');
+        const body = await crypto.subtle.decrypt({name:'RSA-OAEP', label}, window.testPrivate, Uint8Array.from(atob(key), c => c.charCodeAt(0)));
+        return new TextDecoder().decode(body) === 'rest-browser-fixture';
+    }''', tool['key'])
     assert body['replyInChannel'] and body['replyIntervalSeconds'] == 45
     assert body['proactiveChannelIds'] == ['7'] and body['proactiveIntervalMinutes'] == 15
     dm, follow = body['schedules']

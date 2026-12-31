@@ -71,6 +71,17 @@ message AgentSpec {
   int32 proactive_interval_minutes = 19; // 0 disables unmentioned turns, otherwise 1–1440 per channel
   repeated AgentSchedule schedules = 20;
   int32 reply_interval_seconds = 21; // minimum gap between main-timeline mention replies per conversation; 0 = every mention
+  repeated AgentRestTool rest_tools = 22;
+}
+
+// Read-only JSON GET. The runner must independently approve the endpoint and query names.
+message AgentRestTool {
+  string name = 1;
+  string description = 2;
+  string url = 3; // fixed URL, no credentials, query or fragment
+  repeated string query = 4; // required string arguments; values are URL-encoded by the runner
+  bytes key = 5; // sealed for this runner, agent, tool name, header and URL
+  bool api_key_header = 6; // X-API-Key instead of Authorization: Bearer
 }
 
 // Pick a channel or a workspace member. The server pins the handle to a user ID on save.

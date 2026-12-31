@@ -743,26 +743,52 @@ function editAgent(url, runners, channels, agent) {
     h('input', { type: 'checkbox', value: c.id, checked: s.channelIds?.includes(c.id) }), ` #${c.name}`)));
   all.onchange = () => { choices.hidden = all.checked; };
   const input = (title, control, hint) => { control.setAttribute('aria-label', title); return field(title, control, hint); };
-  function endpoint(kind, title, tokenLabel) {
-    const old = s[kind + 'Key'];
-    const address = h('input', { type: 'url', value: s[kind + 'Url'] || '', placeholder: 'https://…' });
+  const restPurpose = tool => `rest:${tool.name}:${tool.apiKeyHeader ? 'key' : 'bearer'}`;
+  function endpoint(kind, title, tokenLabel, tool) {
+    const old = tool ? tool.key : s[kind + 'Key'];
+    const original = tool ? tool.url : s[kind + 'Url'];
+    const address = h('input', { type: 'url', value: original || '', required: !!tool, maxLength: 2048, placeholder: 'https://…' });
     const secret = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 318 });
     const clear = h('input', { type: 'checkbox' });
     return {
       fields: h('div', { class: 'row agent-endpoint' }, input(title, address),
         input(tokenLabel, secret, old ? h('label', {}, clear, ' ', t('Clear saved token'), ' · ', t('Leave blank to keep the saved token.')) : t('Optional. Encrypted for the runner.'))),
-      async read() {
+      async read(purpose = kind) {
         const dest = address.value.trim();
-        const changed = s.runnerId !== runner.value || dest !== s[kind + 'Url'];
-        if (old && changed && !clear.checked && !secret.value) throw new Error(t('Replace or clear saved tokens after changing a runner or endpoint.'));
-        const key = secret.value ? await sealCredential(runners.find(r => r.id === runner.value), kind, handle.value, dest, secret.value) : clear.checked ? undefined : old;
-        return { [kind + 'Url']: dest, [kind + 'Key']: key };
+        if (dest) {
+          const url = new URL(dest);
+          if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(dest))
+            throw new Error(t('Enter an HTTP(S) URL without credentials, query or fragment.'));
+        }
+        const changed = s.runnerId !== runner.value || dest !== original || (tool && purpose !== restPurpose(tool));
+        if (old && changed && !clear.checked && !secret.value) throw new Error(t('Replace or clear saved tokens after changing a runner, endpoint, tool name or header.'));
+        const key = secret.value ? await sealCredential(runners.find(r => r.id === runner.value), purpose, handle.value, dest, secret.value) : clear.checked ? undefined : old;
+        return tool ? { url: dest, key } : { [kind + 'Url']: dest, [kind + 'Key']: key };
       },
     };
   }
   const automation = agentAutomation(s, channels, input);
   const provider = endpoint('model', t('Model base URL'), t('Model API token'));
   const mcp = endpoint('mcp', t('MCP endpoint'), t('MCP token'));
+  const rest = h('div', {});
+  function addRest(tool = {}) {
+    const name = h('input', { required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', value: tool.name || '', placeholder: 'lookup_issue' });
+    const description = h('input', { required: true, maxLength: 512, value: tool.description || '' });
+    const query = h('input', { value: (tool.query || []).join(', '), placeholder: 'project, issue_id' });
+    const header = h('select', {}, h('option', { value: 'bearer' }, 'Authorization: Bearer'),
+      h('option', { value: 'key', selected: tool.apiKeyHeader }, 'X-API-Key'));
+    const api = endpoint('rest', t('GET endpoint'), t('REST API token'), tool);
+    const row = h('div', { class: 'agent-schedule' },
+      h('div', { class: 'row' }, input(t('Tool name'), name), input(t('Description'), description)), api.fields,
+      h('div', { class: 'row' }, input(t('Required query parameters'), query), input(t('Authentication header'), header)),
+      h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete')));
+    row.read = async () => {
+      const definition = { name: name.value, description: description.value.trim(), query: list(query), apiKeyHeader: header.value === 'key' };
+      return { ...definition, ...await api.read(restPurpose(definition)) };
+    };
+    rest.append(row);
+  }
+  for (const tool of s.restTools || []) addRest(tool);
   const skills = h('div', {});
   function addSkill(name = '', text = '') {
     const title = h('input', { value: name, required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', placeholder: 'code-review', 'aria-label': t('Skill name') });
@@ -793,7 +819,10 @@ function editAgent(url, runners, channels, agent) {
       automation.fields, input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
       h('details', { class: 'agent-options', open: !!s.skills }, h('summary', {}, t('Markdown skills')), skills,
         h('button', { type: 'button', class: 'btn sm', onclick: () => addSkill() }, t('Add skill'))),
-      h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools))],
+      h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools)),
+      h('details', { class: 'agent-options', open: !!rest.children.length }, h('summary', {}, t('REST API tools')),
+        h('p', { class: 'muted small' }, t('Up to 8 read-only JSON tools. Match the URL and comma-separated query names approved by the runner. Keep secrets out of URLs. Results go to the model.')),
+        rest, h('button', { type: 'button', class: 'btn sm', onclick: () => addRest() }, t('Add REST tool')))],
     onSubmit: async () => {
       const entries = [...skills.children].map(row => row.read());
       const files = Object.fromEntries(entries);
@@ -801,7 +830,8 @@ function editAgent(url, runners, channels, agent) {
       const channelIds = all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value);
       const body = { handle: handle.value, displayName: display.value, runnerId: runner.value, model: model.value.trim(), systemPrompt: prompt.value,
         ...automation.read(all.checked ? null : channelIds, dms.checked), ...await provider.read(), ...await mcp.read(),
-        skills: files, tools: list(tools), peers: list(peers), allowDms: dms.checked, allChannels: all.checked, channelIds, paused: !!s.paused };
+        restTools: await Promise.all([...rest.children].map(row => row.read())), skills: files, tools: list(tools), peers: list(peers),
+        allowDms: dms.checked, allChannels: all.checked, channelIds, paused: !!s.paused };
       return api(agent ? 'PUT' : 'POST', agent ? `${url}/${agent.user.id}` : url, body);
     } });
 }

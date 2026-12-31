@@ -120,7 +120,8 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         admin(dsl, p, workspace, true)
         val runner = dsl.selectFrom(R).where(R.ID.eq(id), R.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("runner not found")
         for (agent in dsl.selectFrom(A).where(A.RUNNER_ID.eq(id)).fetch()) {
-            agent.spec = AgentSpec.parseFrom(agent.spec).toBuilder().clearRunnerId().clearMcpKey().clearModelKey().setPaused(true).build().toByteArray()
+            agent.spec = AgentSpec.parseFrom(agent.spec).toBuilder().clearRunnerId().clearMcpKey().clearModelKey()
+                .apply { restToolsBuilderList.forEach { it.clearKey() } }.setPaused(true).build().toByteArray()
             agent.revision += 1L
             agent.store()
             afterCommit { hub.disconnectAgent(agent.userId) }
@@ -137,7 +138,17 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         if (spec.skillsCount > 32 || spec.skillsMap.any { !name.matches(it.key) || it.value.isBlank() }) throw invalid("invalid skill")
         if (spec.toolsCount > 32 || spec.toolsList.any { !name.matches(it) || it == "load_skill" } ||
             spec.mcpUrl.isEmpty() != (spec.toolsCount == 0)) throw invalid("MCP needs a URL and explicit tool names")
-        for ((url, key) in listOf(spec.modelUrl to spec.modelKey, spec.mcpUrl to spec.mcpKey)) {
+        if (spec.restToolsCount > 8) throw invalid("at most 8 REST tools per agent")
+        val used = spec.toolsList.toMutableSet().apply { add("load_skill"); add("web_search") }
+        val parameter = Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}")
+        for (tool in spec.restToolsList) {
+            if (!name.matches(tool.name) || !used.add(tool.name) || tool.description.isBlank() || tool.description.length > 512 || tool.url.isBlank())
+                throw invalid("REST tools need unique function names, descriptions and URLs")
+            if (tool.queryCount > 8 || tool.queryList.distinct().size != tool.queryCount || tool.queryList.any { !parameter.matches(it) })
+                throw invalid("expected up to 8 unique REST query parameter names")
+        }
+        val endpoints = listOf(spec.modelUrl to spec.modelKey, spec.mcpUrl to spec.mcpKey) + spec.restToolsList.map { it.url to it.key }
+        for ((url, key) in endpoints) {
             if (!key.isEmpty && (key.size() != 384 || url.isEmpty())) throw invalid("expected sealed credential and endpoint")
             if (url.isEmpty()) continue
             val uri = runCatching { URI(url) }.getOrNull() ?: throw invalid("invalid endpoint")
