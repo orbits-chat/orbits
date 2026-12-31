@@ -11,6 +11,7 @@ import me.startupme.orbits.db.Tables.CONVERSATIONS as C
 import me.startupme.orbits.db.Tables.DEVICES
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.SERVER_POLICY
+import me.startupme.orbits.db.Tables.USER_BLOCKS as B
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.Tables.WORKSPACE_AGENTS as A
@@ -20,6 +21,7 @@ import me.startupme.orbits.proto.v1.AgentRoster
 import me.startupme.orbits.proto.v1.AgentRunner
 import me.startupme.orbits.proto.v1.AgentSpec
 import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.Members
 import me.startupme.orbits.proto.v1.PairRunner
 import me.startupme.orbits.proto.v1.RunnerCredential
 import me.startupme.orbits.proto.v1.RunnerInvite
@@ -67,6 +69,22 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         admin(dsl, p, workspace)
         AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(roster(dsl, workspace))
             .addAllRunners(dsl.selectFrom(R).where(R.WORKSPACE_ID.eq(workspace)).orderBy(R.ID).fetch { it.toProto() }).build()
+    }
+
+    /** Member directory only: never send runner settings, prompts or sealed keys to a chat client. */
+    suspend fun chats(p: Principal, workspace: Long): Members = db.tx { dsl ->
+        requireWorkspaceMember(dsl, workspace, p.userId)
+        if (agentsDisabled(dsl)) return@tx Members.getDefaultInstance()
+        val ids = dsl.select(A.USER_ID, A.SPEC).from(A).where(A.WORKSPACE_ID.eq(workspace), A.RUNNER_ID.isNotNull)
+            .andNotExists(dsl.selectOne().from(B).where(B.BLOCKER_ID.eq(p.userId).and(B.BLOCKED_ID.eq(A.USER_ID))
+                .or(B.BLOCKED_ID.eq(p.userId).and(B.BLOCKER_ID.eq(A.USER_ID)))))
+            .fetch().mapNotNull { row ->
+                val spec = AgentSpec.parseFrom(row[A.SPEC])
+                row[A.USER_ID].takeIf { spec.allowDms && !spec.paused }
+            }
+        if (ids.isEmpty()) return@tx Members.getDefaultInstance()
+        val active = USERS.ID.`in`(ids).and(USERS.IS_AGENT.isTrue).and(USERS.SUSPENDED_AT.isNull).and(USERS.DELETED_AT.isNull)
+        Members.newBuilder().addAllMembers(memberRows(dsl, workspace, false, active, 0L, ids.size)).build()
     }
 
     suspend fun invite(p: Principal, workspace: Long, name: String): RunnerInvite = db.tx { dsl ->
