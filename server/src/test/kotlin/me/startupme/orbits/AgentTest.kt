@@ -61,6 +61,38 @@ class AgentTest {
         assertEquals(200, rest(Delete, "$base/agents/$uid", admin).status.value)
     }
 
+    @Test fun `members discover only eligible agent chats and reopen the same plaintext DM`() = orbitsTest {
+        val t = team("alice", "bob")
+        val base = "/v1/workspaces/${t.workspace.id}"
+        val admin = t["alice"].token
+        val member = t["bob"].token
+        val (id, _) = register(t)
+        val path = "$base/agent-chats"
+        suspend fun directory() = rest(Get, path, member).parse(Members.newBuilder()).membersList
+        assertEquals(401, rest(Get, path).status.value)
+        assertTrue(directory().isEmpty())
+        val request = spec(id).setSystemPrompt("not for members").build()
+        val agent = rest(Post, "$base/agents", admin, request).parse(WorkspaceAgent.newBuilder()).user
+        rest(Post, "$base/agents", admin, spec(id).setHandle("paused").setPaused(true).build()).parse(WorkspaceAgent.newBuilder())
+        rest(Post, "$base/agents", admin, spec(id).setHandle("channels").setAllowDms(false).build()).parse(WorkspaceAgent.newBuilder())
+        assertEquals(agent, directory().single().user)
+        assertEquals(403, rest(Get, "$base/agents", member).status.value)
+        val (bob, _) = connect(member)
+        val dm = CreateConversation.newBuilder().setKind(Conversation.Kind.DM).setWorkspaceId(t.workspace.id).addMemberIds(agent.id)
+        suspend fun open() = bob.request(ClientFrame.newBuilder().setCreateConversation(dm))
+        val first = open().conversations.conversationsList.single()
+        assertFalse(first.e2Ee)
+        assertEquals(setOf(t["bob"].user.id, agent.id), first.memberIdsList.toSet())
+        assertEquals(first.id, open().conversations.conversationsList.single().id)
+        rest(Put, policy, admin, ServerPolicy.newBuilder().setPublicServer(true).build()).parse(ServerPolicy.newBuilder())
+        assertEquals(200, rest(Put, "/v1/me/blocks/${agent.id}", member).status.value)
+        assertTrue(directory().isEmpty())
+        assertEquals(Code.FORBIDDEN, open().error.code)
+        bob.close()
+        assertEquals(200, rest(Delete, "$base/members/${t["bob"].user.id}", admin).status.value)
+        assertEquals(404, rest(Get, path, member).status.value)
+    }
+
     @Test fun `built-in tools preserve explicit denial and reject unknown or conflicting names`() = orbitsTest {
         val t = team("alice")
         val (id, token) = register(t)
@@ -326,6 +358,7 @@ class AgentTest {
         assertEquals(1008, active.closeReason()?.code?.toInt())
         assertTrue(rest(Put, policy, alice, ServerPolicy.newBuilder().setPublicServer(true).build()).parse(ServerPolicy.newBuilder()).agentsDisabled)
         assertTrue(rest(Post, syncPath, token).parse(AgentRoster.newBuilder()).disabled)
+        assertEquals(0, rest(Get, "/v1/workspaces/$ws/agent-chats", alice).parse(Members.newBuilder()).membersCount)
         assertEquals(Code.UNAUTHENTICATED, connect(token, true, uid, tightened.revision).second.error.code)
         a.close()
     }

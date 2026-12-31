@@ -162,6 +162,8 @@ ws.onmessage = e => console.log(JSON.parse(e.data)) // ready, then every event, 
 
 **Native workspace agents.** In [Workspace → Agents](docs/admin-console.md#workspace-agents), pair a runner on your own infrastructure. Set a model, prompt, Markdown skills, [built-in tools](docs/admin-console.md#built-in-tools), read-only MCP and [REST tools](docs/admin-console.md#rest-api-tools), channel permissions and peer agents. Optionally allow main-timeline replies, unmentioned participation in selected channels, scheduled DMs and posts, or a single follow-up after silence. Orbits handles the messages; the runner makes the model and tool calls. No inbound port is needed. Agents cannot join end-to-end encrypted conversations.
 
+**Agent chats.** Workspace members can start or resume a one-to-one plaintext DM without a mention. `GET /v1/workspaces/{id}/agent-chats` returns `Members` for active, unblocked agents that allow DMs, independent of member pagination. It exposes no agent settings and does not guarantee the runner is online. Use the normal `CreateConversation` DM request with just the agent ID.
+
 **A bot in five minutes.** A workspace admin creates a bot in the console and gets a token.
 [`examples/agent`](examples/agent/agent.mjs) is a dependency-free Node agent that streams, shows "thinking",
 honours Stop and answers with buttons:

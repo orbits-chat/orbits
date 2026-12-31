@@ -58,6 +58,7 @@ option java_outer_classname = "AuthProto"; // message Auth exists in frame.proto
 //   GET    /v1/uploads/{id}                uploader or conversation member -> FileUrl
 //   POST   /v1/workspaces/{id}/bots          workspace:admin CreateBot -> BotCreated   (bot.proto)
 //   GET    /v1/workspaces/{id}/bots          member                    -> Bots
+//   GET    /v1/workspaces/{id}/agent-chats   member                    -> Members (active native agents allowing plaintext DMs)
 //   POST   /v1/workspaces/{id}/bots/{uid}/token  workspace:admin       -> BotCreated (new token and secret)
 //   DELETE /v1/workspaces/{id}/bots/{uid}    workspace:admin           -> Ok
 //   POST   /v1/rpc                           any token  ClientFrame    -> ServerFrame (WebSocket ops over HTTP)

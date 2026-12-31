@@ -246,6 +246,7 @@ fun Route.restRoutes(s: Services) {
         call.manage("workspace.member.scopes", SetScopes.newBuilder()) { p, body -> ws.setScopes(p, call.id("id"), call.id("uid"), body.build()); ok }
     }
 
+    get("/v1/workspaces/{id}/agent-chats") { call.rpc { s.agents.chats(call.principal(auth), call.id("id")) } }
     get("/v1/workspaces/{id}/agents") {
         call.response.header(HttpHeaders.CacheControl, "no-store")
         call.manage("workspace.agent.list") { s.agents.list(it, call.id("id")) }
