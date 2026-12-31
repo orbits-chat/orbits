@@ -8,7 +8,7 @@ resources = Path(__file__).resolve().parents[1] / 'server/src/main/resources'
 responses = {
     '/v1/me': {'user': {'id': '1', 'handle': 'owner'}},
     '/v1/workspaces': {'workspaces': [{'id': '1', 'name': 'Test', 'scopes': ['workspace:admin']}]},
-    '/v1/workspaces/1/agents': {'runners': [{'id': '2', 'name': 'Local', 'publicKey': 'paired'}]},
+    '/v1/workspaces/1/agents': {'runners': []},
     '/v1/workspaces/1/default-channels': {'channels': [{'id': '7', 'name': 'general'}]},
 }
 
@@ -16,6 +16,10 @@ responses = {
 def serve(route):
     path = urlsplit(route.request.url).path
     if route.request.method == 'POST':
+        if path == '/v1/workspaces/1/agent-runners':
+            runner = {'id': '2', 'name': route.request.post_data_json['name']}
+            responses['/v1/workspaces/1/agents']['runners'].append(runner)
+            return route.fulfill(json={'runner': runner, 'code': 'one-time-fixture'})
         return route.fulfill(status=400, json={'message': 'handle is taken'})
     if path in responses:
         return route.fulfill(json=responses[path])
@@ -31,6 +35,24 @@ with sync_playwright() as pw:
     page.route('**/*', serve)
     page.add_init_script("localStorage.setItem('token', 'test')")
     page.goto('https://orbits.test/admin/index.html#/ws/1/agents')
+    guide = page.locator('.runner-guide')
+    env = guide.locator('.code').filter(has_text='RUNNER_MODE=paired')
+    expect(env).to_be_visible()
+    page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    env.get_by_role('button', name='Copy').click()
+    copied = page.evaluate('navigator.clipboard.readText()').splitlines()
+    assert 'ORBITS_URL=https://orbits.test' in copied and 'RUNNER_CODE_FILE=/config/runner.code' in copied
+    assert 'LLM_API_KEY_FILE=/config/model.token' in copied
+    assert guide.evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.get_by_role('button', name='Add runner').click()
+    page.get_by_label('Runner', exact=True).fill('Local')
+    page.get_by_role('button', name='Create').click()
+    secret = page.get_by_role('dialog', name='Local')
+    expect(secret).to_contain_text('config/runner.code')
+    expect(secret).to_contain_text('one-time-fixture')
+    secret.get_by_role('button', name='Done').click()
+    expect(page.get_by_text('Pairing', exact=True)).to_be_visible()
+    expect(page.locator('body')).not_to_contain_text('one-time-fixture')
     responses['/v1/workspaces/1/agents']['runners'][0]['publicKey'] = page.evaluate('''async () => {
         const pair = await crypto.subtle.generateKey({name:'RSA-OAEP', modulusLength:3072,
           publicExponent:new Uint8Array([1,0,1]), hash:'SHA-256'}, false, ['encrypt','decrypt']);
@@ -38,6 +60,8 @@ with sync_playwright() as pw:
         return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey))));
     }''')
     page.get_by_role('button', name='Refresh').click()
+    expect(page.get_by_role('button', name='New agent')).to_be_enabled()
+    expect(env).to_be_visible()
     page.get_by_role('button', name='New agent').click()
     form = page.get_by_role('dialog', name='New agent')
     alert = page.get_by_role('alertdialog', name='Error')
@@ -115,4 +139,7 @@ with sync_playwright() as pw:
     page.keyboard.press('Escape')
     expect(form.get_by_role('textbox', name='Member handle without @')).to_have_value('alex')
     assert form.locator('.dialog-main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.reload()
+    expect(guide.locator('summary').first).to_be_visible()
+    expect(env).to_be_hidden()
     browser.close()

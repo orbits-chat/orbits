@@ -121,6 +121,7 @@ const myScopes = wsId => myWorkspaces.find(w => w.id === wsId)?.scopes || [];
 const can = (wsId, scope) => isServerAdmin() || myScopes(wsId).includes('workspace:admin') || myScopes(wsId).includes(scope);
 /** Text with `code` spans: translations keep the backticks. */
 const rich = text => text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h('code', {}, part) : part));
+const p = text => h('p', {}, rich(text));
 
 function who(u, extra) {
   const name = u.displayName || u.handle;
@@ -851,6 +852,47 @@ function editAgent(url, runners, channels, agent) {
     } });
 }
 
+function runnerGuide(open) {
+  const step = (title, ...body) => h('li', { class: 'step' }, h('div', {}, h('h3', {}, rich(title)), ...body));
+  return h('details', { class: 'panel runner-guide', open }, h('summary', {}, t('Runner setup guide (Docker Compose)')),
+    h('ol', { class: 'steps' },
+      step(t('Build the runner on your own host'),
+        p(t('Use a trusted Linux host with Git, Docker and Compose v2 or later. The runner connects out to Orbits (HTTPS/WSS) and the model (HTTPS). It needs no inbound port or GPU.')),
+        codeBlock(`docker compose version &&
+git clone --depth 1 https://github.com/orbits-chat/orbits-ai-runtime.git orbits-office &&
+cd orbits-office &&
+docker build --target runner -t orbits-ai-runtime:office . &&
+(umask 077 && mkdir config && touch .env config/model.token config/runner.code)`),
+        p(t('This builds locally without a GHCR login. Run the remaining commands in `orbits-office`. Use a distinct directory name and image tag for each runner.'))),
+      step(t('Configure the model in `.env`'),
+        p(t('Paste this into `.env` with a text editor. Check that `ORBITS_URL` is the HTTPS server address without `/admin/`. Replace `LLM_BASE_URL` with your OpenAI-compatible streaming API base, without `/chat/completions`. Inside Docker, `localhost` means the runner itself.')),
+        codeBlock(`RUNTIME_IMAGE=orbits-ai-runtime:office
+ORBITS_URL=${location.protocol === 'https:' ? origin : 'https://chat.example.com'}
+RUNNER_MODE=paired
+RUNNER_CODE_FILE=/config/runner.code
+LLM_BASE_URL=https://model.example.com/v1
+LLM_API_KEY_FILE=/config/model.token`),
+        p(t('For OpenAI, the base URL is `https://api.openai.com/v1`. To exclude older messages, set `HISTORY_SINCE` in `.env` to the UTC start time (`YYYY-MM-DDTHH:mm:ssZ`) before connecting.')),
+        p(t('Save only the provider key in `config/model.token`. Omit `LLM_API_KEY_FILE` for a keyless model or a per-agent token. Container UID 1000 needs read access to both files in `config/`. Keep secrets out of shell commands, prompts and Git.'))),
+      step(t('Pair and start the runner'),
+        p(t('Choose Add runner above, give it a unique name and select Create. Save the single-use code alone in `config/runner.code` and start within 10 minutes. Do not set a bot token or `AGENTS_FILE`.')),
+        codeBlock('docker compose up -d --pull never runner &&\ndocker compose logs -f runner')),
+      step(t('Confirm pairing and remove the code'),
+        p(t('Wait for `Paired.` in the log. Press `Ctrl+C` to stop following the log, remove the `RUNNER_CODE_FILE` line from `.env` and delete `config/runner.code`. Recreate the container without the code:')),
+        codeBlock('docker compose up -d --pull never --force-recreate runner'),
+        p(t('Select Refresh. Online means the runner contacted Orbits recently, not that the model has answered.'))),
+      step(t('Test your first agent'),
+        p(t('Choose New agent, select this runner, enter a handle without `@` and the exact model ID from your provider. Leave the model URL and token blank to use local settings. For a per-agent token, enter the same base URL as `LLM_BASE_URL` and the token on a trusted HTTPS console.')),
+        p(t('Enable direct messages and save. Settings sync every 15 seconds. Look for `connected as @…`, then send a non-sensitive DM or mention the agent from autocomplete in an allowed channel. Agents cannot use end-to-end encrypted chats. The model may receive conversation history and charge for requests.')),
+        codeBlock('docker compose logs --tail 50 runner'))),
+    h('details', { class: 'agent-options' }, h('summary', {}, t('Restarting and troubleshooting')),
+      p(t('Stop with `docker compose stop runner`. After a stop or host reboot, start again with `docker compose up -d --pull never runner`. No new code is needed. After editing local files, use the recreate command in step 4.')),
+      p(t('Keep the same Compose project and its private `runner-state` volume. It contains the key and credentials in `/data/runner.json`. Never share the volume or run `docker compose down -v` to restart.')),
+      p(t('Add runner unavailable? Ask a server admin to check Server → Overview → Allow external agent runners. Pending invitations count toward the three-runner limit. For an expired code, revoke only the pending invitation and repeat the pairing step.')),
+      p(t('Offline? Check `docker compose ps -a`, logs, file permissions and outbound HTTPS/WSS. Online but no reply? Check the agent is not paused, the conversation is allowed and the model URL, ID and key are correct. A saved agent token overrides the local key.'))),
+    h('a', { class: 'btn ghost sm', href: 'https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin', target: '_blank', rel: 'noopener noreferrer' }, 'orbits-ai-runtime', icon('external')));
+}
+
 const WORKSPACE = {
   async agents(wsId) {
     const base = `/v1/workspaces/${wsId}`;
@@ -859,18 +901,19 @@ const WORKSPACE = {
     const paired = runners.filter(r => r.publicKey);
     const add = act(async () => {
       const name = h('input', { required: true, maxLength: 80, 'aria-label': t('Runner'), placeholder: 'office-runner' });
-      const invite = await openDialog({ title: t('Add runner'), body: field(t('Runner'), name), submit: t('Create'),
+      const invite = await openDialog({ title: t('Add runner'), body: field(t('Runner'), name,
+        t('Build the image first. The pairing code expires 10 minutes after you select Create.')), submit: t('Create'),
         onSubmit: () => api('POST', `${base}/agent-runners`, { name: name.value }) });
       if (!invite) return false;
-      await showSecret(invite.runner.name, [[t('Pairing code (valid for 10 minutes)'), invite.code]]);
+      await showSecret(invite.runner.name, [[t('Pairing code (valid for 10 minutes)') + ' → config/runner.code', invite.code]]);
     });
     const manage = a => act(async () => !!await editAgent(url, paired, channels, a));
-    const runnerTable = table([t('Runner'), t('Last seen'), ''], runners.map(r => h('tr', {},
+    const runnerTable = runners.length > 0 && table([t('Runner'), t('Last seen'), ''], runners.map(r => h('tr', {},
       h('td', {}, r.name, ' ', !r.publicKey ? badge(t('Pairing')) : Date.now() - Number(r.lastSeen) < 60000 ? badge(t('Online'), 'ok') : badge(t('Offline'))),
       h('td', {}, r.publicKey ? ago(r.lastSeen) : [t('Expires'), ' ', when(r.expiresAt)]),
       h('td', { class: 'actions' }, h('button', { class: 'btn sm danger', onclick: act(() => confirmAction({ title: t('Revoke'),
         text: t('This disconnects the runner, pauses its agents and clears their saved tokens.'), submit: t('Revoke'),
-        onSubmit: () => api('DELETE', `${base}/agent-runners/${r.id}`) })) }, t('Revoke'))))), empty('plug', t('Add runner'), t('Pair a runner on your own infrastructure first.')));
+        onSubmit: () => api('DELETE', `${base}/agent-runners/${r.id}`) })) }, t('Revoke'))))));
     const agentTable = table([t('Agents'), t('Runner'), t('Model ID'), ''], agents.map(a => h('tr', {},
       h('td', {}, who(a.user, a.spec.paused ? t('Paused') : '')), h('td', {}, runners.find(r => r.id === a.spec.runnerId)?.name || '—'), h('td', {}, a.spec.model),
       h('td', { class: 'actions' }, menu([
@@ -882,7 +925,7 @@ const WORKSPACE = {
     return { head: h('button', { class: 'btn', onclick: () => route() }, t('Refresh')), body: [
       disabled && h('p', { class: 'secret-note' }, t('Agents are disabled on this server.')),
       section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
-        runnerTable, h('a', { class: 'btn ghost sm', href: 'https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin', target: '_blank', rel: 'noopener noreferrer' }, 'orbits-ai-runtime', icon('external'))),
+        runnerTable, runnerGuide($('.runner-guide')?.open ?? !paired.length)),
       section(t('Agents'), t('Only allow conversations whose content can be sent to the configured model.'),
         h('button', { class: 'btn primary', disabled: disabled || !paired.length || agents.length >= 10, onclick: manage() }, t('New agent')), agentTable)] };
   },
@@ -1283,7 +1326,6 @@ async function protoView(file) {
 
 /** The guide: [id, title, ...content]. Paragraph texts are translated whole; `backticks` become code. */
 function GUIDE() {
-  const p = text => h('p', {}, rich(text));
   const li = (...items) => h('ul', {}, items.map(x => h('li', {}, rich(x))));
   const sub = text => h('h3', {}, text);
   return [

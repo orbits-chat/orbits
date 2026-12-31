@@ -285,6 +285,13 @@ pre.proto .comment { color: #2f7a4f; }
 }
 .step h3 { font-size: 14.5px; font-weight: 600; margin: 3px 0 6px; }
 .step > div { min-width: 0; }
+.runner-guide { margin-top: 12px; padding: 0 16px; overflow-wrap: anywhere; }
+.runner-guide > summary { padding: 12px 0; cursor: pointer; color: var(--accent); font-weight: 600; }
+.runner-guide .steps { max-width: 760px; padding: 0; margin: 4px 0 20px; }
+.runner-guide .step > div > :last-child { margin-bottom: 0; }
+.runner-guide .code pre { white-space: pre-wrap; }
+.runner-guide .code pre::before { content: ""; float: right; width: 44px; height: 28px; } /* Wrap around the copy button. */
+.runner-guide > a { margin-bottom: 10px; }
 
 /* ---- menus, dialogs, toasts */
 .menu-wrap { position: relative; display: inline-block; }
@@ -361,6 +368,12 @@ dialog form, dialog > .dialog-body { display: flex; flex-direction: column; max-
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+@media (max-width: 600px) {
+  .runner-guide .step { display: block; }
+  .runner-guide .step::before { float: left; margin-right: 10px; }
+  .runner-guide .step h3 { min-height: 28px; }
+  .runner-guide .code pre { padding: 12px; font-size: 12px; }
 }
 @media (max-width: 960px) {
   #app { grid-template-columns: 1fr; }
