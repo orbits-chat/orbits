@@ -36,9 +36,11 @@ internal class AgentTurn(val start: StreamStart, val delegated: Boolean) {
     }
 
     companion object {
-        private fun current(dsl: DSLContext, p: Principal) {
-            if (agentsDisabled(dsl) || !dsl.fetchExists(A, A.USER_ID.eq(p.userId), A.REVISION.eq(p.agentRevision), A.RUNNER_ID.isNotNull))
-                throw forbidden("agent no longer active")
+        internal fun current(dsl: DSLContext, p: Principal): AgentSpec {
+            if (!p.user.isAgent || agentsDisabled(dsl)) throw forbidden("agent no longer active")
+            val bytes = dsl.select(A.SPEC).from(A).where(A.USER_ID.eq(p.userId), A.WORKSPACE_ID.eq(p.agentWorkspace),
+                A.REVISION.eq(p.agentRevision), A.RUNNER_ID.isNotNull).forUpdate().fetchOne(A.SPEC) ?: throw forbidden("agent no longer active")
+            return AgentSpec.parseFrom(bytes).also { if (it.paused) throw forbidden("agent paused") }
         }
 
         private fun peers(dsl: DSLContext, p: Principal, id: Long): Boolean {
@@ -51,11 +53,11 @@ internal class AgentTurn(val start: StreamStart, val delegated: Boolean) {
         }
 
         fun begin(dsl: DSLContext, p: Principal, r: StreamStart, dm: Boolean): AgentTurn {
-            current(dsl, p)
+            val spec = current(dsl, p)
             val event = dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(r.conversationId), EVENTS.SEQ.eq(r.triggerSeq))
                 .fetchOne(EVENTS.PAYLOAD)?.let(Event::parseFrom) ?: throw invalid("agent trigger not found")
             val m = event.plain.message
-            val root = if (m.threadRootSeq != 0L || dm) m.threadRootSeq else event.seq
+            val root = if (m.threadRootSeq != 0L || dm || spec.replyInChannel) m.threadRootSeq else event.seq
             if (!event.plain.hasMessage() || root != r.threadRootSeq || event.senderId == p.userId || now() - event.createdAt > 120_000)
                 throw forbidden("invalid agent trigger")
             val bot = dsl.fetchExists(USERS, USERS.ID.eq(event.senderId), USERS.IS_BOT.isTrue)
@@ -64,6 +66,8 @@ internal class AgentTurn(val start: StreamStart, val delegated: Boolean) {
             if (!dm && !mentioned && (m.content.mentionsCount > 0 || m.threadRootSeq == 0L || !dsl.fetchExists(EVENTS,
                     EVENTS.CONVERSATION_ID.eq(r.conversationId), EVENTS.THREAD_ROOT_SEQ.eq(root), EVENTS.SENDER_ID.eq(p.userId), EVENTS.SEQ.lt(event.seq))))
                 throw forbidden("agent was not addressed")
+            if (!dm && root == 0L && spec.replyIntervalSeconds > 0)
+                reserveActivity(dsl, p, "mention", r.conversationId, event.seq, spec.replyIntervalSeconds * 1000L)
             return AgentTurn(r, bot)
         }
     }
@@ -71,14 +75,15 @@ internal class AgentTurn(val start: StreamStart, val delegated: Boolean) {
 
 /** Shared by all runners on this core, independent of per-account limits. No pending queue. */
 internal class AgentBudget {
-    private data class Start(val workspace: Long, val user: Long, val turn: AgentTurn)
+    private data class Start(val workspace: Long, val user: Long, val start: StreamStart?, val at: Long)
     private val recent = ArrayDeque<Start>()
 
-    fun admit(p: Principal, turn: AgentTurn) {
-        while (recent.isNotEmpty() && recent.first().turn.expired()) recent.removeFirst()
-        if (recent.size >= 6000 || recent.count { it.workspace == p.agentWorkspace && now() - it.turn.started < 60_000 } >= 30) throw rateLimited()
-        if (recent.any { it.user == p.userId && it.turn.start.conversationId == turn.start.conversationId && it.turn.start.triggerSeq == turn.start.triggerSeq })
+    @Synchronized fun admit(p: Principal, turn: AgentTurn? = null) {
+        val at = now()
+        while (recent.isNotEmpty() && at - recent.first().at > 120_000) recent.removeFirst()
+        if (recent.size >= 6000 || recent.count { it.workspace == p.agentWorkspace && at - it.at < 60_000 } >= 30) throw rateLimited()
+        if (turn != null && recent.any { it.user == p.userId && it.start?.conversationId == turn.start.conversationId && it.start.triggerSeq == turn.start.triggerSeq })
             throw invalid("trigger already answered")
-        recent.addLast(Start(p.agentWorkspace, p.userId, turn))
+        recent.addLast(Start(p.agentWorkspace, p.userId, turn?.start, at))
     }
 }

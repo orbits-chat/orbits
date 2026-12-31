@@ -12,13 +12,14 @@ import java.util.concurrent.ConcurrentHashMap
  * Agent reply streaming (D8). Streams live in memory and belong to the WebSocket that started them; deltas are
  * relayed and never stored. StreamEnd turns the final text into an ordinary message.
  */
-class Streams(private val db: Db, private val hub: Hub, private val timeline: Timeline) {
+class Streams(private val db: Db, private val hub: Hub, private val timeline: Timeline, conversations: Conversations) {
     private class Live(val owner: Session, val members: List<Long>, val e2ee: Boolean, val dmPeer: Long?, val turn: AgentTurn?) {
         @Volatile var lastActivity = now()
         @Volatile var cancelled = false
     }
 
     private val budget = AgentBudget()
+    internal val actions = AgentActions(db, conversations, timeline, budget)
     private val live = ConcurrentHashMap<Pair<Long, Long>, Live>() // (conversation, stream) -> stream
 
     suspend fun start(s: Session, r: StreamStart) {

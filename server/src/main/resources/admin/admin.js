@@ -649,6 +649,83 @@ async function sealCredential(runner, purpose, handle, url, value) {
   return btoa(String.fromCharCode(...new Uint8Array(sealed)));
 }
 
+function agentAutomation(s, channels, input) {
+  const check = checked => h('input', { type: 'checkbox', checked });
+  const number = (value, min, max) => h('input', { type: 'number', required: true, value, min, max });
+  const toggle = (label, box, fields, control) => {
+    const update = () => { fields.hidden = control.disabled = !box.checked; };
+    box.onchange = update;
+    update();
+    return h('div', {}, h('label', { class: 'check' }, box, label), fields);
+  };
+  const main = check(s.replyInChannel);
+  const gap = number(s.replyIntervalSeconds || 0, 0, 86400);
+  const proactive = check(s.proactiveIntervalMinutes > 0);
+  const interval = number(s.proactiveIntervalMinutes || 30, 1, 1440);
+  const selected = h('div', { class: 'scope-list agent-channels' }, channels.map(c => h('label', {},
+    h('input', { type: 'checkbox', value: c.id, checked: s.proactiveChannelIds?.includes(c.id) }), ` #${c.name}`)));
+  const behavior = h('details', { class: 'agent-options', open: main.checked || proactive.checked },
+    h('summary', {}, t('Channel replies and participation')),
+    toggle(t('Reply in the main timeline instead of starting a thread'), main,
+      input(t('Minimum gap between mention replies (seconds)'), gap, t('0 answers every mention. Existing threads stay in their thread.')), gap),
+    toggle(t('Participate without a mention'), proactive, h('div', { class: 'field' },
+      input(t('Minimum interval per channel (minutes)'), interval,
+        t('The agent joins these channels and may send recent messages to the model even when it stays silent. Provider charges may apply.')), selected), interval));
+
+  const rows = h('div', {});
+  function addSchedule(rule = {}, follow = !!rule.afterSilenceMinutes) {
+    const enabled = check(!rule.paused);
+    const target = h('select', { required: true }, h('option', { value: '' }, '—'),
+      h('option', { value: 'dm', selected: !!rule.dmHandle }, t('Direct message')),
+      channels.map(c => h('option', { value: c.id, selected: c.id === rule.channelId }, `#${c.name}`)));
+    const recipient = h('input', { required: true, value: rule.dmHandle || '', pattern: '[a-z0-9_.\\-]{2,32}',
+      title: t('Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.') });
+    const recipientField = input(t('Member handle without @'), recipient);
+    target.onchange = () => { recipientField.hidden = recipient.disabled = target.value !== 'dm'; };
+    target.onchange();
+    const first = h('input', { type: 'datetime-local', required: true });
+    const original = Number(rule.startAt);
+    if (original) first.value = new Date(original - new Date(original).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const initial = first.value;
+    const minutes = follow ? number(rule.afterSilenceMinutes || 60, 1, 10080) : number(rule.repeatMinutes || 0, 0, 10080);
+    const prompt = h('textarea', { rows: 2, required: true, maxLength: 2048, value: rule.prompt || '' });
+    const row = h('div', { class: 'agent-schedule' },
+      h('div', { class: 'row' }, h('label', { class: 'check' }, enabled, follow ? t('Follow-up enabled') : t('Schedule enabled')),
+        h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete'))),
+      h('div', { class: 'row' }, input(t('Destination'), target), recipientField),
+      follow ? input(t('Minutes of silence'), minutes, t('Once after a reply. Any new activity cancels it.')) :
+        h('div', { class: 'row' }, input(t('First send'), first, Intl.DateTimeFormat().resolvedOptions().timeZone),
+          input(t('Repeat every (minutes)'), minutes, t('0 for once, 15–10080 to repeat.'))),
+      input(t('Message instructions'), prompt));
+    row.read = () => {
+      const n = minutes.valueAsNumber;
+      if (!follow && n > 0 && n < 15) throw new Error(t('0 for once, 15–10080 to repeat.'));
+      const time = follow ? { afterSilenceMinutes: n } : {
+        startAt: first.value === initial ? rule.startAt : String(new Date(first.value).getTime()), repeatMinutes: n };
+      const destination = target.value === 'dm' ? { dmHandle: recipient.value,
+        dmUserId: recipient.value === rule.dmHandle ? rule.dmUserId : undefined } : { channelId: target.value };
+      return { ...time, ...destination, prompt: prompt.value, paused: !enabled.checked };
+    };
+    rows.append(row);
+  }
+  for (const rule of s.schedules || []) addSchedule(rule);
+  const schedules = h('details', { class: 'agent-options', open: !!rows.children.length },
+    h('summary', {}, t('Proactive DMs, channel posts and follow-ups')),
+    h('p', { class: 'muted small' }, t('Choose an allowed channel or a member. The agent joins selected channels. One schedule and one follow-up per destination, up to 10 rules.')),
+    rows, h('div', { class: 'row' }, h('button', { class: 'btn sm', type: 'button', onclick: () => addSchedule() }, t('Add schedule')),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => addSchedule({}, true) }, t('Add follow-up'))));
+  return { fields: [behavior, schedules], read(allowed, allowDms) {
+    const proactiveChannelIds = proactive.checked ? [...selected.querySelectorAll('input:checked')].map(c => c.value) : [];
+    if (proactive.checked && !proactiveChannelIds.length) throw new Error(t('Select a channel for participation.'));
+    const schedules = [...rows.children].map(row => row.read());
+    const ids = [...proactiveChannelIds, ...schedules.filter(r => !r.paused && r.channelId).map(r => r.channelId)];
+    if ((allowed && ids.some(id => !allowed.includes(id))) || (!allowDms && schedules.some(r => r.dmHandle)))
+      throw new Error(t('Allow the selected channels or direct messages first.'));
+    return { replyInChannel: main.checked, replyIntervalSeconds: main.checked ? gap.valueAsNumber : 0,
+      proactiveChannelIds, proactiveIntervalMinutes: proactive.checked ? interval.valueAsNumber : 0, schedules };
+  } };
+}
+
 function editAgent(url, runners, channels, agent) {
   const s = agent?.spec || { allowDms: true };
   const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent,
@@ -683,6 +760,7 @@ function editAgent(url, runners, channels, agent) {
       },
     };
   }
+  const automation = agentAutomation(s, channels, input);
   const provider = endpoint('model', t('Model base URL'), t('Model API token'));
   const mcp = endpoint('mcp', t('MCP endpoint'), t('MCP token'));
   const skills = h('div', {});
@@ -712,7 +790,7 @@ function editAgent(url, runners, channels, agent) {
       h('div', { class: 'row' }, input(t('Runner'), runner), input(t('Model ID'), model)), provider.fields,
       input(t('System prompt'), prompt), h('div', { class: 'field' }, h('div', { class: 'row' },
         h('label', {}, dms, ' ', t('Allow direct messages')), h('label', {}, all, ' ', t('Allow all unencrypted channels and groups'))), choices),
-      input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
+      automation.fields, input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
       h('details', { class: 'agent-options', open: !!s.skills }, h('summary', {}, t('Markdown skills')), skills,
         h('button', { type: 'button', class: 'btn sm', onclick: () => addSkill() }, t('Add skill'))),
       h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools))],
@@ -720,9 +798,10 @@ function editAgent(url, runners, channels, agent) {
       const entries = [...skills.children].map(row => row.read());
       const files = Object.fromEntries(entries);
       if (Object.keys(files).length !== entries.length) throw new Error(t('Skill names must be unique.'));
+      const channelIds = all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value);
       const body = { handle: handle.value, displayName: display.value, runnerId: runner.value, model: model.value.trim(), systemPrompt: prompt.value,
-        ...await provider.read(), ...await mcp.read(), skills: files, tools: list(tools), peers: list(peers), allowDms: dms.checked,
-        allChannels: all.checked, channelIds: all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value), paused: !!s.paused };
+        ...automation.read(all.checked ? null : channelIds, dms.checked), ...await provider.read(), ...await mcp.read(),
+        skills: files, tools: list(tools), peers: list(peers), allowDms: dms.checked, allChannels: all.checked, channelIds, paused: !!s.paused };
       return api(agent ? 'PUT' : 'POST', agent ? `${url}/${agent.user.id}` : url, body);
     } });
 }

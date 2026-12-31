@@ -43,7 +43,7 @@ internal fun checkAgentAccess(dsl: DSLContext, ids: Collection<Long>, conversati
 internal fun Hub.disconnectAgent(id: Long) = kick(id, CloseReason(CloseReason.Codes.VIOLATED_POLICY, "agent configuration changed")) { true }
 
 /** External execution only. No network client, provider credentials or model calls in the Orbits core. */
-class AgentService(private val db: Db, private val hub: Hub) {
+class AgentService(private val db: Db, private val hub: Hub, private val conversations: Conversations) {
     private val pairing = RateLimiter(30, 60_000)
     private val heartbeats = TokenBucket(1.0, 5.0)
 
@@ -146,13 +146,18 @@ class AgentService(private val db: Db, private val hub: Hub) {
         }
     }
 
-    suspend fun save(p: Principal, workspace: Long, id: Long?, spec: AgentSpec): WorkspaceAgent {
-        validate(spec)
+    suspend fun save(p: Principal, workspace: Long, id: Long?, requested: AgentSpec): WorkspaceAgent {
+        validate(requested)
         val saved = try { db.tx { dsl ->
             admin(dsl, p, workspace, true)
             if (agentsDisabled(dsl)) throw forbidden("agents disabled")
+            val agent = id?.let { dsl.selectFrom(A).where(A.USER_ID.eq(it), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found") }
+            val old = agent?.let { AgentSpec.parseFrom(it.spec) }
+            // A departed recipient or archived channel must never prevent an emergency pause.
+            val pauseOnly = requested.paused && old?.toBuilder()?.setPaused(true)?.build() == requested
+            val spec = if (pauseOnly) requested else prepareAutomation(dsl, workspace, requested)
             if (!dsl.fetchExists(R, R.ID.eq(spec.runnerId), R.WORKSPACE_ID.eq(workspace), R.TOKEN_HASH.isNotNull)) throw invalid("choose a paired runner in this workspace")
-            if (spec.channelIdsCount != dsl.fetchCount(C, C.WORKSPACE_ID.eq(workspace), C.ID.`in`(spec.channelIdsList),
+            if (!pauseOnly && spec.channelIdsCount != dsl.fetchCount(C, C.WORKSPACE_ID.eq(workspace), C.ID.`in`(spec.channelIdsList),
                     C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), C.E2EE.isFalse, C.ARCHIVED.isFalse)) throw invalid("choose active public plaintext channels in this workspace")
             val uid = if (id == null) {
                 if (dsl.fetchCount(A, A.WORKSPACE_ID.eq(workspace)) >= 10) throw rateLimited()
@@ -165,8 +170,7 @@ class AgentService(private val db: Db, private val hub: Hub) {
                     .set(A.RUNNER_ID, spec.runnerId).set(A.SPEC, spec.toByteArray()).execute()
                 user
             } else {
-                val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
-                val old = AgentSpec.parseFrom(agent.spec)
+                check(agent != null && old != null)
                 if (old.handle != spec.handle) throw invalid("agent handle cannot change")
                 if (old.runnerId != spec.runnerId) touch(dsl, old.runnerId)
                 dsl.update(USERS).set(USERS.DISPLAY_NAME, spec.displayName.ifBlank { spec.handle }).where(USERS.ID.eq(id)).execute()
@@ -181,6 +185,12 @@ class AgentService(private val db: Db, private val hub: Hub) {
                     dsl.select(C.ID).from(C).where(C.WORKSPACE_ID.eq(workspace), permitted.not()))).execute()
                 afterCommit { hub.disconnectAgent(id) }
                 id
+            }
+            if (!spec.paused) for (channel in spec.automaticChannels().sorted()) {
+                val row = dsl.selectFrom(C).where(C.ID.eq(channel), C.WORKSPACE_ID.eq(workspace), C.ARCHIVED.isFalse,
+                    C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), C.E2EE.isFalse).forUpdate().fetchOne()
+                    ?: throw invalid("choose active public plaintext channels in this workspace")
+                conversations.joinInTransaction(dsl, row, p.userId, p.deviceId, uid)
             }
             touch(dsl, spec.runnerId)
             roster(dsl, workspace).single { it.user.id == uid }

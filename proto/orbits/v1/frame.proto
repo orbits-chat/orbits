@@ -38,6 +38,7 @@ message ClientFrame {
     StreamDelta stream_delta = 31;
     StreamEnd stream_end = 32;
     StreamCancel stream_cancel = 33;
+    AgentAction agent_action = 34;
 
     UploadKeyPackages upload_key_packages = 40;
     ClaimKeyPackages claim_key_packages = 41;
@@ -365,6 +366,17 @@ message Redact {
   int64 conversation_id = 1;
   int64 seq = 2;
   string moderation_reason = 3; // required for another author's message; visible to conversation members
+}
+
+// Native runner only. Reserve with empty text (Ok), then submit once with text (SendResult)
+// within 120 seconds. Specify a human channel event or an admin-configured schedule. A silence
+// rule uses the agent's own last streamed answer (conversation_id/trigger_seq) instead of scheduled_at.
+message AgentAction {
+  int64 conversation_id = 1;
+  int64 trigger_seq = 2;
+  int32 schedule_number = 3; // 1-based position in the authenticated AgentSpec revision
+  int64 scheduled_at = 4; // exact scheduled time, Unix milliseconds
+  string text = 5;
 }
 
 // ---- Agent streaming (D8). Deltas are ephemeral; StreamEnd persists the final message.

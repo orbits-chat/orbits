@@ -167,6 +167,10 @@ class Gateway(
                     out.ok = Ok.getDefaultInstance()
                 }
                 ClientFrame.OpCase.SUBSCRIBE_PRESENCE -> out.presences = ephemeral.subscribe(session, f.subscribePresence)
+                ClientFrame.OpCase.AGENT_ACTION -> {
+                    val result = streams.actions.run(p, f.agentAction)
+                    if (result == null) out.ok = Ok.getDefaultInstance() else out.sendResult = result
+                }
                 ClientFrame.OpCase.STREAM_START -> {
                     streams.start(session, f.streamStart)
                     out.ok = Ok.getDefaultInstance()
@@ -222,10 +226,10 @@ class Gateway(
         val AGENT_OPS = setOf(
             ClientFrame.OpCase.PING, ClientFrame.OpCase.LIST_CONVERSATIONS, ClientFrame.OpCase.GET_HISTORY,
             ClientFrame.OpCase.GET_THREAD, ClientFrame.OpCase.TYPING, ClientFrame.OpCase.STREAM_START,
-            ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.STREAM_END,
+            ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.STREAM_END, ClientFrame.OpCase.AGENT_ACTION,
         )
         val CONNECTION_OPS = setOf(
-            ClientFrame.OpCase.AUTH, ClientFrame.OpCase.SET_PRESENCE, ClientFrame.OpCase.SUBSCRIBE_PRESENCE,
+            ClientFrame.OpCase.AUTH, ClientFrame.OpCase.SET_PRESENCE, ClientFrame.OpCase.SUBSCRIBE_PRESENCE, ClientFrame.OpCase.AGENT_ACTION,
             ClientFrame.OpCase.STREAM_START, ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.STREAM_END,
         )
     }

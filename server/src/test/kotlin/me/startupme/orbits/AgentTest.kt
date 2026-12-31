@@ -8,6 +8,7 @@ import io.ktor.http.HttpMethod.Companion.Put
 import io.ktor.server.testing.ApplicationTestBuilder
 import java.security.KeyPairGenerator
 import kotlin.test.*
+import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.proto.v1.*
 import me.startupme.orbits.proto.v1.Error.Code
 
@@ -98,6 +99,152 @@ class AgentTest {
         assertEquals(Code.FORBIDDEN, second.request(end(4, atlas)).error.code)
         assertTrue(second.request(end(4, 0)).hasSendResult())
         first.close(); second.close(); a.close()
+    }
+
+    private fun action(r: AgentAction.Builder, text: String = "") = ClientFrame.newBuilder().setAgentAction(r.clone().setText(text))
+
+    @Test fun `unmentioned turns require a selected channel and a fresh human trigger and survive reconnect only once`() = orbitsTest {
+        val t = team("alice")
+        val (id, token) = register(t)
+        val admin = t["alice"].token
+        val (a, _) = connect(admin)
+        val path = "/v1/workspaces/${t.workspace.id}/agents"
+        suspend fun channel(name: String, encrypted: Boolean = false) = a.request(ClientFrame.newBuilder().setCreateConversation(
+            CreateConversation.newBuilder().setWorkspaceId(t.workspace.id).setKind(Conversation.Kind.CHANNEL).setName(name).setE2Ee(encrypted)))
+            .conversations.conversationsList.single().id
+        val general = channel("general")
+        val other = channel("other")
+        val encrypted = channel("encrypted", true)
+        val request = spec(id).setProactiveIntervalMinutes(5).addProactiveChannelIds(general)
+        assertEquals(400, rest(Post, path, admin, request.build()).status.value)
+        request.setAllChannels(true)
+        assertEquals(400, rest(Post, path, admin, request.clone().addProactiveChannelIds(encrypted).build()).status.value)
+        assertEquals(400, rest(Post, path, admin, request.clone().setProactiveIntervalMinutes(0).build()).status.value)
+        val agent = rest(Post, path, admin, request.build()).parse(WorkspaceAgent.newBuilder())
+        val uid = agent.user.id
+        val (runner, _) = connect(token, true, uid, agent.revision)
+        suspend fun trigger(c: Long, n: Long, mention: Boolean = false): AgentAction.Builder {
+            val content = Content.newBuilder().setText("question")
+            if (mention) content.addMentions(Mention.newBuilder().setUserId(uid).setLength(8))
+            val event = a.request(ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(c).setClientMsgId(n)
+                .setPlain(Plain.newBuilder().setMessage(MessagePosted.newBuilder().setContent(content))))).sendResult
+            return AgentAction.newBuilder().setConversationId(c).setTriggerSeq(event.seq)
+        }
+        assertTrue(a.request(ClientFrame.newBuilder().setAddMembers(AddMembers.newBuilder().setConversationId(other).addUserIds(uid))).hasConversations())
+        assertEquals(Code.FORBIDDEN, runner.request(action(trigger(other, 1))).error.code)
+        assertEquals(Code.FORBIDDEN, runner.request(action(trigger(general, 2, true))).error.code)
+        val first = trigger(general, 3)
+        assertEquals(Code.FORBIDDEN, a.request(action(first)).error.code)
+        assertEquals(Code.FORBIDDEN, runner.request(action(first, "no reservation")).error.code)
+        assertTrue(runner.request(action(first)).hasOk())
+        assertEquals(Code.RATE_LIMITED, runner.request(action(first)).error.code)
+        val result = runner.request(action(first, "help")).sendResult
+        assertEquals(general, result.conversationId)
+        val event = a.request(ClientFrame.newBuilder().setGetHistory(GetHistory.newBuilder().setConversationId(general).setLimit(1))).events.eventsList.single()
+        assertEquals(first.triggerSeq, event.plain.message.threadRootSeq)
+        assertEquals(uid, event.senderId)
+        runner.close()
+        val (again, _) = connect(token, true, uid, agent.revision)
+        assertEquals(Code.FORBIDDEN, again.request(action(first, "replay")).error.code)
+        assertEquals(Code.RATE_LIMITED, again.request(action(trigger(general, 4))).error.code)
+        again.close(); a.close()
+    }
+
+    @Test fun `scheduled DMs and channel posts are pinned, time gated and checked again on delivery`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (id, token) = register(t)
+        val admin = t["alice"].token
+        val (a, _) = connect(admin)
+        val path = "/v1/workspaces/${t.workspace.id}/agents"
+        val channel = a.request(ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
+            .setKind(Conversation.Kind.CHANNEL).setName("general"))).conversations.conversationsList.single().id
+        val at = now() - 1000L
+        val dm = AgentSchedule.newBuilder().setStartAt(at).setDmHandle("bob").setPrompt("Greet")
+        val post = AgentSchedule.newBuilder().setChannelId(channel).setPrompt("Report").setStartAt(at - 900_000).setRepeatMinutes(15)
+        suspend fun rejected(s: AgentSchedule.Builder, dms: Boolean = true) = assertEquals(400,
+            rest(Post, path, admin, spec(id).setAllowDms(dms).setAllChannels(true).addSchedules(s).build()).status.value)
+        rejected(dm, false); rejected(dm.clone().setDmHandle("nobody")); rejected(dm.clone().setChannelId(channel))
+        rejected(dm.clone().setDmUserId(t["alice"].user.id)); rejected(post.clone().setRepeatMinutes(14))
+        val request = spec(id).addChannelIds(channel).addProactiveChannelIds(channel).setProactiveIntervalMinutes(5)
+            .addSchedules(dm).addSchedules(post).addSchedules(dm.clone().setDmHandle("alice").setPaused(true))
+        val agent = rest(Post, path, admin, request.build()).parse(WorkspaceAgent.newBuilder())
+        val uid = agent.user.id
+        assertEquals(t["bob"].user.id, agent.spec.getSchedules(0).dmUserId)
+        rejected(dm.clone().setDmHandle("atlas"))
+        val (runner, _) = connect(token, true, uid, agent.revision)
+        val due = AgentAction.newBuilder().setScheduleNumber(1).setScheduledAt(at)
+        assertEquals(Code.FORBIDDEN, runner.request(action(due.clone().setScheduleNumber(3))).error.code)
+        assertEquals(Code.FORBIDDEN, runner.request(action(due.clone().setConversationId(channel))).error.code)
+        assertEquals(Code.FORBIDDEN, runner.request(action(due.clone().setScheduledAt(at + 1))).error.code)
+        assertEquals(Code.FORBIDDEN, runner.request(action(due.clone().setScheduleNumber(2).setScheduledAt(at + 900_000))).error.code)
+        assertTrue(runner.request(action(due)).hasOk())
+        val list = ClientFrame.newBuilder().setListConversations(ListConversations.getDefaultInstance())
+        assertEquals(listOf(channel), runner.request(list).conversations.conversationsList.map { it.id })
+        rest(Put, policy, admin, ServerPolicy.newBuilder().setPublicServer(true).build()).parse(ServerPolicy.newBuilder())
+        val block = "/v1/me/blocks/$uid"
+        assertEquals(200, rest(Put, block, t["bob"].token).status.value)
+        assertEquals(Code.FORBIDDEN, runner.request(action(due, "blocked")).error.code)
+        assertEquals(200, rest(Delete, block, t["bob"].token).status.value)
+        val sent = runner.request(action(due, "hello")).sendResult
+        assertTrue(sent.conversationId > 0L && sent.conversationId != channel)
+        assertEquals(Code.FORBIDDEN, runner.request(action(due, "retry")).error.code)
+        val (bob, _) = connect(t["bob"].token)
+        val opened = bob.request(ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
+            .setKind(Conversation.Kind.DM).addMemberIds(uid))).conversations.conversationsList.single()
+        assertEquals(sent.conversationId, opened.id)
+        assertEquals(1L, opened.lastSeq)
+        val scheduled = due.clone().setScheduleNumber(2)
+        assertTrue(runner.request(action(scheduled)).hasOk())
+        val report = runner.request(action(scheduled, "report")).sendResult
+        assertEquals(channel, report.conversationId)
+        val revised = rest(Put, "$path/$uid", admin, request.build()).parse(WorkspaceAgent.newBuilder())
+        val (again, _) = connect(token, true, uid, revised.revision)
+        assertEquals(Code.RATE_LIMITED, again.request(action(due)).error.code)
+        assertEquals(Code.RATE_LIMITED, again.request(action(scheduled)).error.code)
+        val botTrigger = AgentAction.newBuilder().setConversationId(channel).setTriggerSeq(report.seq)
+        assertEquals(Code.FORBIDDEN, again.request(action(botTrigger)).error.code)
+        assertEquals(200, rest(Delete, "/v1/workspaces/${t.workspace.id}/members/${t["bob"].user.id}", admin).status.value)
+        assertEquals(Code.FORBIDDEN, again.request(action(due)).error.code)
+        assertTrue(rest(Put, "$path/$uid", admin, revised.spec.toBuilder().setPaused(true).build()).parse(WorkspaceAgent.newBuilder()).spec.paused)
+        assertEquals(1008, again.closeReason()?.code?.toInt())
+        bob.close(); a.close()
+    }
+
+    @Test fun `main timeline replies respect their own cooldown and a quiet follow-up never recurses`() = orbitsTest {
+        val t = team("alice")
+        val (id, token) = register(t)
+        val admin = t["alice"].token
+        val (a, _) = connect(admin)
+        val path = "/v1/workspaces/${t.workspace.id}/agents"
+        val channel = a.request(ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
+            .setKind(Conversation.Kind.CHANNEL).setName("general"))).conversations.conversationsList.single().id
+        val follow = AgentSchedule.newBuilder().setChannelId(channel).setPrompt("Any more questions?").setAfterSilenceMinutes(1)
+        val agent = rest(Post, path, admin, spec(id).addChannelIds(channel).setReplyInChannel(true).setReplyIntervalSeconds(60)
+            .addSchedules(follow).build()).parse(WorkspaceAgent.newBuilder())
+        val uid = agent.user.id
+        val (runner, _) = connect(token, true, uid, agent.revision)
+        fun message(n: Long, ask: Boolean) = Send.newBuilder().setClientMsgId(n).setConversationId(channel).setPlain(Plain.newBuilder()
+            .setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText("hello").apply {
+                if (ask) addMentions(Mention.newBuilder().setUserId(uid).setLength(5))
+            })))
+        fun start(seq: Long) = ClientFrame.newBuilder().setStreamStart(StreamStart.newBuilder().setConversationId(channel).setTriggerSeq(seq).setStreamId(1))
+        val seq = a.request(ClientFrame.newBuilder().setSend(message(1, true))).sendResult.seq
+        assertTrue(runner.request(start(seq)).hasOk())
+        val saved = runner.request(ClientFrame.newBuilder().setStreamEnd(StreamEnd.newBuilder().setStreamId(1).setFinal(message(2, false)))).sendResult
+        val r = AgentAction.newBuilder().setScheduleNumber(1).setConversationId(channel).setTriggerSeq(saved.seq)
+        assertEquals(Code.FORBIDDEN, runner.request(action(r)).error.code)
+        currentServices!!.db.tx { dsl ->
+            val row = dsl.selectFrom(EVENTS).where(EVENTS.CONVERSATION_ID.eq(channel), EVENTS.SEQ.eq(saved.seq)).fetchSingle()
+            row.payload = Event.parseFrom(row.payload).toBuilder().setCreatedAt(now() - 61_000).build().toByteArray()
+            row.store()
+        }
+        assertTrue(runner.request(action(r)).hasOk())
+        val nudge = runner.request(action(r, "anything else?")).sendResult
+        assertTrue(nudge.seq > saved.seq)
+        assertEquals(Code.FORBIDDEN, runner.request(action(r.setTriggerSeq(nudge.seq))).error.code)
+        val next = a.request(ClientFrame.newBuilder().setSend(message(3, true))).sendResult.seq
+        assertEquals(Code.RATE_LIMITED, runner.request(start(next)).error.code)
+        runner.close(); a.close()
     }
 
     @Test fun `denied channels and encrypted invites cannot bypass access and the server switch stops running agents`() = orbitsTest {

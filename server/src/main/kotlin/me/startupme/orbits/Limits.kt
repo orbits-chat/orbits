@@ -34,7 +34,7 @@ class Limits {
         val bucket = when (op) {
             ClientFrame.OpCase.TYPING, ClientFrame.OpCase.STREAM_DELTA, ClientFrame.OpCase.MARK_READ,
             ClientFrame.OpCase.PING, ClientFrame.OpCase.SET_PRESENCE -> ephemeral
-            ClientFrame.OpCase.SEND, ClientFrame.OpCase.STREAM_START, ClientFrame.OpCase.STREAM_END, ClientFrame.OpCase.SUBMIT_COMMIT,
+            ClientFrame.OpCase.SEND, ClientFrame.OpCase.AGENT_ACTION, ClientFrame.OpCase.STREAM_START, ClientFrame.OpCase.STREAM_END, ClientFrame.OpCase.SUBMIT_COMMIT,
             ClientFrame.OpCase.REDACT, ClientFrame.OpCase.CREATE_CONVERSATION, ClientFrame.OpCase.ADD_MEMBERS,
             ClientFrame.OpCase.REMOVE_MEMBER, ClientFrame.OpCase.UPDATE_CONVERSATION, ClientFrame.OpCase.DELETE_CONVERSATION,
             ClientFrame.OpCase.JOIN_CHANNEL, ClientFrame.OpCase.UPLOAD_KEY_PACKAGES,

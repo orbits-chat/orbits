@@ -9,7 +9,7 @@ responses = {
     '/v1/me': {'user': {'id': '1', 'handle': 'owner'}},
     '/v1/workspaces': {'workspaces': [{'id': '1', 'name': 'Test', 'scopes': ['workspace:admin']}]},
     '/v1/workspaces/1/agents': {'runners': [{'id': '2', 'name': 'Local', 'publicKey': 'paired'}]},
-    '/v1/workspaces/1/default-channels': {},
+    '/v1/workspaces/1/default-channels': {'channels': [{'id': '7', 'name': 'general'}]},
 }
 
 
@@ -48,4 +48,38 @@ with sync_playwright() as pw:
     alert.get_by_role('button', name='Dismiss').click()
     expect(handle).to_have_value('helper')
     expect(save).to_be_enabled()
+    form.get_by_text('Channel replies and participation').click()
+    form.get_by_label('Reply in the main timeline').check()
+    form.get_by_label('Minimum gap between mention replies').fill('45')
+    form.get_by_label('Participate without a mention').check()
+    form.get_by_label('Minimum interval per channel').fill('15')
+    save.click()
+    expect(alert).to_contain_text('Select a channel')
+    page.keyboard.press('Escape')
+    form.locator('details').get_by_label('#general').check()
+    form.get_by_label('Allow all unencrypted').check()
+    form.get_by_text('Proactive DMs, channel posts').click()
+    form.get_by_role('button', name='Add schedule').click()
+    form.get_by_label('Destination').select_option('dm')
+    form.get_by_label('Member handle without @').fill('alex')
+    form.get_by_label('First send').fill('2030-01-01T09:30')
+    form.get_by_label('Repeat every').fill('1440')
+    form.get_by_label('Message instructions').fill('Daily briefing')
+    form.get_by_role('button', name='Add follow-up').click()
+    form.get_by_label('Destination').last.select_option('7')
+    form.get_by_label('Minutes of silence').fill('120')
+    form.get_by_label('Message instructions').last.fill('Check back')
+    form.get_by_label('Follow-up enabled').uncheck()
+    with page.expect_request(lambda r: r.method == 'POST') as request:
+        save.click()
+    body = request.value.post_data_json
+    assert body['replyInChannel'] and body['replyIntervalSeconds'] == 45
+    assert body['proactiveChannelIds'] == ['7'] and body['proactiveIntervalMinutes'] == 15
+    dm, follow = body['schedules']
+    assert dm['dmHandle'] == 'alex' and dm['repeatMinutes'] == 1440 and not dm['paused']
+    assert follow == {'channelId': '7', 'paused': True, 'afterSilenceMinutes': 120, 'prompt': 'Check back'}
+    expect(alert).to_contain_text('handle is taken')
+    page.keyboard.press('Escape')
+    expect(form.get_by_role('textbox', name='Member handle without @')).to_have_value('alex')
+    assert form.locator('.dialog-main').evaluate('el => el.scrollWidth <= el.clientWidth')
     browser.close()

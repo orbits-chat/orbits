@@ -66,4 +66,21 @@ message AgentSpec {
   bytes mcp_key = 14; // RSA-OAEP/SHA-256, label orbits-agent-v1:mcp:<handle>:<mcp_url>
   repeated string tools = 15;
   bool paused = 16;
+  bool reply_in_channel = 17; // top-level channel/group messages only; existing threads stay in their thread
+  repeated int64 proactive_channel_ids = 18; // explicit public plaintext channels only
+  int32 proactive_interval_minutes = 19; // 0 disables unmentioned turns, otherwise 1–1440 per channel
+  repeated AgentSchedule schedules = 20;
+  int32 reply_interval_seconds = 21; // minimum gap between main-timeline mention replies per conversation; 0 = every mention
+}
+
+// Pick a channel or a workspace member. The server pins the handle to a user ID on save.
+message AgentSchedule {
+  int64 channel_id = 1;
+  string dm_handle = 2;
+  int64 dm_user_id = 3;
+  int64 start_at = 4; // Unix milliseconds
+  int32 repeat_minutes = 5; // 0 once, otherwise 15–10080, elapsed time
+  string prompt = 6;
+  bool paused = 7;
+  int32 after_silence_minutes = 8; // instead of start_at and repeat_minutes: follow up once after an unanswered reply
 }

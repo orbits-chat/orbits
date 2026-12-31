@@ -234,6 +234,10 @@ td .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; max-width: 52
 .agent-options { border-top: 1px solid var(--line); padding-bottom: 8px; }
 .agent-options summary { cursor: pointer; font-weight: 600; padding: 12px 0 4px; }
 .agent-options[open] summary { margin-bottom: 10px; }
+.agent-schedule { border-left: 2px solid var(--line-strong); padding-left: 12px; margin-bottom: 16px; }
+.agent-schedule:has(.check input:checked) { border-color: var(--accent); }
+.agent-schedule > .row { align-items: flex-start; }
+.agent-schedule .check { margin-right: auto; padding-top: 4px; }
 .agent-skill { align-items: center; }
 .agent-skill input { min-width: 0; flex: 1 1 200px; }
 

@@ -72,15 +72,9 @@ class Conversations(
             checkAgentAccess(dsl, others, 0L, r.kind.number, r.e2Ee)
             if (dmKey != null) {
                 if (!selfChat) requireDmAllowed(dsl, p.userId, others.single())
-                val old = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
-                    .where(CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId), CONVERSATIONS.DM_KEY.eq(dmKey)).forUpdate().fetchOne(CONVERSATIONS.ID)
-                if (old != null) {
-                    // The pair's DM (or the self chat), if everyone is still in it; otherwise a new one starts.
-                    if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(old), MEMBERS.USER_ID.`in`(members)) == members.size) {
-                        existed = true
-                        return@tx load(dsl, listOf(old), p.userId).single()
-                    }
-                    dsl.update(CONVERSATIONS).setNull(CONVERSATIONS.DM_KEY).where(CONVERSATIONS.ID.eq(old)).execute()
+                existingPrivate(dsl, r.workspaceId, dmKey, members)?.let {
+                    existed = true
+                    return@tx load(dsl, listOf(it), p.userId).single()
                 }
             }
             val id = insertConversation(dsl, r, members, dmKey)
@@ -88,6 +82,26 @@ class Conversations(
         } }
         if (!existed) hub.publish(members, updated(conversation))
         return conversation
+    }
+
+    private fun existingPrivate(dsl: DSLContext, workspace: Long, key: String, members: List<Long>): Long? {
+        val id = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
+            .where(CONVERSATIONS.WORKSPACE_ID.eq(workspace), CONVERSATIONS.DM_KEY.eq(key)).forUpdate().fetchOne(CONVERSATIONS.ID) ?: return null
+        if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(id), MEMBERS.USER_ID.`in`(members)) == members.size) return id
+        dsl.update(CONVERSATIONS).setNull(CONVERSATIONS.DM_KEY).where(CONVERSATIONS.ID.eq(id)).execute()
+        return null
+    }
+
+    /** Only called with a validated schedule, in the same transaction as its first message. */
+    internal fun agentDm(dsl: DSLContext, p: Principal, peer: Long): Long {
+        val members = listOf(p.userId, peer).sorted()
+        val key = members.joinToString(":")
+        existingPrivate(dsl, p.agentWorkspace, key, members)?.let { return it }
+        val dm = CreateConversation.newBuilder().setWorkspaceId(p.agentWorkspace).setKind(Conversation.Kind.DM).build()
+        val id = insertConversation(dsl, dm, members, key)
+        val frame = updated(load(dsl, listOf(id), null).single())
+        afterCommit { hub.publish(members, frame) }
+        return id
     }
 
     internal fun createInitialChannels(dsl: DSLContext, workspaceId: Long, ownerId: Long, names: List<String>) {
