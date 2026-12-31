@@ -68,17 +68,12 @@ class Conversations(
             requireWorkspaceMember(dsl, r.workspaceId, p.userId)
             if (r.kind == Conversation.Kind.CHANNEL) requireWorkspaceScope(dsl, r.workspaceId, p.userId, Scopes.CHANNELS_CREATE)
             requireWorkspaceMembers(dsl, r.workspaceId, others)
+            checkAgentAccess(dsl, others, 0L, r.kind.number, r.e2Ee)
             if (dmKey != null) {
                 if (!selfChat) requireDmAllowed(dsl, p.userId, others.single())
-                val old = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
-                    .where(CONVERSATIONS.WORKSPACE_ID.eq(r.workspaceId), CONVERSATIONS.DM_KEY.eq(dmKey)).forUpdate().fetchOne(CONVERSATIONS.ID)
-                if (old != null) {
-                    // The pair's DM (or the self chat), if everyone is still in it; otherwise a new one starts.
-                    if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(old), MEMBERS.USER_ID.`in`(members)) == members.size) {
-                        existed = true
-                        return@tx load(dsl, listOf(old), p.userId).single()
-                    }
-                    dsl.update(CONVERSATIONS).setNull(CONVERSATIONS.DM_KEY).where(CONVERSATIONS.ID.eq(old)).execute()
+                existingPrivate(dsl, r.workspaceId, dmKey, members)?.let {
+                    existed = true
+                    return@tx load(dsl, listOf(it), p.userId).single()
                 }
             }
             val id = insertConversation(dsl, r, members, dmKey)
@@ -86,6 +81,26 @@ class Conversations(
         } }
         if (!existed) hub.publish(members, updated(conversation))
         return conversation
+    }
+
+    private fun existingPrivate(dsl: DSLContext, workspace: Long, key: String, members: List<Long>): Long? {
+        val id = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS)
+            .where(CONVERSATIONS.WORKSPACE_ID.eq(workspace), CONVERSATIONS.DM_KEY.eq(key)).forUpdate().fetchOne(CONVERSATIONS.ID) ?: return null
+        if (dsl.fetchCount(MEMBERS, MEMBERS.CONVERSATION_ID.eq(id), MEMBERS.USER_ID.`in`(members)) == members.size) return id
+        dsl.update(CONVERSATIONS).setNull(CONVERSATIONS.DM_KEY).where(CONVERSATIONS.ID.eq(id)).execute()
+        return null
+    }
+
+    /** Only called with a validated schedule, in the same transaction as its first message. */
+    internal fun agentDm(dsl: DSLContext, p: Principal, peer: Long): Long {
+        val members = listOf(p.userId, peer).sorted()
+        val key = members.joinToString(":")
+        existingPrivate(dsl, p.agentWorkspace, key, members)?.let { return it }
+        val dm = CreateConversation.newBuilder().setWorkspaceId(p.agentWorkspace).setKind(Conversation.Kind.DM).build()
+        val id = insertConversation(dsl, dm, members, key)
+        val frame = updated(load(dsl, listOf(id), null).single())
+        afterCommit { hub.publish(members, frame) }
+        return id
     }
 
     internal fun createInitialChannels(dsl: DSLContext, workspaceId: Long, ownerId: Long, names: List<String>) {
@@ -173,18 +188,23 @@ class Conversations(
             if (c.kind.toInt() == Conversation.Kind.DM_VALUE) throw invalid("a DM cannot get more members; create a group")
             if (c.isSelfChat()) throw invalid("your own chat takes no other members; create a group")
             requireWorkspaceMembers(dsl, c.workspaceId, wanted)
+            // Reject a mixed invite before committing any individual joins.
+            if (wanted.size > 1) checkAgentAccess(dsl, wanted, c.id, c.kind.toInt(), c.e2ee)
             val present = memberIds(dsl, c.id).toSet()
             if (present.size + (wanted - present).size > MAX_MEMBERS) throw invalid("too many members")
             wanted - present
         }
         for (user in fresh) {
-            timeline.membership(p, r.conversationId, Membership.Change.JOINED, user) { dsl, c -> insertMember(dsl, c.id, user) }
+            timeline.membership(p, r.conversationId, Membership.Change.JOINED, user) { dsl, c ->
+                checkAgentAccess(dsl, listOf(user), c.id, c.kind.toInt(), c.e2ee)
+                insertMember(dsl, c.id, user)
+            }
         }
         return publishUpdated(r.conversationId, p.userId)
     }
 
     /**
-     * A person mentioning a bot (an installed app) in a channel or group it is not in adds it first, as Slack does:
+     * A person mentioning an eligible bot or agent in a channel or group it is not in adds it first, as Slack does:
      * otherwise the bot never sees the mention and nothing happens. Not in E2EE conversations (a bot cannot read them).
      */
     suspend fun addMentionedBots(p: Principal, r: Send) {
@@ -195,7 +215,11 @@ class Conversations(
             val c = dsl.selectFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(r.conversationId)).fetchOne() ?: return@tx emptyList()
             if (c.e2ee || c.archived || c.kind.toInt() == Conversation.Kind.DM_VALUE) return@tx emptyList()
             if (!dsl.fetchExists(MEMBERS, MEMBERS.CONVERSATION_ID.eq(c.id), MEMBERS.USER_ID.eq(p.userId))) return@tx emptyList()
-            dsl.select(BOTS.USER_ID).from(BOTS).where(
+            val a = me.startupme.orbits.db.Tables.WORKSPACE_AGENTS
+            val agents = dsl.select(a.USER_ID, a.SPEC).from(a).where(a.WORKSPACE_ID.eq(c.workspaceId), a.USER_ID.`in`(mentioned),
+                a.USER_ID.notIn(dsl.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id))))
+                .fetch().filter { me.startupme.orbits.proto.v1.AgentSpec.parseFrom(it.value2()).allows(c.id, c.kind.toInt(), c.e2ee) }.map { it.value1() }
+            agents + dsl.select(BOTS.USER_ID).from(BOTS).where(
                 BOTS.WORKSPACE_ID.eq(c.workspaceId), BOTS.USER_ID.`in`(mentioned),
                 BOTS.USER_ID.notIn(dsl.select(MEMBERS.USER_ID).from(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(c.id))),
             ).fetch(BOTS.USER_ID)

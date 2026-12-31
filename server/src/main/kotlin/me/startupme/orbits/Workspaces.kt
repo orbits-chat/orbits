@@ -283,6 +283,8 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
             val everyone = workspaceAudience(dsl, workspaceId)
             val keys = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.WORKSPACE_ID.eq(workspaceId)).fetch(CONVERSATIONS.ID)
                 .flatMap { deleteConversationData(dsl, it) }
+            val agents = me.startupme.orbits.db.Tables.WORKSPACE_AGENTS
+            removedBots += dsl.select(agents.USER_ID).from(agents).where(agents.WORKSPACE_ID.eq(workspaceId)).fetch(agents.USER_ID)
             dsl.select(BOTS.USER_ID).from(BOTS).where(BOTS.WORKSPACE_ID.eq(workspaceId)).fetch(BOTS.USER_ID).forEach {
                 removeBot(dsl, workspaceId, it); removedBots += it
             }
@@ -324,6 +326,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
     private suspend fun removeMemberTx(p: Principal, workspaceId: Long, userId: Long) = db.tx { dsl ->
         if (userId == p.userId) requireWorkspaceMember(dsl, workspaceId, p.userId)
         else requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_REMOVE)
+        if (dsl.fetchExists(USERS, USERS.ID.eq(userId), USERS.IS_AGENT.isTrue)) throw invalid("remove agents from the Agents tab")
         if (soleAdminOf(dsl, userId, workspaceId).isNotEmpty()) throw invalid(SOLE_ADMIN)
         dsl.deleteFrom(MEMBERS).where(
             MEMBERS.USER_ID.eq(userId),
@@ -339,6 +342,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         if (!Scopes.WORKSPACE.containsAll(scopes)) throw invalid("unknown workspace scope")
         db.tx { dsl ->
             requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.WORKSPACE_ADMIN)
+            if (dsl.fetchExists(USERS, USERS.ID.eq(userId), USERS.IS_AGENT.isTrue)) throw invalid("agents cannot have workspace grants")
             if (userId == p.userId && Scopes.WORKSPACE_ADMIN !in scopes && !isServerAdmin(dsl, p.userId)) {
                 throw invalid("you cannot drop your own ${Scopes.WORKSPACE_ADMIN}")
             }

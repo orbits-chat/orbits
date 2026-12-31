@@ -228,6 +228,18 @@ td .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; max-width: 52
 .scope-list input { margin-top: 3px; }
 .scope-list code { background: none; padding: 0; font-weight: 600; color: var(--ink); }
 .scope-list .desc { display: block; color: var(--muted); font-size: 12.5px; }
+.agent-channels { max-height: 180px; overflow-y: auto; }
+.agent-channels:empty { display: none; }
+.agent-endpoint { align-items: flex-start; }
+.agent-options { border-top: 1px solid var(--line); padding-bottom: 8px; }
+.agent-options summary { cursor: pointer; font-weight: 600; padding: 12px 0 4px; }
+.agent-options[open] summary { margin-bottom: 10px; }
+.agent-schedule { border-left: 2px solid var(--line-strong); padding-left: 12px; margin-bottom: 16px; }
+.agent-schedule:has(.check input:checked) { border-color: var(--accent); }
+.agent-schedule > .row { align-items: flex-start; }
+.agent-schedule .check { margin-right: auto; padding-top: 4px; }
+.agent-skill { align-items: center; }
+.agent-skill input { min-width: 0; flex: 1 1 200px; }
 
 /* ---- code */
 .code { position: relative; margin: 8px 0 16px; }
@@ -297,6 +309,9 @@ dialog {
   box-shadow: 0 24px 64px -16px #1b1f2759, 0 4px 12px #1b1f271f; color: var(--ink);
 }
 dialog.wide { width: min(880px, calc(100vw - 32px)); }
+dialog[role=alertdialog] h2 { display: flex; align-items: center; gap: 8px; color: var(--danger); }
+dialog[role=alertdialog] svg { width: 20px; height: 20px; }
+dialog[role=alertdialog] .dialog-main { overflow-wrap: anywhere; }
 dialog::backdrop { background: #1b1f2766; }
 dialog[open] { animation: rise .16s ease-out; }
 @keyframes rise { from { opacity: 0; translate: 0 8px; } }

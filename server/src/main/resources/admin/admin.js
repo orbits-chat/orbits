@@ -125,7 +125,7 @@ const rich = text => text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h('code',
 function who(u, extra) {
   const name = u.displayName || u.handle;
   return h('div', { class: 'who' }, avatar(name, u.id),
-    h('div', { class: 'names' }, h('b', {}, name, u.isBot ? ' ' : '', u.isBot ? badge(t('bot')) : null), h('span', {}, '@' + u.handle, extra ? ' · ' : '', extra || '')));
+    h('div', { class: 'names' }, h('b', {}, name, u.isBot ? ' ' : '', u.isAgent ? badge('AGENT', 'accent') : u.isBot ? badge(t('bot')) : null), h('span', {}, '@' + u.handle, extra ? ' · ' : '', extra || '')));
 }
 
 // ---- feedback: toasts, dialogs, menus
@@ -144,25 +144,43 @@ const act = (fn, done) => async ev => {
   try { const r = await fn(ev); if (r === false) return; if (done) toast(done); await route(); } catch (e) { fail(e); }
 };
 
-/**
- * A modal. [onSubmit] runs with the dialog open (its error is shown inside); resolves with its result, or null when
- * cancelled. Without [submit] it is an information dialog with one Done button.
- */
-function openDialog({ title, text, body = [], submit, danger, wide, onSubmit, ready }) {
+async function dialogError(message, input) {
+  const label = input?.getAttribute('aria-label') || input?.closest('.field')?.querySelector('label')?.textContent;
+  await openDialog({ title: t('Error'), alert: true, body: [label && h('b', {}, label + ': '), message] });
+  input?.closest('details')?.setAttribute('open', '');
+  input?.focus();
+}
+
+/** Submit errors open above the form. Only success or cancellation resolves the original dialog. */
+function openDialog({ title, text, body = [], submit, danger, wide, onSubmit, ready, alert }) {
   return new Promise(resolve => {
-    const error = h('div', { class: 'form-error', role: 'alert' });
     const ok = submit ? h('button', { class: 'btn ' + (danger ? 'danger solid' : 'primary'), type: 'submit' }, submit) : null;
-    const dialog = h('dialog', { class: wide ? 'wide' : '' });
+    const dialog = h('dialog', { class: wide ? 'wide' : '', 'aria-label': title,
+      role: alert ? 'alertdialog' : null, 'aria-describedby': alert ? 'dialog-error' : null });
     const close = value => { dialog.close(); dialog.remove(); resolve(value); };
-    const form = h('form', { novalidate: false },
-      h('div', { class: 'dialog-head' }, h('h2', {}, title), text && h('p', {}, text)),
-      h('div', { class: 'dialog-main' }, body, error),
-      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, submit ? t('Cancel') : t('Done')), ok));
+    const form = h('form', {},
+      h('div', { class: 'dialog-head' }, h('h2', {}, alert && icon('alert'), title), text && h('p', {}, text)),
+      h('div', { class: 'dialog-main', id: alert ? 'dialog-error' : null }, body),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', type: 'button', onclick: () => close(null) },
+        submit ? t('Cancel') : alert ? t('Dismiss') : t('Done')), ok));
+    form.addEventListener('invalid', e => {
+      e.preventDefault();
+      const input = e.target;
+      if (input !== form.querySelector(':invalid')) return; // One popup per attempt, not one per field.
+      const message = input.validity.valueMissing ? t('This field is required.') :
+        input.validity.patternMismatch && input.title ? input.title : input.validationMessage;
+      dialogError(message, input);
+    }, true);
     form.addEventListener('submit', async e => {
       e.preventDefault();
       if (!onSubmit) return close(true);
-      ok.disabled = true; error.textContent = '';
-      try { close((await onSubmit()) ?? true); } catch (x) { error.textContent = x.message; ok.disabled = false; }
+      ok.disabled = true;
+      try { close((await onSubmit()) ?? true); } catch (x) {
+        if (!dialog.isConnected) return fail(x);
+        ok.disabled = false;
+        ok.focus();
+        dialogError(x.message || String(x));
+      }
     });
     dialog.addEventListener('cancel', e => { e.preventDefault(); close(null); });
     dialog.append(form);
@@ -444,6 +462,7 @@ const SERVER = {
     const [s, policy, notice] = await Promise.all([api('GET', '/v1/admin/stats'), api('GET', '/v1/admin/server-policy'), api('GET', '/v1/server-notice')]);
     const noticeUrl = h('input', { type: 'url', value: notice, maxlength: 2048, placeholder: 'https://…' });
     const publicServer = h('input', { type: 'checkbox', checked: !!policy.publicServer });
+    const agents = h('input', { type: 'checkbox', checked: !policy.agentsDisabled });
     const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
     return h('div', {},
       pageHead(t('Overview'), t('How this server is used right now.'), s.version && badge(/^\d/.test(s.version) ? 'v' + s.version : s.version, 'mono')),
@@ -452,9 +471,11 @@ const SERVER = {
         stat('building', count(s.workspaces), t('workspaces')), stat('chat', count(s.conversations), t('conversations')), stat('events', count(s.events), t('events')),
         stat('plug', count(s.connections), t('connections (this node)')), stat('file', bytes(s.uploadBytes), t('stored files')), stat('bell', count(s.pushRegistrations), t('push registrations'))),
       section(t('Public server'), null, null,
-        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked }), t('Saved')) },
+        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked, agentsDisabled: !agents.checked }), t('Saved')) },
           h('label', {}, publicServer, ' ', t('Public server')),
           h('p', { class: 'muted' }, t('Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.')),
+          h('label', {}, agents, ' ', t('Allow external agent runners')),
+          h('p', { class: 'muted' }, t('Models and tools run outside Orbits. Turning this off disconnects all native agents.')),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       section(t('Server notices'), null, null,
         h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-notice', noticeUrl.value.trim()), t('Saved')) },
@@ -589,7 +610,7 @@ function userRow(u) {
         : [t('Suspend'), () => confirmAction({ title: t('Suspend @{handle}?', { handle: u.user.handle }), text: t('They are signed out everywhere and cannot sign in until you lift this.'),
           submit: t('Suspend'), onSubmit: () => api('PUT', `/v1/admin/users/${u.user.id}/suspension`, { suspended: true }) }).then(ok => ok && (toast(t('Suspended')), route())), { icon: 'ban' }]),
       !self && '-',
-      !self && [t('Delete'), () => confirmByName({ title: t('Delete @{handle}?', { handle: u.user.handle }), text: t('Their messages stay as "Deleted user". This cannot be undone.'),
+      !self && !u.user.isAgent && [t('Delete'), () => confirmByName({ title: t('Delete @{handle}?', { handle: u.user.handle }), text: t('Their messages stay as "Deleted user". This cannot be undone.'),
         name: u.user.handle, submit: t('Delete'), onSubmit: () => api('DELETE', `/v1/admin/users/${u.user.id}`) }).then(ok => ok && (toast(t('Deleted')), route())), { icon: 'trash', danger: true }],
     ])));
 }
@@ -606,7 +627,7 @@ async function workspaceView(wsId, tab) {
     }
   }
   const tabs = [['members', t('Members'), true], ['invites', t('Invites'), can(wsId, 'members:invite')], ['bots', t('Bots'), true],
-    ['apps', t('Apps'), true], ['settings', t('Settings'), can(wsId, 'workspace:admin')]].filter(x => x[2]);
+    ['agents', t('Agents'), can(wsId, 'workspace:admin')], ['apps', t('Apps'), true], ['settings', t('Settings'), can(wsId, 'workspace:admin')]].filter(x => x[2]);
   if (!tabs.some(x => x[0] === tab)) tab = 'members';
   const name = workspaceNames.get(wsId) || t('Workspace {id}', { id: wsId });
   const label = tabs.find(x => x[0] === tab)[1];
@@ -618,7 +639,254 @@ async function workspaceView(wsId, tab) {
     body);
 }
 
+// Keys are sealed for one runner, agent and endpoint. The API never receives the cleartext.
+async function sealCredential(runner, purpose, handle, url, value) {
+  if (!crypto.subtle || !url) throw new Error(t('Use HTTPS and enter an endpoint before saving a token.'));
+  const key = await crypto.subtle.importKey('spki', Uint8Array.from(atob(runner.publicKey), c => c.charCodeAt(0)), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  const utf8 = s => new TextEncoder().encode(s);
+  const label = utf8(`orbits-agent-v1:${purpose}:${handle}:${url}`);
+  const sealed = await crypto.subtle.encrypt({ name: 'RSA-OAEP', label }, key, utf8(value));
+  return btoa(String.fromCharCode(...new Uint8Array(sealed)));
+}
+
+function agentAutomation(s, channels, input) {
+  const check = checked => h('input', { type: 'checkbox', checked });
+  const number = (value, min, max) => h('input', { type: 'number', required: true, value, min, max });
+  const toggle = (label, box, fields, control) => {
+    const update = () => { fields.hidden = control.disabled = !box.checked; };
+    box.onchange = update;
+    update();
+    return h('div', {}, h('label', { class: 'check' }, box, label), fields);
+  };
+  const main = check(s.replyInChannel);
+  const gap = number(s.replyIntervalSeconds || 0, 0, 86400);
+  const proactive = check(s.proactiveIntervalMinutes > 0);
+  const interval = number(s.proactiveIntervalMinutes || 30, 1, 1440);
+  const selected = h('div', { class: 'scope-list agent-channels' }, channels.map(c => h('label', {},
+    h('input', { type: 'checkbox', value: c.id, checked: s.proactiveChannelIds?.includes(c.id) }), ` #${c.name}`)));
+  const behavior = h('details', { class: 'agent-options', open: main.checked || proactive.checked },
+    h('summary', {}, t('Channel replies and participation')),
+    toggle(t('Reply in the main timeline instead of starting a thread'), main,
+      input(t('Minimum gap between mention replies (seconds)'), gap, t('0 answers every mention. Existing threads stay in their thread.')), gap),
+    toggle(t('Participate without a mention'), proactive, h('div', { class: 'field' },
+      input(t('Minimum interval per channel (minutes)'), interval,
+        t('The agent joins these channels and may send recent messages to the model even when it stays silent. Provider charges may apply.')), selected), interval));
+
+  const rows = h('div', {});
+  function addSchedule(rule = {}, follow = !!rule.afterSilenceMinutes) {
+    const enabled = check(!rule.paused);
+    const target = h('select', { required: true }, h('option', { value: '' }, '—'),
+      h('option', { value: 'dm', selected: !!rule.dmHandle }, t('Direct message')),
+      channels.map(c => h('option', { value: c.id, selected: c.id === rule.channelId }, `#${c.name}`)));
+    const recipient = h('input', { required: true, value: rule.dmHandle || '', pattern: '[a-z0-9_.\\-]{2,32}',
+      title: t('Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.') });
+    const recipientField = input(t('Member handle without @'), recipient);
+    target.onchange = () => { recipientField.hidden = recipient.disabled = target.value !== 'dm'; };
+    target.onchange();
+    const first = h('input', { type: 'datetime-local', required: true });
+    const original = Number(rule.startAt);
+    if (original) first.value = new Date(original - new Date(original).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const initial = first.value;
+    const minutes = follow ? number(rule.afterSilenceMinutes || 60, 1, 10080) : number(rule.repeatMinutes || 0, 0, 10080);
+    const prompt = h('textarea', { rows: 2, required: true, maxLength: 2048, value: rule.prompt || '' });
+    const row = h('div', { class: 'agent-schedule' },
+      h('div', { class: 'row' }, h('label', { class: 'check' }, enabled, follow ? t('Follow-up enabled') : t('Schedule enabled')),
+        h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete'))),
+      h('div', { class: 'row' }, input(t('Destination'), target), recipientField),
+      follow ? input(t('Minutes of silence'), minutes, t('Once after a reply. Any new activity cancels it.')) :
+        h('div', { class: 'row' }, input(t('First send'), first, Intl.DateTimeFormat().resolvedOptions().timeZone),
+          input(t('Repeat every (minutes)'), minutes, t('0 for once, 15–10080 to repeat.'))),
+      input(t('Message instructions'), prompt));
+    row.read = () => {
+      const n = minutes.valueAsNumber;
+      if (!follow && n > 0 && n < 15) throw new Error(t('0 for once, 15–10080 to repeat.'));
+      const time = follow ? { afterSilenceMinutes: n } : {
+        startAt: first.value === initial ? rule.startAt : String(new Date(first.value).getTime()), repeatMinutes: n };
+      const destination = target.value === 'dm' ? { dmHandle: recipient.value,
+        dmUserId: recipient.value === rule.dmHandle ? rule.dmUserId : undefined } : { channelId: target.value };
+      return { ...time, ...destination, prompt: prompt.value, paused: !enabled.checked };
+    };
+    rows.append(row);
+  }
+  for (const rule of s.schedules || []) addSchedule(rule);
+  const schedules = h('details', { class: 'agent-options', open: !!rows.children.length },
+    h('summary', {}, t('Proactive DMs, channel posts and follow-ups')),
+    h('p', { class: 'muted small' }, t('Choose an allowed channel or a member. The agent joins selected channels. One schedule and one follow-up per destination, up to 10 rules.')),
+    rows, h('div', { class: 'row' }, h('button', { class: 'btn sm', type: 'button', onclick: () => addSchedule() }, t('Add schedule')),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => addSchedule({}, true) }, t('Add follow-up'))));
+  return { fields: [behavior, schedules], read(allowed, allowDms) {
+    const proactiveChannelIds = proactive.checked ? [...selected.querySelectorAll('input:checked')].map(c => c.value) : [];
+    if (proactive.checked && !proactiveChannelIds.length) throw new Error(t('Select a channel for participation.'));
+    const schedules = [...rows.children].map(row => row.read());
+    const ids = [...proactiveChannelIds, ...schedules.filter(r => !r.paused && r.channelId).map(r => r.channelId)];
+    if ((allowed && ids.some(id => !allowed.includes(id))) || (!allowDms && schedules.some(r => r.dmHandle)))
+      throw new Error(t('Allow the selected channels or direct messages first.'));
+    return { replyInChannel: main.checked, replyIntervalSeconds: main.checked ? gap.valueAsNumber : 0,
+      proactiveChannelIds, proactiveIntervalMinutes: proactive.checked ? interval.valueAsNumber : 0, schedules };
+  } };
+}
+
+function editAgent(url, runners, channels, agent) {
+  const s = agent?.spec || { allowDms: true };
+  const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent,
+    title: t('Use 2–32 characters: a–z, 0–9, dot, underscore or hyphen. Omit @.') });
+  const display = h('input', { value: s.displayName || '', maxLength: 80 });
+  const runner = h('select', { required: true }, runners.map(r => h('option', { value: r.id, selected: r.id === s.runnerId }, r.name)));
+  const model = h('input', { required: true, value: s.model || '', maxLength: 256 });
+  const prompt = h('textarea', { rows: 5, maxLength: 16384, value: s.systemPrompt || '' });
+  const peers = h('input', { value: (s.peers || []).join(', '), placeholder: 'scout, reviewer' });
+  const tools = h('input', { value: (s.tools || []).join(', '), placeholder: 'search_docs' });
+  const list = input => input.value.split(',').map(v => v.trim()).filter(Boolean);
+  const all = h('input', { type: 'checkbox', checked: s.allChannels });
+  const dms = h('input', { type: 'checkbox', checked: s.allowDms });
+  const choices = h('div', { class: 'scope-list agent-channels', hidden: all.checked }, channels.map(c => h('label', {},
+    h('input', { type: 'checkbox', value: c.id, checked: s.channelIds?.includes(c.id) }), ` #${c.name}`)));
+  all.onchange = () => { choices.hidden = all.checked; };
+  const input = (title, control, hint) => { control.setAttribute('aria-label', title); return field(title, control, hint); };
+  const restPurpose = tool => `rest:${tool.name}:${tool.apiKeyHeader ? 'key' : 'bearer'}`;
+  function endpoint(kind, title, tokenLabel, tool) {
+    const old = tool ? tool.key : s[kind + 'Key'];
+    const original = tool ? tool.url : s[kind + 'Url'];
+    const address = h('input', { type: 'url', value: original || '', required: !!tool, maxLength: 2048, placeholder: 'https://…' });
+    const secret = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 318 });
+    const clear = h('input', { type: 'checkbox' });
+    return {
+      fields: h('div', { class: 'row agent-endpoint' }, input(title, address),
+        input(tokenLabel, secret, old ? h('label', {}, clear, ' ', t('Clear saved token'), ' · ', t('Leave blank to keep the saved token.')) : t('Optional. Encrypted for the runner.'))),
+      async read(purpose = kind) {
+        const dest = address.value.trim();
+        if (dest) {
+          const url = new URL(dest);
+          if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(dest))
+            throw new Error(t('Enter an HTTP(S) URL without credentials, query or fragment.'));
+        }
+        const changed = s.runnerId !== runner.value || dest !== original || (tool && purpose !== restPurpose(tool));
+        if (old && changed && !clear.checked && !secret.value) throw new Error(t('Replace or clear saved tokens after changing a runner, endpoint, tool name or header.'));
+        const key = secret.value ? await sealCredential(runners.find(r => r.id === runner.value), purpose, handle.value, dest, secret.value) : clear.checked ? undefined : old;
+        return tool ? { url: dest, key } : { [kind + 'Url']: dest, [kind + 'Key']: key };
+      },
+    };
+  }
+  const automation = agentAutomation(s, channels, input);
+  const provider = endpoint('model', t('Model base URL'), t('Model API token'));
+  const mcp = endpoint('mcp', t('MCP endpoint'), t('MCP token'));
+  const rest = h('div', {});
+  function addRest(tool = {}) {
+    const name = h('input', { required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', value: tool.name || '', placeholder: 'lookup_issue' });
+    const description = h('input', { required: true, maxLength: 512, value: tool.description || '' });
+    const query = h('input', { value: (tool.query || []).join(', '), placeholder: 'project, issue_id' });
+    const header = h('select', {}, h('option', { value: 'bearer' }, 'Authorization: Bearer'),
+      h('option', { value: 'key', selected: tool.apiKeyHeader }, 'X-API-Key'));
+    const api = endpoint('rest', t('GET endpoint'), t('REST API token'), tool);
+    const row = h('div', { class: 'agent-schedule' },
+      h('div', { class: 'row' }, input(t('Tool name'), name), input(t('Description'), description)), api.fields,
+      h('div', { class: 'row' }, input(t('Required query parameters'), query), input(t('Authentication header'), header)),
+      h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete')));
+    row.read = async () => {
+      const definition = { name: name.value, description: description.value.trim(), query: list(query), apiKeyHeader: header.value === 'key' };
+      return { ...definition, ...await api.read(restPurpose(definition)) };
+    };
+    rest.append(row);
+  }
+  for (const tool of s.restTools || []) addRest(tool);
+  const inherit = h('input', { type: 'checkbox', checked: !s.builtins });
+  const builtinOptions = [
+    ['calculator', t('Arithmetic and percentages')], ['datetime', t('Dates and time zones')],
+    ['unit_convert', t('Unit conversion')], ['data_analysis', t('CSV and JSON statistics')],
+    ['python', t('Isolated Python without network or files')], ['read_url', t('Read public HTTPS links in the current question')],
+  ];
+  const builtinList = h('div', { class: 'scope-list', hidden: inherit.checked }, builtinOptions.map(([name, description]) =>
+    h('label', {}, h('input', { type: 'checkbox', value: name, checked: s.builtins?.enabled?.includes(name), 'aria-label': name }),
+      h('span', {}, h('code', {}, name), h('span', { class: 'desc' }, description)))));
+  inherit.onchange = () => { builtinList.hidden = inherit.checked; };
+  const skills = h('div', {});
+  function addSkill(name = '', text = '') {
+    const title = h('input', { value: name, required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', placeholder: 'code-review', 'aria-label': t('Skill name') });
+    const body = h('textarea', { value: text, required: true, rows: 5, 'aria-label': 'SKILL.md' });
+    const file = h('input', { type: 'file', accept: '.md,text/markdown', 'aria-label': 'SKILL.md' });
+    file.onchange = async () => {
+      const selected = file.files[0];
+      if (!selected) return;
+      try {
+        if (selected.size > 48 * 1024) throw new Error(t('Agent settings must fit in 48 KiB.'));
+        body.value = await selected.text();
+      } catch (e) {
+        file.value = '';
+        if (file.isConnected) dialogError(e.message, file);
+      }
+    };
+    const row = h('div', { class: 'field' }, h('div', { class: 'row agent-skill' }, title, file,
+      h('button', { type: 'button', class: 'btn sm danger', onclick: () => row.remove() }, t('Delete'))), body);
+    row.read = () => [title.value, body.value];
+    skills.append(row);
+  }
+  Object.entries(s.skills || {}).forEach(([name, text]) => addSkill(name, text));
+  return openDialog({ title: agent ? '@' + s.handle : t('New agent'), wide: true, submit: t('Save'),
+    body: [h('div', { class: 'row' }, input(t('Handle'), handle), input(t('Display name'), display)),
+      h('div', { class: 'row' }, input(t('Runner'), runner), input(t('Model ID'), model)), provider.fields,
+      input(t('System prompt'), prompt), h('div', { class: 'field' }, h('div', { class: 'row' },
+        h('label', {}, dms, ' ', t('Allow direct messages')), h('label', {}, all, ' ', t('Allow all unencrypted channels and groups'))), choices),
+      automation.fields, input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
+      h('details', { class: 'agent-options', open: !!s.skills }, h('summary', {}, t('Markdown skills')), skills,
+        h('button', { type: 'button', class: 'btn sm', onclick: () => addSkill() }, t('Add skill'))),
+      h('details', { class: 'agent-options', open: !!s.builtins }, h('summary', {}, t('Built-in tools')),
+        agent && h('code', {}, t('Agent ID: {id}', { id: agent.user.id })),
+        h('p', { class: 'muted small' }, t('Only tools granted locally for this agent can run. No grants by default. Direct questions only. Results go to the model.')),
+        h('label', {}, inherit, ' ', t('Use runner defaults')), builtinList),
+      h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools)),
+      h('details', { class: 'agent-options', open: !!rest.children.length }, h('summary', {}, t('REST API tools')),
+        h('p', { class: 'muted small' }, t('Up to 8 read-only JSON tools. Match the URL and comma-separated query names approved by the runner. Keep secrets out of URLs. Results go to the model.')),
+        rest, h('button', { type: 'button', class: 'btn sm', onclick: () => addRest() }, t('Add REST tool')))],
+    onSubmit: async () => {
+      const entries = [...skills.children].map(row => row.read());
+      const files = Object.fromEntries(entries);
+      if (Object.keys(files).length !== entries.length) throw new Error(t('Skill names must be unique.'));
+      const channelIds = all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value);
+      const body = { handle: handle.value, displayName: display.value, runnerId: runner.value, model: model.value.trim(), systemPrompt: prompt.value,
+        ...automation.read(all.checked ? null : channelIds, dms.checked), ...await provider.read(), ...await mcp.read(),
+        builtins: inherit.checked ? undefined : { enabled: [...builtinList.querySelectorAll('input:checked')].map(c => c.value) },
+        restTools: await Promise.all([...rest.children].map(row => row.read())), skills: files, tools: list(tools), peers: list(peers),
+        allowDms: dms.checked, allChannels: all.checked, channelIds, paused: !!s.paused };
+      return api(agent ? 'PUT' : 'POST', agent ? `${url}/${agent.user.id}` : url, body);
+    } });
+}
+
 const WORKSPACE = {
+  async agents(wsId) {
+    const base = `/v1/workspaces/${wsId}`;
+    const url = `${base}/agents`;
+    const [{ runners = [], agents = [], disabled }, { channels = [] }] = await Promise.all([api('GET', url), api('GET', `${base}/default-channels`)]);
+    const paired = runners.filter(r => r.publicKey);
+    const add = act(async () => {
+      const name = h('input', { required: true, maxLength: 80, 'aria-label': t('Runner'), placeholder: 'office-runner' });
+      const invite = await openDialog({ title: t('Add runner'), body: field(t('Runner'), name), submit: t('Create'),
+        onSubmit: () => api('POST', `${base}/agent-runners`, { name: name.value }) });
+      if (!invite) return false;
+      await showSecret(invite.runner.name, [[t('Pairing code (valid for 10 minutes)'), invite.code]]);
+    });
+    const manage = a => act(async () => !!await editAgent(url, paired, channels, a));
+    const runnerTable = table([t('Runner'), t('Last seen'), ''], runners.map(r => h('tr', {},
+      h('td', {}, r.name, ' ', !r.publicKey ? badge(t('Pairing')) : Date.now() - Number(r.lastSeen) < 60000 ? badge(t('Online'), 'ok') : badge(t('Offline'))),
+      h('td', {}, r.publicKey ? ago(r.lastSeen) : [t('Expires'), ' ', when(r.expiresAt)]),
+      h('td', { class: 'actions' }, h('button', { class: 'btn sm danger', onclick: act(() => confirmAction({ title: t('Revoke'),
+        text: t('This disconnects the runner, pauses its agents and clears their saved tokens.'), submit: t('Revoke'),
+        onSubmit: () => api('DELETE', `${base}/agent-runners/${r.id}`) })) }, t('Revoke'))))), empty('plug', t('Add runner'), t('Pair a runner on your own infrastructure first.')));
+    const agentTable = table([t('Agents'), t('Runner'), t('Model ID'), ''], agents.map(a => h('tr', {},
+      h('td', {}, who(a.user, a.spec.paused ? t('Paused') : '')), h('td', {}, runners.find(r => r.id === a.spec.runnerId)?.name || '—'), h('td', {}, a.spec.model),
+      h('td', { class: 'actions' }, menu([
+        !disabled && paired.length > 0 && [t('Manage'), manage(a)],
+        !disabled && a.spec.runnerId && [a.spec.paused ? t('Resume') : t('Pause'), act(() => api('PUT', `${url}/${a.user.id}`, { ...a.spec, paused: !a.spec.paused }))],
+        [t('Delete'), act(() => confirmByName({ title: t('Delete @{handle}?', { handle: a.user.handle }), name: a.user.handle,
+          text: t('They lose access to its conversations. Their messages stay.'), submit: t('Delete'), onSubmit: () => api('DELETE', `${url}/${a.user.id}`) })), { danger: true }],
+      ])))), empty('bot', t('Agents'), paired.length ? t('New agent') : t('Pair a runner on your own infrastructure first.')));
+    return { head: h('button', { class: 'btn', onclick: () => route() }, t('Refresh')), body: [
+      disabled && h('p', { class: 'secret-note' }, t('Agents are disabled on this server.')),
+      section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
+        runnerTable, h('a', { class: 'btn ghost sm', href: 'https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin', target: '_blank', rel: 'noopener noreferrer' }, 'orbits-ai-runtime', icon('external'))),
+      section(t('Agents'), t('Only allow conversations whose content can be sent to the configured model.'),
+        h('button', { class: 'btn primary', disabled: disabled || !paired.length || agents.length >= 10, onclick: manage() }, t('New agent')), agentTable)] };
+  },
+
   async members(wsId) {
     const list = await paged([t('Member'), t('Email'), t('Permissions'), t('Joined'), ''],
       async after => {

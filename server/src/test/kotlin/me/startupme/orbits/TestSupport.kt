@@ -163,9 +163,9 @@ class Conn(private val ws: DefaultClientWebSocketSession, private val json: Bool
     }
 }
 
-suspend fun ApplicationTestBuilder.connect(token: String, json: Boolean = false): Pair<Conn, ServerFrame> {
+suspend fun ApplicationTestBuilder.connect(token: String, json: Boolean = false, agentId: Long = 0, revision: Long = 0): Pair<Conn, ServerFrame> {
     val client = createClient { install(WebSockets) }
     val ws = client.webSocketSession("/v1/ws") { if (json) header("Sec-WebSocket-Protocol", JSON_SUBPROTOCOL) }
     val conn = Conn(ws, json)
-    return conn to conn.request(ClientFrame.newBuilder().setAuth(AuthOp.newBuilder().setToken(token).setProtocolVersion(1)))
+    return conn to conn.request(ClientFrame.newBuilder().setAuth(AuthOp.newBuilder().setToken(token).setProtocolVersion(1).setAgentId(agentId).setAgentRevision(revision)))
 }

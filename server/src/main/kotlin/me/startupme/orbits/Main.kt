@@ -189,7 +189,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
         outbox.handle(Outbox.Kind.FEEDBACK) { job, last -> feedback.run(job, last) }
     }
     val mail = AccountMail(db, hub, mailer, settings.publicUrl, settings.digestDelayMinutes * 60_000)
-    val userBlocks = UserBlocks(db)
+    val userBlocks = UserBlocks(db, hub)
     val uploads = UploadService(db, storage, settings.maxUploadBytes)
     val linkPreviews = LinkPreviews(db)
     val bots = BotService(db, hub, webhooks)
@@ -207,9 +207,10 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     init { outbox.handle(Outbox.Kind.REPORT) { job, _ -> reports.notify(job.target, job.payload) } }
     val notifications = NotificationService(db, webhooks, settings.webhookAllowPrivate, vapid, settings.pushGateways.keys)
     val ephemeral = Ephemeral(db, hub)
-    val streams = Streams(db, hub, timeline)
+    val agents = AgentService(db, hub, conversations)
+    val streams = Streams(db, hub, timeline, conversations)
     val mls = Mls(db, hub)
-    val gateway = Gateway(auth, conversations, timeline, ephemeral, streams, mls, hub)
+    val gateway = Gateway(auth, conversations, timeline, ephemeral, streams, mls, hub, agents)
 }
 
 fun Application.orbits(s: Services) {

@@ -42,6 +42,7 @@ message AdminUsers {
 // GET and PUT /v1/admin/server-policy (server:admin).
 message ServerPolicy {
   bool public_server = 1;
+  optional bool agents_disabled = 2; // unset on PUT preserves the external runner policy
 }
 
 message SetSuspension {

@@ -196,6 +196,21 @@ class Timeline(
         membershipDraft(change, userId, p.userId) { after?.invoke(dsl, c); emptyList() }
     }
 
+    /** Proactive turns cannot supply mentions, attachments, actions or a different destination. */
+    internal fun agentPost(dsl: DSLContext, p: Principal, id: Long, root: Long, text: String): SendResult {
+        val c = requireMember(dsl, id, p.userId)
+        if (c.e2ee || c.archived || c.workspaceId != p.agentWorkspace) throw forbidden("agent access denied")
+        requireDmAllowed(dsl, c, p.userId)
+        val body = Plain.newBuilder().apply {
+            messageBuilder.setThreadRootSeq(root).contentBuilder.text = text
+        }.build()
+        validate(dsl, p, c, body)
+        val draft = Draft(null, { plain = body }, root.takeIf { it != 0L }, countsAsMessage = root == 0L)
+        val (event, members) = writeEvent(dsl, c, p.userId, p.deviceId, Random.nextLong(1, Long.MAX_VALUE), draft, mutableListOf())
+        afterCommit { publishEvent(event, members) }
+        return SendResult.newBuilder().setConversationId(id).setSeq(event.seq).setCreatedAt(event.createdAt).build()
+    }
+
     /** Commit the event with the membership and publish only after commit. */
     internal fun channelJoined(dsl: DSLContext, channel: ConversationsRecord, actorId: Long, deviceId: Long, userId: Long) {
         val (event, members) = writeEvent(dsl, channel, actorId, deviceId, Random.nextLong(1, Long.MAX_VALUE),

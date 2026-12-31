@@ -49,6 +49,7 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
     suspend fun delete(userId: Long, actor: Principal) {
         val conversations = db.tx { dsl ->
             val user = dsl.selectFrom(USERS).where(USERS.ID.eq(userId), USERS.DELETED_AT.isNull).fetchOne() ?: throw notFound("user not found")
+            if (user.isAgent) throw invalid("delete agents from the Agents tab")
             if (Scopes.SERVER_ADMIN in serverScopes(dsl, user.id) && serverAdmins(dsl) <= 1) throw invalid("the last server admin cannot be deleted")
             val sole = soleAdminOf(dsl, user.id)
             if (sole.isNotEmpty()) {
@@ -145,6 +146,10 @@ class AdminService(private val db: Db, private val hub: Hub, private val account
             val updated = dsl.update(USERS).set(USERS.SUSPENDED_AT, if (r.suspended) now() else null)
                 .where(USERS.ID.eq(userId), USERS.DELETED_AT.isNull).execute()
             if (updated == 0) throw notFound("user not found")
+            val runners = me.startupme.orbits.db.Tables.AGENT_RUNNERS
+            val agents = me.startupme.orbits.db.Tables.WORKSPACE_AGENTS
+            dsl.update(runners).set(runners.REVISION, runners.REVISION.plus(1L))
+                .where(runners.ID.`in`(dsl.select(agents.RUNNER_ID).from(agents).where(agents.USER_ID.eq(userId)))).execute()
             if (r.suspended) {
                 dsl.deleteFrom(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.USER_ID.eq(userId)).execute()
                 endSessions(dsl, SESSIONS.USER_ID.eq(userId))

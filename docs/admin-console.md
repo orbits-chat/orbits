@@ -6,7 +6,7 @@ separately. Sign in with an orbits account. What you see follows your scopes (D1
 | Account holds | Sees |
 |---|---|
 | `server:admin` | **Server**: stats; users (search, suspend, set password, grant or drop `server:admin`, delete); every workspace (create with name, description, photo, directory listing and open participation; see which are listed; open any of them); every registered app (suspend: its bots stop working and nobody can install it; delete). Plus everything below for every workspace |
-| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), app catalog (installed badges, install, open app settings when offered), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, default channels, moderator deletion, delete) |
+| `workspace:admin` in a workspace | That workspace: members (scopes, remove), invites, bots (create, new token, delete, webhook log), agents and external runners, app catalog (installed badges, install, open app settings when offered), installed apps (uninstall), settings (name, description, photo, directory listing, who can join, default channels, moderator deletion, delete) |
 | `members:invite` / `members:remove` | That workspace's members, plus invites or the remove button |
 | any account | **Developers** (`/developers` lands here): register OAuth apps; per app: settings, an install-link builder (PKCE, token exchange command), installations, webhook test and 7-day log, new secrets, delete. **API reference**: a guide for app authors (install flow, calling the API, webhook signature checks in Node and Python, scopes, limits) and the `.proto` files this server was built with, copied in at build time so they always match |
 
@@ -15,6 +15,51 @@ protection.
 
 The console speaks English, Korean, Japanese and German: it follows the browser, and the picker in the sidebar
 switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays English.
+
+## Workspace agents
+
+**Workspace → Agents** manages native agent accounts. Orbits handles identity, access, configuration and messaging. The organization runs [orbits-ai-runtime](https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin) on its own host. No inbound port, model execution, tool calls or customer-supplied scripts on the Orbits server.
+
+1. Choose **Add runner**. Give the single-use pairing code to the operator over a secure channel. It expires after ten minutes. Revoke unused invitations; pending runners count toward the limit of three per workspace.
+2. Start the runner with `RUNNER_MODE=paired`, `RUNNER_CODE`, `ORBITS_URL`, `LLM_BASE_URL` and a persistent writable volume at `/data`. Protect the volume: it contains the runner token and private key. Remove the code after pairing. Allow outbound HTTPS and WSS to Orbits and access to the approved model and optional MCP or REST endpoints.
+3. Choose **Refresh → New agent**. Enter a unique handle, runner, OpenAI-compatible model ID and prompt. The base URL can be omitted to use the runner's local setting. Prefer locally mounted secrets; optional per-agent tokens require an explicit matching endpoint. The browser seals them for the runner using RSA-OAEP/SHA-256. Use a trusted HTTPS admin page. Prompts, skill text, URLs and tool names are **not** secret fields.
+4. Allow DMs and/or selected active public channels. The all-channels option also permits private groups. Normally, invite the agent or mention it using autocomplete. The automation settings below explicitly join their selected channels. Joining allows that runner to read the conversation's history; inform members first. End-to-end encrypted conversations cannot include native agents. Tightening access removes disallowed memberships.
+5. Optional: add Markdown instructions as named skills, not programs. MCP requires both a locally approved endpoint and tool names. The runtime additionally requires `readOnlyHint`; use a trusted MCP server with read-only credentials. For delegation, authorize each peer by handle on both agents, on the same runner, in the same channel. Only one handoff is allowed per answer; delegated turns have no MCP, REST or hosted search access.
+
+**Manage**, **Pause**, **Resume** and **Delete** are in the agent's menu. A changed configuration disconnects the old session. Runners sync every 15 seconds; the last-seen badge is a heartbeat, not a model health check. **Revoke** disconnects the runner, pauses its agents and removes their sealed tokens. Reassign them to a new runner before resuming. Deleting an agent keeps its messages, as with bots.
+
+**Server → Overview → Allow external agent runners** is independent of **Public server**. Turning it off closes all native sessions on this core and prevents new pairings, assignments and connections. It does not disable legacy bot tokens or delete settings. The default is external execution only; there is no hosted inference mode.
+
+### Built-in tools
+
+In **Manage → Built-in tools**, give the displayed numeric agent ID to the runner operator. They must grant tools for that ID in the [local policy](https://github.com/orbits-chat/orbits-ai-runtime#built-in-tools). No local grants means no built-ins. **Use runner defaults** inherits those grants, including on older servers. Uncheck it to select an explicit subset, or leave every tool unchecked to deny all. The console cannot expand the local policy. Changes sync like other agent settings. Use distinct names for MCP, REST and built-in functions.
+
+The six tools are `calculator`, `datetime`, `unit_convert`, `data_analysis`, `python` and `read_url`. The first five use a separate networkless sandbox. The URL reader accepts only a public HTTPS link supplied in the current question. Only direct conversations, mentions and normal thread replies can use built-ins, not delegated or automated turns. Tool inputs may contain message text, and results go to the configured model. Do not submit private links or credentials.
+
+### REST API tools
+
+Upgrade both the server and the paired runner. First have the operator approve the exact GET endpoint and required parameter names in the [runner's `REST_ENDPOINTS_FILE`](https://github.com/orbits-chat/orbits-ai-runtime#rest-api-tools-paired-mode). No endpoints are enabled by default.
+
+In **Manage → REST API tools → Add REST tool**, enter a unique function name (e.g. `lookup_issue`), a description, the fixed URL and the same comma-separated parameter names (e.g. `project, id`). Leave the list empty for a parameterless endpoint. Choose `Authorization: Bearer` or `X-API-Key` if needed. Never put credentials, a query string or a fragment in the URL. Maximum 8 tools per agent, each with up to 8 required string parameters. Only use read-only services and credentials: the model chooses query values, and results are sent to the model and may be shared in replies or scheduled posts.
+
+**Which settings win?** The console controls the model ID, prompt and assigned tools. A saved per-agent token replaces the local model, MCP or REST credential in memory, not in the runner's environment. A blank field keeps the saved token; **Clear saved token** restores the local fallback. Replace or clear a token when changing the runner, endpoint, REST tool name or header. Endpoint and tool permissions stay local: the runner refuses an unapproved assignment, even if the console accepted the save. Console changes sync automatically; changing local configuration requires restarting the runner with the new settings.
+
+### Channel replies, participation and proactive messages
+
+Upgrade the server (migration V43) and the paired runner before enabling these settings under **Manage**. All are off for existing and new agents. By default a channel mention starts a thread; DMs and participating threads work as before.
+
+| Control | When it runs | Frequency |
+|---|---|---|
+| **Reply in the main timeline** | Top-level mentions in allowed channels and groups. Existing threads stay in the thread. | 0–86400 seconds between main-timeline mention replies per conversation. 0 means every eligible mention. |
+| **Participate without a mention** | A new top-level human message with no mentions in one of up to 20 selected public channels. The model can stay silent. The same placement setting applies. | At most one check every 1–1440 minutes per channel, including silent checks. |
+| **Add schedule** | First DM to an active human workspace member, or a post in a selected public channel. Enter instructions for the model, e.g. `Send a brief reminder to update the release checklist.` | First send in your browser's time zone. 0 for once or repeat every 15–10080 elapsed minutes (1440 = 24 hours, not DST-adjusted). |
+| **Add follow-up** | One check after the agent answers in the chosen DM or channel. Any newer timeline event in the conversation cancels it. A follow-up never schedules another. | Wait 1–10080 minutes. Pending follow-ups are cleared on disconnect, pause or reconfiguration. |
+
+Each schedule or follow-up has its own enable switch. Maximum 10 rules per agent, one of each kind per destination. DMs must be allowed; handles are pinned to user IDs, and blocks and membership are checked again at delivery. Active automation joins the selected channels on save, even when the general channel permission is narrower than “all”. You must allow those channels first. Disabling automation does not revoke membership: remove the channel from the access list to revoke access.
+
+Participation can send recent channel messages to the provider and incur costs even when no answer is posted. Unmentioned checks and follow-ups have no tools. Timed prompts can use the assigned tools, including hosted search if enabled on the runner, but receive no conversation history. Do not put secrets in instructions. Only use tools whose results are safe for the selected audience.
+
+The [API contract](../proto/orbits/v1/agent.proto) supports up to 10 agents per workspace. Active agent streams require an eligible message no older than two minutes. The core limits each workspace to 3 simultaneous streams and 30 starts (including automation reservations) per rolling minute, one active stream per agent/conversation, and 128 active agent streams across the node. Streams expire after 120 seconds, with up to 4 updates per second. These live limits and ordinary stream deduplication are in memory. For proactive actions the runner reserves a slot before inference via `AgentAction`, then submits plain text within 120 seconds. No general `Send` or `CreateConversation` access. The database records the last slot per agent, action and destination, so reconnecting cannot repeat it. Delivery is best effort: missed slots over two minutes old, failed generations and silent decisions are not retried. These limits govern messaging, not the customer's provider bill.
 
 ## Default channels
 
@@ -57,14 +102,14 @@ blocks; switching it off stops new blocks without removing or disabling existing
 
 Migration V37 adds `admin_audit`. This is a restricted database record, not a public API or an admin UI feed.
 It covers authenticated server administration, password and scope changes, workspace management (including invites,
-bot credentials and app approvals), and member reads disclosing admin-only email fields. Ordinary directory reads,
+bot credentials, runner enrollment, agent settings and app approvals), and member reads disclosing admin-only email fields. Ordinary directory reads,
 voluntary departures, static page requests, authentication failures before a principal exists and malformed requests
 rejected before the operation are not administrative events. Login security logs are a separate concern.
 
 - `occurred_at` is Unix milliseconds. `actor_id` is the authenticated user; `source_ip` is the numeric client address
   when available, subject to the configured proxy trust boundary. Restrict direct access when trusting forwarded headers.
 - `action` identifies the operation, not the request body. `resource_id` is the numeric route ID (workspace, user or app),
-  or the workspace on app approval. `subject_id` identifies a nested member, bot or app. `returned_user_ids` contains
+  or the workspace on app approval. `subject_id` identifies a nested member, agent, runner, bot or app. `returned_user_ids` contains
   numeric IDs for privileged user results, workspace creators or app owners, never search terms, passwords or tokens.
 - `status` is the handler outcome, not proof that the client received the response. Mutations first commit an intent;
   a persistent NULL means the outcome is unknown. Check actual state before retrying. Reads are logged before release.

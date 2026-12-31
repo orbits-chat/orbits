@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package orbits.v1;
+
+import "orbits/v1/timeline.proto";
+
+option java_package = "me.startupme.orbits.proto.v1";
+option java_multiple_files = true;
+
+// Workspace admin only, under /v1/workspaces/{id}:
+//   GET    /agents                       -> AgentRoster
+//   POST   /agents            AgentSpec  -> WorkspaceAgent
+//   PUT    /agents/{uid}      AgentSpec  -> WorkspaceAgent (full replacement, same handle)
+//   DELETE /agents/{uid}                 -> Ok
+//   POST   /agent-runners     NewRunner  -> RunnerInvite (single-use code, ten minutes)
+//   DELETE /agent-runners/{runner}       -> Ok (also pauses and unassigns its agents)
+// The runner pairs once and keeps its own key pair. Neither credential is an ordinary user/bot token.
+//   POST /v1/agent-runners/pair   PairRunner         -> RunnerCredential
+//   POST /v1/agent-runners/sync   SyncAgentRunner    -> AgentRoster (Bearer runner token, assigned agents only)
+// Open one /v1/ws per assigned active agent using Auth.token, Auth.agent_id and Auth.agent_revision.
+message NewRunner { string name = 1; }
+message AgentRunner {
+  int64 id = 1;
+  string name = 2;
+  int64 expires_at = 3;
+  int64 last_seen = 4;
+  bytes public_key = 5; // DER SubjectPublicKeyInfo, RSA-3072; present after pairing
+}
+message RunnerInvite {
+  AgentRunner runner = 1;
+  string code = 2;
+}
+message PairRunner {
+  string code = 1;
+  bytes public_key = 2;
+}
+message RunnerCredential { string token = 1; }
+message SyncAgentRunner { int64 revision = 1; }
+message AgentRoster {
+  repeated AgentRunner runners = 1;
+  repeated WorkspaceAgent agents = 2;
+  bool disabled = 3;
+  int64 revision = 4;
+  bool unchanged = 5;
+}
+message WorkspaceAgent {
+  User user = 1;
+  AgentSpec spec = 2;
+  int64 revision = 3;
+}
+message AgentSpec {
+  string handle = 1;
+  string display_name = 2;
+  int64 runner_id = 3;
+  string model = 4;
+  string system_prompt = 5;
+  bool all_channels = 6; // may join, not a grant to read before joining
+  repeated int64 channel_ids = 7;
+  bool allow_dms = 8;
+  repeated string peers = 9; // mutually permitted agent handles on this runner
+  map<string, string> skills = 10; // name -> Markdown, never a path
+  string model_url = 11; // must be allowed on the runner
+  bytes model_key = 12; // RSA-OAEP/SHA-256, label orbits-agent-v1:model:<handle>:<model_url>
+  string mcp_url = 13;
+  bytes mcp_key = 14; // RSA-OAEP/SHA-256, label orbits-agent-v1:mcp:<handle>:<mcp_url>
+  repeated string tools = 15;
+  bool paused = 16;
+  bool reply_in_channel = 17; // top-level channel/group messages only; existing threads stay in their thread
+  repeated int64 proactive_channel_ids = 18; // explicit public plaintext channels only
+  int32 proactive_interval_minutes = 19; // 0 disables unmentioned turns, otherwise 1–1440 per channel
+  repeated AgentSchedule schedules = 20;
+  int32 reply_interval_seconds = 21; // minimum gap between main-timeline mention replies per conversation; 0 = every mention
+  repeated AgentRestTool rest_tools = 22;
+  AgentBuiltins builtins = 23; // absent: inherit local grants for this agent; present and empty: deny all
+}
+
+message AgentBuiltins {
+  repeated string enabled = 1; // can only narrow the runner's per-agent allowlist
+}
+
+// Read-only JSON GET. The runner must independently approve the endpoint and query names.
+message AgentRestTool {
+  string name = 1;
+  string description = 2;
+  string url = 3; // fixed URL, no credentials, query or fragment
+  repeated string query = 4; // required string arguments; values are URL-encoded by the runner
+  bytes key = 5; // sealed for this runner, agent, tool name, header and URL
+  bool api_key_header = 6; // X-API-Key instead of Authorization: Bearer
+}
+
+// Pick a channel or a workspace member. The server pins the handle to a user ID on save.
+message AgentSchedule {
+  int64 channel_id = 1;
+  string dm_handle = 2;
+  int64 dm_user_id = 3;
+  int64 start_at = 4; // Unix milliseconds
+  int32 repeat_minutes = 5; // 0 once, otherwise 15–10080, elapsed time
+  string prompt = 6;
+  bool paused = 7;
+  int32 after_silence_minutes = 8; // instead of start_at and repeat_minutes: follow up once after an unanswered reply
+}

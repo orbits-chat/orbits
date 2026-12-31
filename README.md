@@ -82,7 +82,7 @@ Set `ORBITS_IMAGE=ghcr.io/orbits-chat/orbits:latest` in `.env`. Going to product
 
 ## The console
 
-Server admins manage people, workspaces and apps; workspace admins manage their members, invites, bots and apps;
+Server admins manage people, workspaces and apps; workspace admins manage their members, invites, bots, agents and apps;
 every account gets a developer section with app registration, an install-link builder and the API reference built
 from the server's own protocol files.
 
@@ -159,6 +159,8 @@ ws.onmessage = e => console.log(JSON.parse(e.data)) // ready, then every event, 
 ## Agents and apps
 
 <img src="docs/images/agent.png" alt="An agent streaming its answer, stopped mid-sentence, with feedback buttons" width="620" align="right">
+
+**Native workspace agents.** In [Workspace → Agents](docs/admin-console.md#workspace-agents), pair a runner on your own infrastructure. Set a model, prompt, Markdown skills, [built-in tools](docs/admin-console.md#built-in-tools), read-only MCP and [REST tools](docs/admin-console.md#rest-api-tools), channel permissions and peer agents. Optionally allow main-timeline replies, unmentioned participation in selected channels, scheduled DMs and posts, or a single follow-up after silence. Orbits handles the messages; the runner makes the model and tool calls. No inbound port is needed. Agents cannot join end-to-end encrypted conversations.
 
 **A bot in five minutes.** A workspace admin creates a bot in the console and gets a token.
 [`examples/agent`](examples/agent/agent.mjs) is a dependency-free Node agent that streams, shows "thinking",

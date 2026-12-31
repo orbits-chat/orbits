@@ -10,11 +10,16 @@ import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.ServerPolicy
 import org.jooq.DSLContext
 
-class UserBlocks(private val db: Db) {
+class UserBlocks(private val db: Db, private val hub: Hub) {
     suspend fun policy(p: Principal, update: ServerPolicy? = null): ServerPolicy = db.tx { dsl ->
         requireServerAdmin(dsl, p.userId)
-        if (update != null) dsl.update(SERVER_POLICY).set(SERVER_POLICY.PUBLIC_SERVER, update.publicServer).execute()
-        ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).build()
+        if (update != null) {
+            dsl.update(SERVER_POLICY).set(SERVER_POLICY.PUBLIC_SERVER, update.publicServer).apply {
+                if (update.hasAgentsDisabled()) set(SERVER_POLICY.AGENTS_DISABLED, update.agentsDisabled)
+            }.execute()
+            if (update.agentsDisabled) afterCommit { hub.disconnectAgents() }
+        }
+        ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).setAgentsDisabled(agentsDisabled(dsl)).build()
     }
 
     suspend fun list(p: Principal): BlockedUsers = db.tx { list(it, p.userId) }
