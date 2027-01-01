@@ -147,9 +147,9 @@ class DeletionsTest {
             sql("insert into feedback (text, client, client_version, created_at) values ('$name', '', '', ${at(year.plusMinutes(time))})")
             sql("insert into admin_audit (occurred_at, actor_id, action) values (${at(two.plusMinutes(time))}, 1, '$name')")
             sql("insert into deletion_log (at, kind, target, seq) values (${at(log.plusMinutes(time))}, 4, 1, ${time + 5})")
-            sql("insert into abuse_reports (reporter_id, subject_id, reason, details, created_at, closed_at, decision) values (${t["alice"].user.id}, ${t["alice"].user.id}, 1, '$name', 1, ${at(year.plusMinutes(time))}, 1)")
+            sql("insert into abuse_reports (reporter_id, subject_id, conversation_id, seq, reason, details, created_at, closed_at, decision) values (${t["alice"].user.id}, 999, 0, 0, 'spam', '$name', 1, ${at(year.plusMinutes(time))}, 'dismissed')")
         }
-        sql("insert into abuse_reports (reporter_id, subject_id, reason, details, created_at) values (${t["alice"].user.id}, ${t["alice"].user.id}, 2, 'open', 1)")
+        sql("insert into abuse_reports (reporter_id, subject_id, conversation_id, seq, reason, details, created_at) values (${t["alice"].user.id}, 999, 0, 0, 'spam', 'open', 1)")
         currentServices!!.deletions.cleanup(); currentServices!!.reports.cleanup()
         assertEquals(listOf("kept"), sql("select text from feedback"))
         assertEquals(listOf("kept"), sql("select action from admin_audit where action in ('kept', 'expired')"))
