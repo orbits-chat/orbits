@@ -253,6 +253,11 @@ fun Route.restRoutes(s: Services) {
     }
     post("/v1/workspaces/{id}/agents") { call.manage("workspace.agent.create", me.startupme.orbits.proto.v1.AgentSpec.newBuilder()) { p, body -> s.agents.save(p, call.id("id"), null, body.build()) } }
     put("/v1/workspaces/{id}/agents/{uid}") { call.manage("workspace.agent.update", me.startupme.orbits.proto.v1.AgentSpec.newBuilder()) { p, body -> s.agents.save(p, call.id("id"), call.id("uid"), body.build()) } }
+    put("/v1/workspaces/{id}/agents/{uid}/tools") {
+        call.manage("workspace.agent.tools", me.startupme.orbits.proto.v1.AgentToolAccess.newBuilder()) { p, body ->
+            s.agents.tools(p, call.id("id"), call.id("uid"), body.build())
+        }
+    }
     delete("/v1/workspaces/{id}/agents/{uid}") { call.manage("workspace.agent.delete") { s.agents.delete(it, call.id("id"), call.id("uid")); ok } }
     post("/v1/workspaces/{id}/agent-runners") {
         call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -263,7 +268,7 @@ fun Route.restRoutes(s: Services) {
         call.response.header(HttpHeaders.CacheControl, "no-store")
         call.rpc(me.startupme.orbits.proto.v1.PairRunner.newBuilder()) { s.agents.pair(it.build(), call.request.origin.remoteHost) }
     }
-    post("/v1/agent-runners/sync") { call.rpc(me.startupme.orbits.proto.v1.SyncAgentRunner.newBuilder()) { s.agents.sync(call.bearer(), it.revision) } }
+    post("/v1/agent-runners/sync") { call.rpc(me.startupme.orbits.proto.v1.SyncAgentRunner.newBuilder()) { s.agents.sync(call.bearer(), it.build()) } }
 
     post("/v1/workspaces/{id}/bots") { call.manage("workspace.bot.create", CreateBot.newBuilder()) { p, body -> s.bots.create(p, call.id("id"), body.build()) } }
     get("/v1/workspaces/{id}/bots") {

@@ -113,6 +113,57 @@ class AgentTest {
         assertFalse(defaults.spec.hasBuiltins())
     }
 
+    @Test fun `only administrators see runner inventories and narrow tool access without replacing agent settings`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (id, token) = register(t)
+        val (other, _) = register(t, "other")
+        val path = "/v1/workspaces/${t.workspace.id}/agents"
+        val admin = t["alice"].token
+        val agent = rest(Post, path, admin, spec(id).setSystemPrompt("unchanged").putSkills("review", "test")
+            .setMcpUrl("https://tools.example/mcp").addTools("lookup").setMcpKey(ByteString.copyFrom(ByteArray(384))).build()).parse(WorkspaceAgent.newBuilder())
+        val uid = agent.user.id
+        val url = "$path/$uid/tools"
+        fun names(vararg tools: String) = AgentBuiltins.newBuilder().addAllEnabled(tools.toList()).build()
+        val catalog = RunnerTools.newBuilder().addAllInstalled(listOf("python", "web_search", "double_value"))
+            .addReady("web_search").addManaged("web_search").addMcp("lookup").putGrants(uid, names("double_value")).putGrants(uid + 100, names("python"))
+        fun report(c: RunnerTools.Builder) = SyncAgentRunner.newBuilder().setCatalog(c).build()
+        assertEquals(401, rest(Post, syncPath, admin, report(catalog)).status.value)
+        for (bad in listOf(catalog.clone().addInstalled("https://bad"), catalog.clone().addReady("other"), catalog.clone().addManaged("web_search")))
+            assertEquals(400, rest(Post, syncPath, token, report(bad)).status.value)
+        val sync = rest(Post, syncPath, token, report(catalog)).parse(AgentRoster.newBuilder())
+        assertEquals(0, sync.runnersCount)
+        val list = rest(Get, path, admin).parse(AgentRoster.newBuilder())
+        assertEquals(catalog.clone().removeGrants(uid + 100).build(), list.runnersList.single { it.id == id }.catalog)
+        assertFalse(list.runnersList.single { it.id == other }.hasCatalog())
+        val access = AgentToolAccess.newBuilder().setRevision(agent.revision).setBuiltins(names("web_search", "double_value"))
+            .addDisabledTools("lookup").addDisabledTools("load_skill").build()
+        assertEquals(403, rest(Put, url, t["bob"].token, access).status.value)
+        assertEquals(400, rest(Put, url, admin, access.toBuilder().setBuiltins(names("python")).build()).status.value)
+        assertEquals(400, rest(Put, url, admin, access.toBuilder().addDisabledTools("fake").build()).status.value)
+        val updated = rest(Put, url, admin, access).parse(WorkspaceAgent.newBuilder())
+        assertEquals(agent.spec.toBuilder().setBuiltins(access.builtins).addAllDisabledTools(access.disabledToolsList).build(), updated.spec)
+        assertEquals(400, rest(Put, url, admin, access).status.value)
+        assertEquals(400, rest(Post, path, admin, spec(other).setHandle("beta").setBuiltins(names("double_value")).build()).status.value)
+        val denied = rest(Put, url, admin, access.toBuilder().setRevision(updated.revision).setBuiltins(names()).build()).parse(WorkspaceAgent.newBuilder())
+        assertTrue(denied.spec.hasBuiltins() && denied.spec.builtins.enabledCount == 0)
+        val inherited = rest(Put, url, admin, access.toBuilder().setRevision(denied.revision).clearBuiltins().build()).parse(WorkspaceAgent.newBuilder())
+        assertFalse(inherited.spec.hasBuiltins())
+    }
+
+    @Test fun `legacy runners never receive assignments with unsupported tool restrictions`() = orbitsTest {
+        val t = team("alice")
+        val (id, token) = register(t)
+        val path = "/v1/workspaces/${t.workspace.id}/agents"
+        val report = SyncAgentRunner.newBuilder().setCatalog(RunnerTools.newBuilder().setHostedDefault(true))
+        val revision = rest(Post, syncPath, token, report.build()).parse(AgentRoster.newBuilder()).revision
+        assertTrue(rest(Post, syncPath, token, report.setRevision(revision).build()).parse(AgentRoster.newBuilder()).unchanged)
+        val spec = spec(id).addDisabledTools("web_search").build()
+        rest(Post, path, t["alice"].token, spec).parse(WorkspaceAgent.newBuilder())
+        assertEquals(spec, rest(Post, syncPath, token, report.build()).parse(AgentRoster.newBuilder()).agentsList.single().spec)
+        assertEquals(0, rest(Post, syncPath, token).parse(AgentRoster.newBuilder()).agentsCount)
+        assertFalse(rest(Get, path, t["alice"].token).parse(AgentRoster.newBuilder()).runnersList.single().hasCatalog())
+    }
+
     @Test fun `REST tools have fixed endpoints, distinct names and sealed credentials that are cleared on revocation`() = orbitsTest {
         val t = team("alice", "bob")
         val admin = t["alice"].token

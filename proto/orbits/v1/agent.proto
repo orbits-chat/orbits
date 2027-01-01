@@ -12,6 +12,7 @@ option java_multiple_files = true;
 //   GET    /agents                       -> AgentRoster
 //   POST   /agents            AgentSpec  -> WorkspaceAgent
 //   PUT    /agents/{uid}      AgentSpec  -> WorkspaceAgent (full replacement, same handle)
+//   PUT    /agents/{uid}/tools AgentToolAccess -> WorkspaceAgent (revision checked, permissions only)
 //   DELETE /agents/{uid}                 -> Ok
 //   POST   /agent-runners     NewRunner  -> RunnerInvite (single-use code, ten minutes)
 //   DELETE /agent-runners/{runner}       -> Ok (also pauses and unassigns its agents)
@@ -26,6 +27,25 @@ message AgentRunner {
   int64 expires_at = 3;
   int64 last_seen = 4;
   bytes public_key = 5; // DER SubjectPublicKeyInfo, RSA-3072; present after pairing
+  RunnerTools catalog = 6; // last report, workspace admins only; absent for legacy runners
+}
+
+// Local policy, not a grant from the server. Never send paths, endpoints, credentials or code.
+message RunnerTools {
+  repeated string installed = 1; // built-in and operator-defined names
+  repeated string ready = 2; // prerequisites present, not an upstream health check
+  repeated string managed = 3; // available for explicit assignment, not inherited
+  map<int64, AgentBuiltins> grants = 4; // local defaults by agent ID
+  repeated string mcp = 5; // allowed names, still subject to live readOnlyHint
+  int32 rest_endpoints = 6; // unnamed destinations; actual tools are named in AgentSpec
+  bool hosted_default = 7; // hosted search on the default model base
+  bool hosted_openai = 8; // hosted search when explicitly selecting OpenAI
+}
+
+message AgentToolAccess {
+  int64 revision = 1;
+  AgentBuiltins builtins = 2;
+  repeated string disabled_tools = 3;
 }
 message RunnerInvite {
   AgentRunner runner = 1;
@@ -36,7 +56,10 @@ message PairRunner {
   bytes public_key = 2;
 }
 message RunnerCredential { string token = 1; }
-message SyncAgentRunner { int64 revision = 1; }
+message SyncAgentRunner {
+  int64 revision = 1;
+  RunnerTools catalog = 2;
+}
 message AgentRoster {
   repeated AgentRunner runners = 1;
   repeated WorkspaceAgent agents = 2;
@@ -73,6 +96,7 @@ message AgentSpec {
   int32 reply_interval_seconds = 21; // minimum gap between main-timeline mention replies per conversation; 0 = every mention
   repeated AgentRestTool rest_tools = 22;
   AgentBuiltins builtins = 23; // absent: inherit local grants for this agent; present and empty: deny all
+  repeated string disabled_tools = 24; // suspend named MCP/REST tools, load_skill or hosted web_search without deleting settings
 }
 
 message AgentBuiltins {

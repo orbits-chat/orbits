@@ -727,6 +727,126 @@ function agentAutomation(s, channels, input) {
   } };
 }
 
+function builtinLabels() {
+  return new Map([
+    ['calculator', t('Arithmetic and percentages')], ['datetime', t('Dates and time zones')],
+    ['unit_convert', t('Unit conversion')], ['data_analysis', t('CSV and JSON statistics')],
+    ['python', t('Isolated Python without network or files')], ['read_url', t('Read public HTTPS links in the current question')],
+    ['web_search', t('Web search via SearXNG')],
+  ]);
+}
+
+function hostedSearch(catalog, spec) {
+  if (!spec.modelUrl) return catalog?.hostedDefault;
+  return catalog?.hostedOpenai && URL.canParse(spec.modelUrl) && new URL(spec.modelUrl).href.replace(/\/$/, '') === 'https://api.openai.com/v1';
+}
+
+function localTools(catalog, agent) {
+  const defaults = catalog?.grants?.[agent?.user.id]?.enabled || [];
+  const allowed = new Set([...defaults, ...(catalog?.managed || [])]);
+  const chosen = agent?.spec.builtins;
+  const enabled = chosen ? chosen.enabled || [] : defaults;
+  return { defaults, allowed, enabled };
+}
+
+function builtinControls(runner, agent, modelUrl) {
+  const catalog = runner.catalog;
+  const { defaults, allowed, enabled } = localTools(catalog, agent);
+  const labels = builtinLabels();
+  const installed = catalog ? catalog.installed || [] : [...labels.keys()].filter(n => n !== 'web_search');
+  const inherit = h('input', { type: 'checkbox', checked: !agent?.spec.builtins });
+  const list = h('div', { class: 'scope-list tool-list' });
+  for (const name of new Set([...installed, ...enabled])) {
+    const blocked = catalog && !allowed.has(name);
+    const box = h('input', { type: 'checkbox', value: name, checked: enabled.includes(name), 'aria-label': name });
+    let chosen = box.checked;
+    box.onchange = () => { chosen = box.checked; };
+    const update = () => {
+      box.checked = inherit.checked ? defaults.includes(name) : chosen;
+      box.disabled = inherit.checked || (blocked && !box.checked);
+    };
+    inherit.addEventListener('change', update);
+    update();
+    list.append(h('label', {}, box, h('span', {}, h('code', {}, name),
+      h('span', { class: 'desc' }, labels.get(name) || t('Custom tool')),
+      name === 'web_search' && h('span', { class: 'desc' }, t('Search terms may be sent to external search engines.'))),
+      blocked ? badge(t('Not granted')) : catalog && !catalog.ready?.includes(name) && badge(t('Setup required'), 'warn')));
+  }
+  const search = list.querySelector('[value="web_search"]')?.closest('label');
+  const hostedHint = h('p', { class: 'muted small' }, t('For this model, manage OpenAI search in Tool management.'));
+  const updateSearch = () => {
+    const hosted = hostedSearch(catalog, modelUrl ? { modelUrl: modelUrl.value.trim() } : agent.spec);
+    if (search) search.hidden = !!hosted;
+    hostedHint.hidden = !modelUrl || !hosted;
+  };
+  if (modelUrl) modelUrl.oninput = updateSearch;
+  updateSearch();
+  const fields = h('div', {}, agent && h('code', {}, t('Agent ID: {id}', { id: agent.user.id })),
+    h('p', { class: 'muted small' }, t('Only tools granted locally for this agent can run. No grants by default. Direct questions only. Results go to the model.')),
+    hostedHint, h('label', { class: 'check' }, inherit, ' ', t('Use runner defaults')), list);
+  return { fields, read: () => inherit.checked ? undefined : { enabled: [...list.querySelectorAll('input:checked')].map(c => c.value) } };
+}
+
+function externalTools(catalog, spec) {
+  const tools = new Map();
+  if (hostedSearch(catalog, spec)) tools.set('web_search', 'OpenAI');
+  if (Object.keys(spec.skills || {}).length) tools.set('load_skill', t('Markdown skills'));
+  for (const name of spec.tools || []) tools.set(name, 'MCP');
+  for (const tool of spec.restTools || []) tools.set(tool.name, 'REST');
+  return tools;
+}
+
+function toolAccess(url, runner, agent) {
+  const { user, spec, revision } = agent;
+  const local = builtinControls(runner, agent);
+  const disabled = new Set(spec.disabledTools);
+  const external = externalTools(runner.catalog, spec);
+  const switches = h('div', { class: 'scope-list tool-list' }, [...external].map(([name, source]) =>
+    h('label', {}, h('input', { type: 'checkbox', 'aria-label': `${source}: ${name}`, checked: !disabled.has(name),
+      onchange: e => e.target.checked ? disabled.delete(name) : disabled.add(name) }), h('code', {}, name), badge(source))));
+  return openDialog({ title: `${t('Tool access')} · @${user.handle}`, text: runner.name, submit: t('Save'), wide: true,
+    body: [h('h3', {}, t('Built-in tools')), local.fields,
+      external.size > 0 && h('div', { class: 'field' }, h('h3', {}, t('Configured tools')),
+        h('p', { class: 'muted small' }, t('Turn off access without deleting settings or tokens. On hosted search models, only the OpenAI switch controls search.')), switches)],
+    onSubmit: () => api('PUT', `${url}/${user.id}/tools`, { revision, builtins: local.read(), disabledTools: [...disabled] }) });
+}
+
+function toolPanel(url, runner, agents, disabled) {
+  const c = runner.catalog;
+  const summary = h('summary', {}, runner.name, ' ', Date.now() - Number(runner.lastSeen) < 60000 ? badge(t('Online'), 'ok') : badge(t('Offline')));
+  const panel = h('details', { class: 'panel tool-panel', open: true }, summary);
+  if (!c) {
+    panel.append(p(t('No inventory reported. Update the runner, wait for sync and refresh.')));
+    return panel;
+  }
+  const labels = builtinLabels();
+  const rows = [];
+  const row = (name, source, assigned, ready = true) => rows.push(h('li', {},
+    h('div', {}, h('code', {}, name), h('span', { class: 'desc' }, source)),
+    h('div', { class: 'badges' }, !ready && badge(t('Setup required'), 'warn'),
+      assigned.length ? assigned.map(a => badge('@' + a.user.handle + (a.spec.paused ? ' · ' + t('Paused') : ''), a.spec.paused ? '' : 'accent')) : '—')));
+  for (const name of c.installed || []) {
+    const assigned = agents.filter(a => {
+      const local = localTools(c, a);
+      return local.allowed.has(name) && local.enabled.includes(name) && !(name === 'web_search' && hostedSearch(c, a.spec));
+    });
+    row(name, labels.get(name) || t('Custom tool'), assigned, !!c.ready?.includes(name));
+  }
+  const sources = new Map([['MCP', new Set(c.mcp)], ['REST', new Set()], [t('Markdown skills'), new Set(['load_skill'])], ['OpenAI', new Set()]]);
+  if (c.hostedOpenai || c.hostedDefault) sources.get('OpenAI').add('web_search');
+  const configured = agents.map(a => externalTools(c, a.spec));
+  for (const tools of configured) for (const [name, source] of tools) sources.get(source).add(name);
+  for (const [source, names] of sources) for (const name of names) {
+    const assigned = agents.filter((a, i) => configured[i].get(name) === source && !a.spec.disabledTools?.includes(name));
+    row(name, source, assigned, source !== 'MCP' || !!c.mcp?.includes(name));
+  }
+  if (agents.length) panel.append(h('div', { class: 'tool-actions' }, h('b', {}, t('Tool access')),
+    agents.map(a => h('button', { class: 'btn sm', disabled, onclick: act(async () => !!await toolAccess(url, runner, a), t('Saved')) }, '@' + a.user.handle))));
+  panel.append(h('ul', { class: 'tool-inventory scope-list' }, rows), h('p', { class: 'muted small' },
+    t('Last reported settings, not a connection test. MCP names are allowlisted. REST destinations: {n}. Add named tools in Manage.', { n: c.restEndpoints || 0 })));
+  return panel;
+}
+
 function editAgent(url, runners, channels, agent) {
   const s = agent?.spec || { allowDms: true };
   const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent,
@@ -752,7 +872,7 @@ function editAgent(url, runners, channels, agent) {
     const secret = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 318 });
     const clear = h('input', { type: 'checkbox' });
     return {
-      fields: h('div', { class: 'row agent-endpoint' },
+      address, fields: h('div', { class: 'row agent-endpoint' },
         input(title, address, kind === 'model' && t('Leave blank for the runner default or enter an approved URL without /chat/completions.')),
         input(tokenLabel, secret, old ? h('label', {}, clear, ' ', t('Clear saved token'), ' · ', t('Leave blank to keep the saved token.')) : t('Optional. Encrypted for the runner.'))),
       async read(purpose = kind) {
@@ -791,16 +911,14 @@ function editAgent(url, runners, channels, agent) {
     rest.append(row);
   }
   for (const tool of s.restTools || []) addRest(tool);
-  const inherit = h('input', { type: 'checkbox', checked: !s.builtins });
-  const builtinOptions = [
-    ['calculator', t('Arithmetic and percentages')], ['datetime', t('Dates and time zones')],
-    ['unit_convert', t('Unit conversion')], ['data_analysis', t('CSV and JSON statistics')],
-    ['python', t('Isolated Python without network or files')], ['read_url', t('Read public HTTPS links in the current question')],
-  ];
-  const builtinList = h('div', { class: 'scope-list', hidden: inherit.checked }, builtinOptions.map(([name, description]) =>
-    h('label', {}, h('input', { type: 'checkbox', value: name, checked: s.builtins?.enabled?.includes(name), 'aria-label': name }),
-      h('span', {}, h('code', {}, name), h('span', { class: 'desc' }, description)))));
-  inherit.onchange = () => { builtinList.hidden = inherit.checked; };
+  const builtinPanel = h('details', { class: 'agent-options', open: !!s.builtins }, h('summary', {}, t('Built-in tools')));
+  let local;
+  runner.onchange = () => {
+    local?.fields.remove();
+    local = builtinControls(runners.find(r => r.id === runner.value), agent, provider.address);
+    builtinPanel.append(local.fields);
+  };
+  runner.onchange();
   const skills = h('div', {});
   function addSkill(name = '', text = '') {
     const title = h('input', { value: name, required: true, pattern: '[A-Za-z0-9_\\-]{1,64}', placeholder: 'code-review', 'aria-label': t('Skill name') });
@@ -831,10 +949,7 @@ function editAgent(url, runners, channels, agent) {
       automation.fields, input(t('Peer agents'), peers, t('Comma-separated handles without @. Both agents must allow each other.')),
       h('details', { class: 'agent-options', open: !!s.skills }, h('summary', {}, t('Markdown skills')), skills,
         h('button', { type: 'button', class: 'btn sm', onclick: () => addSkill() }, t('Add skill'))),
-      h('details', { class: 'agent-options', open: !!s.builtins }, h('summary', {}, t('Built-in tools')),
-        agent && h('code', {}, t('Agent ID: {id}', { id: agent.user.id })),
-        h('p', { class: 'muted small' }, t('Only tools granted locally for this agent can run. No grants by default. Direct questions only. Results go to the model.')),
-        h('label', {}, inherit, ' ', t('Use runner defaults')), builtinList),
+      builtinPanel,
       h('details', { class: 'agent-options', open: !!s.mcpUrl }, h('summary', {}, t('MCP tools')), mcp.fields, input(t('Allowed read-only tools'), tools)),
       h('details', { class: 'agent-options', open: !!rest.children.length }, h('summary', {}, t('REST API tools')),
         h('p', { class: 'muted small' }, t('Up to 8 read-only JSON tools. Match the URL and comma-separated query names approved by the runner. Keep secrets out of URLs. Results go to the model.')),
@@ -846,9 +961,10 @@ function editAgent(url, runners, channels, agent) {
       const channelIds = all.checked ? [] : [...choices.querySelectorAll('input:checked')].map(c => c.value);
       const body = { handle: handle.value, displayName: display.value, runnerId: runner.value, model: model.value.trim(), systemPrompt: prompt.value,
         ...automation.read(all.checked ? null : channelIds, dms.checked), ...await provider.read(), ...await mcp.read(),
-        builtins: inherit.checked ? undefined : { enabled: [...builtinList.querySelectorAll('input:checked')].map(c => c.value) },
+        builtins: local.read(),
         restTools: await Promise.all([...rest.children].map(row => row.read())), skills: files, tools: list(tools), peers: list(peers),
         allowDms: dms.checked, allChannels: all.checked, channelIds, paused: !!s.paused };
+      body.disabledTools = s.disabledTools?.filter(n => ['web_search', 'load_skill', ...body.tools, ...body.restTools.map(r => r.name)].includes(n));
       return api(agent ? 'PUT' : 'POST', agent ? `${url}/${agent.user.id}` : url, body);
     } });
 }
@@ -894,6 +1010,19 @@ LLM_API_KEY_FILE=/config/model.token`),
       p(t('Extra endpoints do not inherit the default key or web search. For a key, add `"tokenEnv":"OTHER_MODEL_KEY"` to the entry and set `OTHER_MODEL_KEY_FILE=/config/other-model.token` in `.env`. Never paste a key into JSON.')),
       p(t('For HTTP on a trusted private network only, add `"allowHttp":true` to that entry. Messages and tokens travel unencrypted to that model.')),
       p(t('Recreate the runner as in step 4. In New agent, select the same runner and enter the approved Model base URL and Model ID. Unlisted URLs will not connect. When agents collaborate, both providers may receive conversation history.'))),
+    h('details', { class: 'agent-options' }, h('summary', {}, t('Set up tool access and web search')),
+      p(t('Update the server and runner. In `.env`, list only tools that admins may grant explicitly. Keep existing entries and append `:compose.search.yaml` to `COMPOSE_FILE` for SearXNG. Example without a sandbox:')),
+      codeBlock('MANAGED_BUILTINS=web_search\nCOMPOSE_FILE=compose.yaml:compose.search.yaml'),
+      p(t('Run `docker compose up -d --wait`, then refresh Tool management. Select an agent, uncheck Use runner defaults, select `web_search` and save. Keep `BUILTIN_TOOLS_FILE` for per-agent defaults.')),
+      p(t('Ask a non-sensitive question in a DM. Queries can reach external search engines. SearXNG does not read result pages. On models using OpenAI hosted search, use the OpenAI switch instead.'))),
+    h('details', { class: 'agent-options' }, h('summary', {}, t('Advanced: add a Python tool')),
+      p(t('Only the operator can add reviewed code. Define a pure function in `sandbox/worker.py` before the main block. Add `double_value` to the function tuple in `tools`.')),
+      codeBlock('def double_value(value):\n    if type(value) is not int or abs(value) > 1000000:\n        raise ValueError()\n    return value * 2'),
+      p(t('Add this entry to `definitions` in `src/builtins.mjs`. Match the function name and arguments. Never run Python inside the runner or accept code from the console.')),
+      codeBlock("double_value: ['Double a small integer.', { value: { type: 'integer' } }],"),
+      p(t('Build both images, set `RUNTIME_IMAGE` and `SANDBOX_IMAGE` to the new tags, include `compose.sandbox.yaml`, and add the name to `MANAGED_BUILTINS`. Test in isolation before granting access.')),
+      codeBlock('docker build --target runner -t orbits-ai-runtime:custom . &&\ndocker build --target sandbox -t orbits-ai-runtime:sandbox-custom .'),
+      h('a', { href: 'https://github.com/orbits-chat/orbits-ai-runtime#custom-python-tools', target: '_blank', rel: 'noopener noreferrer' }, t('Custom tool test guide'), ' ', icon('external'))),
     h('details', { class: 'agent-options' }, h('summary', {}, t('Restarting and troubleshooting')),
       p(t('Stop with `docker compose stop runner`. After a stop or host reboot, start again with `docker compose up -d --pull never runner`. No new code is needed. After editing local files, use the recreate command in step 4.')),
       p(t('Keep the same Compose project and its private `runner-state` volume. It contains the key and credentials in `/data/runner.json`. Never share the volume or run `docker compose down -v` to restart.')),
@@ -936,7 +1065,9 @@ const WORKSPACE = {
       section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
         runnerTable, runnerGuide($('.runner-guide')?.open ?? !paired.length)),
       section(t('Agents'), t('Only allow conversations whose content can be sent to the configured model.'),
-        h('button', { class: 'btn primary', disabled: disabled || !paired.length || agents.length >= 10, onclick: manage() }, t('New agent')), agentTable)] };
+        h('button', { class: 'btn primary', disabled: disabled || !paired.length || agents.length >= 10, onclick: manage() }, t('New agent')), agentTable),
+      paired.length > 0 && section(t('Tool management'), t('Choose an agent to change access. Each tool lists its assigned agents, including paused agents.'), null,
+        paired.map(r => toolPanel(url, r, agents.filter(a => a.spec.runnerId === r.id), disabled)))] };
   },
 
   async members(wsId) {

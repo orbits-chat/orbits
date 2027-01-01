@@ -22,6 +22,15 @@ def serve(route):
             responses['/v1/workspaces/1/agents']['runners'].append(runner)
             return route.fulfill(json={'runner': runner, 'code': 'one-time-fixture'})
         return route.fulfill(status=400, json={'message': 'handle is taken'})
+    if route.request.method == 'PUT' and path.endswith('/tools'):
+        update = route.request.post_data_json
+        agent = next(a for a in responses['/v1/workspaces/1/agents']['agents'] if a['user']['id'] == path.split('/')[-2])
+        if update['revision'] != agent['revision']:
+            return route.fulfill(status=400, json={'message': 'agent changed'})
+        agent['revision'] = str(int(agent['revision']) + 1)
+        agent['spec'].pop('builtins', None)
+        agent['spec'].update({k: v for k, v in update.items() if k != 'revision'})
+        return route.fulfill(json=agent)
     if path in responses:
         return route.fulfill(json=responses[path])
     asset = (resources / path.lstrip('/')).resolve()
@@ -153,4 +162,77 @@ with sync_playwright() as pw:
     page.reload()
     expect(guide.locator('summary').first).to_be_visible()
     expect(env).to_be_hidden()
+    expect(page.locator('.tool-panel')).to_contain_text('No inventory reported')
+    roster = responses['/v1/workspaces/1/agents']
+    roster['runners'][0]['catalog'] = {
+        'installed': ['calculator', 'python', 'web_search', 'double_value'], 'ready': ['web_search', 'calculator', 'double_value'],
+        'grants': {'3': {'enabled': ['calculator']}}, 'managed': ['web_search', 'double_value'],
+        'hostedOpenai': True, 'mcp': ['read_docs'], 'restEndpoints': 1,
+    }
+    roster['runners'].append({'id': '8', 'name': 'Remote', 'publicKey': 'test', 'catalog': {'installed': ['remote_only']}})
+    roster['agents'] = [
+        {'revision': '7', 'user': {'id': '3', 'handle': 'helper'}, 'spec': {'runnerId': '2', 'model': 'local',
+          'handle': 'helper', 'tools': ['read_docs'], 'skills': {'test': 'instructions'}, 'restTools': [tool]}},
+        {'revision': '1', 'user': {'id': '4', 'handle': 'hosted'}, 'spec': {'runnerId': '2', 'model': 'hosted',
+          'modelUrl': 'https://api.openai.com/v1/', 'handle': 'hosted'}},
+    ]
+    page.get_by_role('button', name='Refresh').click()
+    local = page.locator('.tool-panel').first
+    remote = page.locator('.tool-panel').last
+    expect(remote).to_contain_text('remote_only')
+    expect(remote).not_to_contain_text('@helper')
+    expect(local).not_to_contain_text('remote_only')
+    page.get_by_role('button', name='New agent').click()
+    form.get_by_text('Built-in tools', exact=True).click()
+    expect(form).to_contain_text('Search terms may be sent')
+    form.get_by_label('Model base URL').fill('https://api.openai.com/v1')
+    expect(form.get_by_label('web_search', exact=True)).to_be_hidden()
+    form.get_by_label('Model base URL').fill('https://model.example/v1')
+    expect(form.get_by_label('web_search', exact=True)).to_be_visible()
+    form.get_by_label('Runner', exact=True).select_option('8')
+    expect(form.get_by_label('remote_only', exact=True)).to_be_disabled()
+    expect(form.get_by_label('web_search', exact=True)).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(local.get_by_role('listitem').filter(has_text='calculator')).to_contain_text('@helper')
+    expect(local.get_by_role('listitem').filter(has_text='python')).to_contain_text('Setup required')
+    local.get_by_role('button', name='@helper').click()
+    access = page.get_by_role('dialog', name='Tool access · @helper')
+    expect(access.get_by_label('calculator', exact=True)).to_be_checked()
+    access.get_by_label('Use runner defaults').uncheck()
+    expect(access.get_by_label('python', exact=True)).to_be_disabled()
+    for name in ['web_search', 'double_value']:
+        access.get_by_label(name, exact=True).check()
+    for name in ['MCP: read_docs', 'REST: lookup', 'Markdown skills: load_skill']:
+        access.get_by_label(name, exact=True).uncheck()
+    assert access.locator('.dialog-main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    with page.expect_request(lambda r: r.method == 'PUT') as request:
+        access.get_by_role('button', name='Save').click()
+    assert request.value.url.endswith('/agents/3/tools')
+    assert request.value.post_data_json == {'revision': '7', 'builtins': {'enabled': ['calculator', 'web_search', 'double_value']},
+                                            'disabledTools': ['read_docs', 'lookup', 'load_skill']}
+    expect(local.get_by_role('listitem').filter(has_text='double_value')).to_contain_text('@helper')
+    expect(local.get_by_role('listitem').filter(has_text='lookup')).not_to_contain_text('@helper')
+    local.get_by_role('button', name='@hosted').click()
+    hosted = page.get_by_role('dialog', name='Tool access · @hosted')
+    expect(hosted.get_by_label('web_search', exact=True)).to_be_hidden()
+    hosted.get_by_label('OpenAI: web_search').uncheck()
+    with page.expect_request(lambda r: r.method == 'PUT') as request:
+        hosted.get_by_role('button', name='Save').click()
+    assert request.value.post_data_json == {'revision': '1', 'disabledTools': ['web_search']}
+    expect(local.get_by_role('listitem').filter(has_text='OpenAI')).not_to_contain_text('@hosted')
+    local.get_by_role('button', name='@helper').click()
+    expect(access.get_by_label('web_search', exact=True)).to_be_checked()
+    expect(access.get_by_label('REST: lookup')).not_to_be_checked()
+    for name in ['calculator', 'web_search', 'double_value']:
+        access.get_by_label(name, exact=True).uncheck()
+    with page.expect_request(lambda r: r.method == 'PUT') as request:
+        access.get_by_role('button', name='Save').click()
+    assert request.value.post_data_json['builtins'] == {'enabled': []}
+    expect(local.get_by_role('listitem').filter(has_text='calculator')).not_to_contain_text('@helper')
+    guide.locator('summary').first.click()
+    for title, snippet in [('Set up tool access', 'compose.search.yaml'), ('Advanced: add', 'def double_value(value):')]:
+        group = guide.locator('details').filter(has_text=title)
+        group.locator('summary').click()
+        expect(group).to_contain_text(snippet)
+    assert guide.evaluate('el => el.scrollWidth <= el.clientWidth')
     browser.close()

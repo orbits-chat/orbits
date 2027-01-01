@@ -20,6 +20,9 @@ import me.startupme.orbits.db.tables.records.AgentRunnersRecord
 import me.startupme.orbits.proto.v1.AgentRoster
 import me.startupme.orbits.proto.v1.AgentRunner
 import me.startupme.orbits.proto.v1.AgentSpec
+import me.startupme.orbits.proto.v1.AgentToolAccess
+import me.startupme.orbits.proto.v1.RunnerTools
+import me.startupme.orbits.proto.v1.SyncAgentRunner
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.Members
 import me.startupme.orbits.proto.v1.PairRunner
@@ -55,8 +58,29 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         if (write) dsl.select(WORKSPACES.ID).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).forUpdate().fetchSingle()
     }
 
-    private fun AgentRunnersRecord.toProto() = AgentRunner.newBuilder().setId(id).setName(name)
-        .setExpiresAt(expiresAt).setLastSeen(lastSeen).setPublicKey(ByteString.copyFrom(publicKey ?: byteArrayOf())).build()
+    private val toolName = Regex("[A-Za-z0-9_-]{1,64}")
+    private val legacyTools = setOf("calculator", "datetime", "unit_convert", "data_analysis", "python", "read_url")
+
+    private fun checkedCatalog(c: RunnerTools): ByteArray {
+        fun valid(names: List<String>) = names.size <= 32 && names.distinct().size == names.size && names.all(toolName::matches)
+        fun subset(names: List<String>) = valid(names) && c.installedList.containsAll(names)
+        if (!valid(c.installedList) || "load_skill" in c.installedList || !subset(c.readyList) || !subset(c.managedList) ||
+            !valid(c.mcpList) || "load_skill" in c.mcpList || c.restEndpoints !in 0..80 || c.grantsCount > 10 ||
+            c.grantsMap.any { (id, grant) -> id <= 0 || !subset(grant.enabledList) }) throw invalid("invalid runner tool catalog")
+        return c.toByteArray()
+    }
+
+    private fun AgentRunnersRecord.toProto(agents: List<WorkspaceAgent> = emptyList()): AgentRunner {
+        val result = AgentRunner.newBuilder().setId(id).setName(name).setExpiresAt(expiresAt).setLastSeen(lastSeen)
+            .setPublicKey(ByteString.copyFrom(publicKey ?: byteArrayOf()))
+        toolCatalog?.let { bytes ->
+            val catalog = RunnerTools.parseFrom(bytes).toBuilder()
+            val assigned = agents.filter { it.spec.runnerId == id }.map { it.user.id }
+            for (uid in catalog.grantsMap.keys - assigned.toSet()) catalog.removeGrants(uid)
+            result.setCatalog(catalog)
+        }
+        return result.build()
+    }
 
     private fun roster(dsl: DSLContext, workspace: Long, runner: Long? = null): List<WorkspaceAgent> =
         dsl.select(A.asterisk(), USERS.asterisk()).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
@@ -67,8 +91,9 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
 
     suspend fun list(p: Principal, workspace: Long): AgentRoster = db.tx { dsl ->
         admin(dsl, p, workspace)
-        AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(roster(dsl, workspace))
-            .addAllRunners(dsl.selectFrom(R).where(R.WORKSPACE_ID.eq(workspace)).orderBy(R.ID).fetch { it.toProto() }).build()
+        val agents = roster(dsl, workspace)
+        AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(agents)
+            .addAllRunners(dsl.selectFrom(R).where(R.WORKSPACE_ID.eq(workspace)).orderBy(R.ID).fetch { it.toProto(agents) }).build()
     }
 
     /** Member directory only: never send runner settings, prompts or sealed keys to a chat client. */
@@ -114,15 +139,20 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         }
     }
 
-    suspend fun sync(token: String, revision: Long): AgentRoster = db.tx { dsl ->
+    suspend fun sync(token: String, request: SyncAgentRunner): AgentRoster = db.tx { dsl ->
         val runner = dsl.selectFrom(R).where(R.TOKEN_HASH.eq(Tokens.hash(token))).fetchOne() ?: throw unauthenticated("runner revoked")
         if (!heartbeats.take(runner.id)) throw rateLimited()
         val result = AgentRoster.newBuilder()
         if (agentsDisabled(dsl)) return@tx result.setDisabled(true).build()
-        if (runner.lastSeen < now() - 10_000) dsl.update(R).set(R.LAST_SEEN, now()).where(R.ID.eq(runner.id)).execute()
+        val catalog = if (request.hasCatalog()) checkedCatalog(request.catalog) else null
+        if (runner.lastSeen < now() - 10_000 || !runner.toolCatalog.contentEquals(catalog))
+            dsl.update(R).set(R.LAST_SEEN, now()).set(R.TOOL_CATALOG, catalog).where(R.ID.eq(runner.id)).execute()
         result.revision = runner.revision
-        if (revision == runner.revision) result.unchanged = true
-        else result.addAllAgents(roster(dsl, runner.workspaceId, runner.id).filterNot { it.spec.paused })
+        if (request.revision == runner.revision && request.hasCatalog() == (runner.toolCatalog != null)) result.unchanged = true
+        else result.addAllAgents(roster(dsl, runner.workspaceId, runner.id).filterNot {
+            // A downgraded runner would silently ignore the deny list.
+            it.spec.paused || (!request.hasCatalog() && it.spec.disabledToolsCount > 0)
+        })
         result.build()
     }
 
@@ -147,19 +177,26 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         runner.delete()
     }
 
-    private fun validate(spec: AgentSpec) {
+    private fun validate(spec: AgentSpec, runner: AgentRunnersRecord, id: Long?, old: AgentSpec?) {
         if (!HANDLE.matches(spec.handle) || spec.displayName.length > 80 || spec.model.isBlank() || spec.model.length > 256 ||
             spec.systemPrompt.length > 16_384 || spec.serializedSize > 48 * 1024) throw invalid("invalid handle, model or agent settings size")
         if (spec.channelIdsCount > 100 || (spec.allChannels && spec.channelIdsCount != 0) || spec.peersCount > 9 ||
             spec.peersList.any { !HANDLE.matches(it) || it == spec.handle }) throw invalid("invalid channels or peers")
-        val name = Regex("[A-Za-z0-9_-]{1,64}")
+        val name = toolName
         if (spec.skillsCount > 32 || spec.skillsMap.any { !name.matches(it.key) || it.value.isBlank() }) throw invalid("invalid skill")
         if (spec.toolsCount > 32 || spec.toolsList.any { !name.matches(it) || it == "load_skill" } ||
             spec.mcpUrl.isEmpty() != (spec.toolsCount == 0)) throw invalid("MCP needs a URL and explicit tool names")
         if (spec.restToolsCount > 8) throw invalid("at most 8 REST tools per agent")
-        val used = spec.toolsList.toMutableSet().apply { add("load_skill"); add("web_search") }
-        val builtins = setOf("calculator", "datetime", "unit_convert", "data_analysis", "python", "read_url")
-        if (spec.builtins.enabledList.any { it !in builtins || !used.add(it) }) throw invalid("unknown or duplicate built-in tool")
+        val catalog = runner.toolCatalog?.let { RunnerTools.parseFrom(it) }
+        val previous = old?.takeIf { it.runnerId == spec.runnerId }
+        val permitted = if (catalog == null) legacyTools else catalog.managedList + catalog.grantsMap[id]?.enabledList.orEmpty()
+        val used = spec.toolsList.toMutableSet().apply { add("load_skill") }
+        if (spec.builtins.enabledList.any { !used.add(it) || (it !in permitted && it !in previous?.builtins?.enabledList.orEmpty()) })
+            throw invalid("unknown, unapproved or duplicate built-in tool")
+        used.add("web_search")
+        val switches = spec.toolsList + spec.restToolsList.map { it.name } + listOf("load_skill", "web_search")
+        if (spec.disabledToolsList.distinct().size != spec.disabledToolsCount || spec.disabledToolsList.any { it !in switches } ||
+            (catalog == null && spec.disabledToolsList.any { it !in previous?.disabledToolsList.orEmpty() })) throw invalid("invalid tool restrictions")
         val parameter = Regex("[A-Za-z][A-Za-z0-9_.-]{0,63}")
         for (tool in spec.restToolsList) {
             if (!name.matches(tool.name) || !used.add(tool.name) || tool.description.isBlank() || tool.description.length > 512 || tool.url.isBlank())
@@ -177,8 +214,30 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         }
     }
 
+    private fun paired(dsl: DSLContext, workspace: Long, runner: Long) =
+        dsl.selectFrom(R).where(R.ID.eq(runner), R.WORKSPACE_ID.eq(workspace), R.TOKEN_HASH.isNotNull).fetchOne()
+            ?: throw invalid("choose a paired runner in this workspace")
+
+    suspend fun tools(p: Principal, workspace: Long, id: Long, request: AgentToolAccess): WorkspaceAgent = db.tx { dsl ->
+        admin(dsl, p, workspace, true)
+        if (agentsDisabled(dsl)) throw forbidden("agents disabled")
+        val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
+        if (agent.revision != request.revision) throw invalid("agent changed; refresh and try again")
+        val old = AgentSpec.parseFrom(agent.spec)
+        val spec = old.toBuilder().clearBuiltins().clearDisabledTools().addAllDisabledTools(request.disabledToolsList)
+            .apply { if (request.hasBuiltins()) setBuiltins(request.builtins) }.build()
+        validate(spec, paired(dsl, workspace, old.runnerId), id, old)
+        if (old != spec) {
+            agent.spec = spec.toByteArray()
+            agent.revision += 1L
+            agent.store()
+            touch(dsl, old.runnerId)
+            afterCommit { hub.disconnectAgent(id) }
+        }
+        roster(dsl, workspace).single { it.user.id == id }
+    }
+
     suspend fun save(p: Principal, workspace: Long, id: Long?, requested: AgentSpec): WorkspaceAgent {
-        validate(requested)
         val saved = try { db.tx { dsl ->
             admin(dsl, p, workspace, true)
             if (agentsDisabled(dsl)) throw forbidden("agents disabled")
@@ -187,7 +246,7 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
             // A departed recipient or archived channel must never prevent an emergency pause.
             val pauseOnly = requested.paused && old?.toBuilder()?.setPaused(true)?.build() == requested
             val spec = if (pauseOnly) requested else prepareAutomation(dsl, workspace, requested)
-            if (!dsl.fetchExists(R, R.ID.eq(spec.runnerId), R.WORKSPACE_ID.eq(workspace), R.TOKEN_HASH.isNotNull)) throw invalid("choose a paired runner in this workspace")
+            validate(spec, paired(dsl, workspace, spec.runnerId), id, old)
             if (!pauseOnly && spec.channelIdsCount != dsl.fetchCount(C, C.WORKSPACE_ID.eq(workspace), C.ID.`in`(spec.channelIdsList),
                     C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), C.E2EE.isFalse, C.ARCHIVED.isFalse)) throw invalid("choose active public plaintext channels in this workspace")
             val uid = if (id == null) {
