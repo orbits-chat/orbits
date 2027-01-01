@@ -17,6 +17,7 @@ class WorkspaceChatTest {
         val admin = t["alice"].token
         val p = s.auth.authenticate(admin)!!
         val ws = t.workspace.id
+        optInWorkspaceAgent()
         rest(Put, "/v1/admin/server-policy", admin, ServerPolicy.newBuilder().setWorkspaceAgentEnabled(true).build()).parse(ServerPolicy.newBuilder())
         val assistant = s.agents.chats(p, ws).workspaceAgentId
         val channel = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.CHANNEL).setName("team").build()).id
@@ -56,6 +57,7 @@ class WorkspaceChatTest {
         assertEquals(0, directory(bob).membersCount)
         val channel = create(a, Conversation.Kind.CHANNEL, t["bob"].user.id).conversations.conversationsList.single().id
         a.request(message(channel, 1, "배포 비공개 이전 기록"))
+        optInWorkspaceAgent()
         enable(true)
         val id = directory(bob).workspaceAgentId
         assertTrue(id > 0)

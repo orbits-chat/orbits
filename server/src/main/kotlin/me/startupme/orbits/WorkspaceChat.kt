@@ -96,6 +96,8 @@ internal class WorkspaceChat(
         val policy = dsl.selectFrom(S).where(S.WORKSPACE_AGENT_SINCE.gt(0L)).fetchOne() ?: return null
         val c = dsl.selectFrom(C).where(C.ID.eq(dm), C.KIND.eq(Conversation.Kind.DM_VALUE.toShort()), C.ARCHIVED.isFalse, C.E2EE.isFalse)
             .fetchOne() ?: return null
+        // From here on "since" is this workspace's own window, not the server's. The record is never stored.
+        policy.workspaceAgentSince = workspaceAgentSince(dsl, c.workspaceId).also { if (it == 0L) return null }
         val agent = workspaceAssistant(dsl, c) ?: return null
         val trigger = dsl.select(E.PAYLOAD).from(E).where(E.CONVERSATION_ID.eq(dm), E.SEQ.eq(seq), E.CREATED_AT.ge(policy.workspaceAgentSince))
             .fetchOne(E.PAYLOAD)?.let(Event::parseFrom) ?: return null

@@ -43,7 +43,7 @@ message AdminUsers {
 message ServerPolicy {
   bool public_server = 1;
   optional bool agents_disabled = 2; // unset on PUT preserves the external runner policy
-  optional bool workspace_agent_enabled = 3; // server-owned DM assistant and recaps; off by default, absent preserves the setting
+  optional bool workspace_agent_enabled = 3; // offers the DM assistant and recaps to workspaces, which opt in; off by default, absent preserves the setting
 }
 
 // GET /v1/admin/llm and PUT /v1/admin/llm (SetServerLlm) -> ServerLlm. Server admins only.

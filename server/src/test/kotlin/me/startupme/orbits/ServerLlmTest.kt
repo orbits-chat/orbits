@@ -110,6 +110,7 @@ class ServerLlmTest {
         val token = t["owner"].token
         val p = s.auth.authenticate(token)!!
         val ws = t.workspace.id
+        optInWorkspaceAgent()
         rest(Put, "/v1/admin/server-policy", token, ServerPolicy.newBuilder().setWorkspaceAgentEnabled(true).build()).parse(ServerPolicy.newBuilder())
         model.settings(p, update.toBuilder().setEnabled(false).setAnswersEnabled(true).setBaseUrl(base).build())
         val agents = s.agents.chats(p, ws)
@@ -258,6 +259,7 @@ class ServerLlmTest {
         }
         val channel = create(Conversation.Kind.CHANNEL, t["member"].user.id, "release")
         val enable = ServerPolicy.newBuilder().setAgentsDisabled(true).setPublicServer(true).setWorkspaceAgentEnabled(true).build()
+        optInWorkspaceAgent()
         rest(Put, "/v1/admin/server-policy", admin, enable).parse(ServerPolicy.newBuilder())
         val assistant = directory().workspaceAgentId
         val dm = b.request(ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
@@ -381,6 +383,7 @@ class ServerLlmTest {
         val second = rest(Post, "/v1/workspaces", admin, CreateWorkspace.newBuilder().setName("other").build()).parse(Workspace.newBuilder()).id
         val id = create(Conversation.Kind.CHANNEL, "release")
         say(id, "before local opt-in")
+        optInWorkspaceAgent()
         rest(Put, policy, admin, local).parse(ServerPolicy.newBuilder())
         say(id, "before external opt-in")
         refresh()

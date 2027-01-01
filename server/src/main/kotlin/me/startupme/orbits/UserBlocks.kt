@@ -33,7 +33,7 @@ class UserBlocks(private val db: Db, private val hub: Hub) {
             }
         }
         ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).setAgentsDisabled(agentsDisabled(dsl))
-            .setWorkspaceAgentEnabled(workspaceAgentSince(dsl) > 0).build()
+            .setWorkspaceAgentEnabled(serverAgentSince(dsl) > 0).build()
     }
 
     suspend fun list(p: Principal): BlockedUsers = db.tx { list(it, p.userId) }

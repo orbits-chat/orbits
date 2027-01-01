@@ -50,8 +50,9 @@ internal fun AgentSpec.allows(id: Long, kind: Int, encrypted: Boolean) = !encryp
 /** Check inside the same transaction that adds the membership, including explicit invites and mentions. */
 internal fun checkAgentAccess(dsl: DSLContext, ids: Collection<Long>, conversation: Long, kind: Int, encrypted: Boolean, actor: Long? = null) {
     if (ids.isEmpty()) return
-    if (dsl.fetchExists(W, W.USER_ID.`in`(ids)) && (actor == null || encrypted || kind != Conversation.Kind.DM_VALUE ||
-            workspaceAgentSince(dsl) == 0L || !dsl.fetchExists(USERS, USERS.ID.eq(actor), USERS.IS_BOT.isFalse)))
+    val assistants = dsl.select(W.WORKSPACE_ID).from(W).where(W.USER_ID.`in`(ids)).fetch(W.WORKSPACE_ID)
+    if (assistants.isNotEmpty() && (actor == null || encrypted || kind != Conversation.Kind.DM_VALUE ||
+            assistants.any { workspaceAgentSince(dsl, it) == 0L } || !dsl.fetchExists(USERS, USERS.ID.eq(actor), USERS.IS_BOT.isFalse)))
         throw forbidden("workspace agent only accepts direct questions from members")
     for ((spec, owner) in dsl.select(A.SPEC, A.OWNER_ID).from(A).where(A.USER_ID.`in`(ids)).orderBy(A.USER_ID).forUpdate().fetch()) {
         if ((owner != null && (actor != owner || kind != Conversation.Kind.DM_VALUE)) || !AgentSpec.parseFrom(spec).allows(conversation, kind, encrypted))
@@ -143,14 +144,15 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
                     .setModel(it[G.MODEL]).setModelUrl(it[G.MODEL_URL]).build()
             }
         AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(agents).addAllPersonalGrants(grants)
-            .setWorkspaceAgentEnabled(workspaceAgentSince(dsl) > 0)
+            .setWorkspaceAgentEnabled(workspaceAgentSince(dsl, workspace) > 0).setWorkspaceAgentAvailable(serverAgentSince(dsl) > 0)
             .addAllRunners(dsl.selectFrom(R).where(R.WORKSPACE_ID.eq(workspace)).orderBy(R.ID).fetch { it.toProto(agents) }).build()
     }
 
     /** Member directory only: never send runner settings, prompts or sealed keys to a chat client. */
     suspend fun chats(p: Principal, workspace: Long): Members = db.tx { dsl ->
         requireWorkspaceMember(dsl, workspace, p.userId)
-        val (since, answers) = dsl.select(SERVER_POLICY.WORKSPACE_AGENT_SINCE, SERVER_POLICY.LLM_ANSWERS_SINCE).from(SERVER_POLICY).fetchSingle()
+        val since = workspaceAgentSince(dsl, workspace)
+        val answers = dsl.select(SERVER_POLICY.LLM_ANSWERS_SINCE).from(SERVER_POLICY).fetchSingle().value1()
         val directory = Members.newBuilder().setWorkspaceAgentEnabled(!p.user.isBot && since > 0)
         if (directory.workspaceAgentEnabled) {
             val id = assistant(dsl, workspace)

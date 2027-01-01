@@ -75,7 +75,8 @@ message AgentRoster {
   int64 revision = 4;
   bool unchanged = 5;
   repeated PersonalAgentGrant personal_grants = 6; // admins only; personal prompts and tasks are not in their roster
-  bool workspace_agent_enabled = 7;
+  bool workspace_agent_enabled = 7; // in this workspace, while the server offers it
+  bool workspace_agent_available = 8; // the server offers it
 }
 message WorkspaceAgent {
   User user = 1;

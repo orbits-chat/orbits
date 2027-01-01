@@ -95,6 +95,9 @@ suspend fun ApplicationTestBuilder.signupRaw(handle: String, invite: String = ""
 suspend fun ApplicationTestBuilder.signup(handle: String, invite: String = ""): AuthResult =
     signupRaw(handle, invite).parse(AuthResult.newBuilder()).build()
 
+/** Every workspace has chosen the workspace agent long ago, so only the server switch matters. */
+suspend fun optInWorkspaceAgent() { currentServices!!.db.tx { it.execute("update workspaces set agent_since = 1") } }
+
 const val PASSWORD = "password123"
 
 class Team(val workspace: Workspace, val users: Map<String, AuthResult>) {
