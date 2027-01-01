@@ -79,6 +79,7 @@ class Deletions(
         val today = Instant.ofEpochMilli(now()).atZone(ZoneOffset.UTC)
         fun before(time: java.time.ZonedDateTime) = time.toInstant().toEpochMilli()
         dsl.execute("delete from feedback where created_at < ?", before(today.minusYears(1)))
+        dsl.execute("delete from login_log where at < ?", before(today.minusDays(90)))
         // Access records of administrators: two years covers both legal minimums.
         dsl.execute("delete from admin_audit where occurred_at < ?", before(today.minusYears(2)))
         dsl.execute("delete from workspace_email_codes where sent_at < ?", before(today.minusDays(1)))

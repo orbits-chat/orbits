@@ -84,7 +84,8 @@ logs `replayed N deletions`. Deletions newer than the copy, or lost together wit
 ## Retention
 
 Checked hourly: feedback is deleted after one year, closed abuse reports one year after closing, administrator access
-records after two years, workspace verification codes after a day, the deletion log after 35 days (keep backups for
+records after two years, sign-in and password attempts (`login_log`: account id, address, result; never what was typed)
+after 90 days, workspace verification codes after a day, the deletion log after 35 days (keep backups for
 less than that). Container logs are not the server's: limit their age on the host.
 
 ## Upgrades

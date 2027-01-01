@@ -18,9 +18,7 @@ internal suspend fun RoutingCall.auditAdmin(db: Db, actor: Principal, action: St
     val resource = workspace ?: pathParameters["id"]?.toLongOrNull()
     val subject = (pathParameters["uid"] ?: pathParameters["app"] ?: pathParameters["runner"])?.toLongOrNull()
     if (action == "workspace.member.remove" && subject == actor.userId) return run() // voluntary leave
-    val address = request.origin.remoteHost.takeIf { host ->
-        host.length in 2..45 && ('.' in host || ':' in host) && host.all { it in "0123456789ABCDEFabcdef:." }
-    }
+    val address = ipLiteral(request.origin.remoteHost)
     val started = now()
     suspend fun insert(status: Int?, users: String?) = db.tx { dsl ->
         dsl.fetchSingle("""insert into admin_audit(occurred_at,actor_id,source_ip,action,resource_id,subject_id,status,returned_user_ids)
