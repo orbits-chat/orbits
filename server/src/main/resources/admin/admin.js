@@ -752,7 +752,8 @@ function editAgent(url, runners, channels, agent) {
     const secret = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 318 });
     const clear = h('input', { type: 'checkbox' });
     return {
-      fields: h('div', { class: 'row agent-endpoint' }, input(title, address),
+      fields: h('div', { class: 'row agent-endpoint' },
+        input(title, address, kind === 'model' && t('Leave blank for the runner default or enter an approved URL without /chat/completions.')),
         input(tokenLabel, secret, old ? h('label', {}, clear, ' ', t('Clear saved token'), ' · ', t('Leave blank to keep the saved token.')) : t('Optional. Encrypted for the runner.'))),
       async read(purpose = kind) {
         const dest = address.value.trim();
@@ -882,9 +883,17 @@ LLM_API_KEY_FILE=/config/model.token`),
         codeBlock('docker compose up -d --pull never --force-recreate runner'),
         p(t('Select Refresh. Online means the runner contacted Orbits recently, not that the model has answered.'))),
       step(t('Test your first agent'),
-        p(t('Choose New agent, select this runner, enter a handle without `@` and the exact model ID from your provider. Leave the model URL and token blank to use local settings. For a per-agent token, enter the same base URL as `LLM_BASE_URL` and the token on a trusted HTTPS console.')),
+        p(t('Choose New agent, select this runner, enter a handle without `@` and the exact model ID from your provider. Leave the model URL and token blank for the default. To save a per-agent token, enter its approved base URL and token on a trusted HTTPS console.')),
         p(t('Enable direct messages and save. Settings sync every 15 seconds. Look for `connected as @…`, then send a non-sensitive DM or mention the agent from autocomplete in an allowed channel. Agents cannot use end-to-end encrypted chats. The model may receive conversation history and charge for requests.')),
         codeBlock('docker compose logs --tail 50 runner'))),
+    h('details', { class: 'agent-options' }, h('summary', {}, t('Use multiple model endpoints on one runner')),
+      p(t('Update the runner first. Keep `LLM_BASE_URL` and its key as the default. Add this line to `.env`:')),
+      codeBlock('LLM_ENDPOINTS_FILE=/config/llm-endpoints.json'),
+      p(t('List only additional base URLs in `config/llm-endpoints.json`. Replace this example:')),
+      codeBlock('[{"url":"https://second.example.com/v1"}]'),
+      p(t('Extra endpoints do not inherit the default key or web search. For a key, add `"tokenEnv":"OTHER_MODEL_KEY"` to the entry and set `OTHER_MODEL_KEY_FILE=/config/other-model.token` in `.env`. Never paste a key into JSON.')),
+      p(t('For HTTP on a trusted private network only, add `"allowHttp":true` to that entry. Messages and tokens travel unencrypted to that model.')),
+      p(t('Recreate the runner as in step 4. In New agent, select the same runner and enter the approved Model base URL and Model ID. Unlisted URLs will not connect. When agents collaborate, both providers may receive conversation history.'))),
     h('details', { class: 'agent-options' }, h('summary', {}, t('Restarting and troubleshooting')),
       p(t('Stop with `docker compose stop runner`. After a stop or host reboot, start again with `docker compose up -d --pull never runner`. No new code is needed. After editing local files, use the recreate command in step 4.')),
       p(t('Keep the same Compose project and its private `runner-state` volume. It contains the key and credentials in `/data/runner.json`. Never share the volume or run `docker compose down -v` to restart.')),

@@ -1,4 +1,5 @@
 """Offline browser check: uv run --with playwright python scripts/test-admin-dialog.py (Chromium installed)."""
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -43,6 +44,11 @@ with sync_playwright() as pw:
     copied = page.evaluate('navigator.clipboard.readText()').splitlines()
     assert 'ORBITS_URL=https://orbits.test' in copied and 'RUNNER_CODE_FILE=/config/runner.code' in copied
     assert 'LLM_API_KEY_FILE=/config/model.token' in copied
+    endpoints = guide.locator('details').filter(has_text='Use multiple model endpoints')
+    endpoints.locator('summary').click()
+    expect(endpoints).to_contain_text('LLM_ENDPOINTS_FILE=/config/llm-endpoints.json')
+    endpoints.get_by_role('button', name='Copy').last.click()
+    assert json.loads(page.evaluate('navigator.clipboard.readText()')) == [{'url': 'https://second.example.com/v1'}]
     assert guide.evaluate('el => el.scrollWidth <= el.clientWidth')
     page.get_by_role('button', name='Add runner').click()
     page.get_by_label('Runner', exact=True).fill('Local')
@@ -74,9 +80,13 @@ with sync_playwright() as pw:
     expect(handle).to_be_focused()
     handle.fill('helper')
     form.get_by_label('Model ID').fill('test-model')
-    save.click()
+    expect(form).to_contain_text('Leave blank for the runner default')
+    with page.expect_request(lambda r: r.method == 'POST') as request:
+        save.click()
+    assert request.value.post_data_json['modelUrl'] == ''
     expect(alert).to_contain_text('handle is taken')
     alert.get_by_role('button', name='Dismiss').click()
+    form.get_by_label('Model base URL').fill('https://second.example.com/v1')
     expect(handle).to_have_value('helper')
     expect(save).to_be_enabled()
     form.get_by_text('Channel replies and participation').click()
@@ -122,6 +132,7 @@ with sync_playwright() as pw:
         save.click()
     body = request.value.post_data_json
     assert 'rest-browser-fixture' not in request.value.post_data
+    assert body['modelUrl'] == 'https://second.example.com/v1' and 'modelKey' not in body
     assert body['builtins'] == {'enabled': ['calculator', 'python']}
     tool, = body['restTools']
     assert tool['query'] == ['project', 'id'] and tool['apiKeyHeader'] and tool['name'] == 'lookup'
