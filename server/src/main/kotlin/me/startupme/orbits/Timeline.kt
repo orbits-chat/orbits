@@ -343,7 +343,19 @@ class Timeline(
             .set(EVENTS.MESSAGE, false) // a wiped message no longer counts as unread or shows as a preview
             .where(EVENTS.CONVERSATION_ID.eq(conversationId), EVENTS.SEQ.eq(ev.seq))
             .execute()
+        Erased.MESSAGE.log(dsl, conversationId, ev.seq)
         search.forget(dsl, conversationId, ev.seq) // take the event lock before removing asynchronously indexed tokens
+    }
+
+    /** After a restore: wipes one message or edit again, with its attachments. */
+    suspend fun eraseAgain(conversationId: Long, seq: Long) {
+        val keys = db.tx { dsl ->
+            val ev = dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(conversationId), EVENTS.SEQ.eq(seq))
+                .forUpdate().fetchOne(EVENTS.PAYLOAD)?.let(Event::parseFrom) ?: return@tx emptyList()
+            if (!ev.hasRedacted()) wipe(dsl, conversationId, ev)
+            uploads.detach(dsl, conversationId, seq)
+        }
+        uploads.deleteObjects(keys)
     }
 
     /** Events after each cursor, oldest first. has_more means: send Sync again with the new cursors. */
