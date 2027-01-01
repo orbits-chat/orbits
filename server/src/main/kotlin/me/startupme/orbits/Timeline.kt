@@ -32,6 +32,8 @@ import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import kotlin.random.Random
 
+internal fun eventFrame(event: Event) = ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build()
+
 /** Appends to and reads conversation timelines (D4). */
 class Timeline(
     private val db: Db, private val hub: Hub, private val uploads: UploadService, private val webhooks: Webhooks, private val notifier: Notifier,
@@ -341,8 +343,6 @@ class Timeline(
         if (audience?.value2() != false) notifier.enqueue(dsl, event, c.id, draft.countsAsMessage)
         return event to members
     }
-
-    private fun eventFrame(event: Event) = ServerFrame.newBuilder().setEvents(Events.newBuilder().addEvents(event)).build()
 
     private fun publishEvent(event: Event, members: List<Long>) {
         // Published after commit, so concurrent sends may arrive out of seq order; clients fill gaps with Sync.

@@ -84,7 +84,7 @@ class Gateway(
         hub.add(session)
         if (principal.user.isAgent) {
             // Close the race between credential verification and registering for revocation.
-            if (agents.authenticate(hello.auth.token, principal.userId, principal.agentRevision) == null) {
+            if (agents.authenticate(hello.auth.token, principal.userId, principal.agentRevision, session) == null) {
                 hub.remove(session)
                 ws.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "agent revoked"))
                 return

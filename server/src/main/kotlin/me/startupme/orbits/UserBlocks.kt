@@ -1,5 +1,6 @@
 package me.startupme.orbits
 
+import me.startupme.orbits.db.Tables.AGENT_ACTIVITY
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.SERVER_POLICY
 import me.startupme.orbits.db.Tables.USER_BLOCKS
@@ -26,7 +27,10 @@ class UserBlocks(private val db: Db, private val hub: Hub) {
             if (update.hasWorkspaceAgentEnabled() && !update.workspaceAgentEnabled) {
                 dsl.update(R).setNull(R.LLM_SUMMARY).where(R.LLM_SUMMARY.isNotNull).execute()
             }
-            if (update.agentsDisabled) afterCommit { hub.disconnectAgents() }
+            if (update.agentsDisabled) {
+                dsl.deleteFrom(AGENT_ACTIVITY).where(AGENT_ACTIVITY.KIND.eq(PERSONAL_START)).execute()
+                afterCommit { hub.disconnectAgents() }
+            }
         }
         ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).setAgentsDisabled(agentsDisabled(dsl))
             .setWorkspaceAgentEnabled(workspaceAgentSince(dsl) > 0).build()

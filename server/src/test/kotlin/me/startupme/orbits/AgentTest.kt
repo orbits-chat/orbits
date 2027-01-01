@@ -11,6 +11,7 @@ import kotlin.test.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import me.startupme.orbits.db.Tables.AGENT_ACTIVITY as ACT
 import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.proto.v1.*
 import me.startupme.orbits.proto.v1.Error.Code
@@ -166,6 +167,68 @@ class AgentTest {
         assertEquals(Code.UNAUTHENTICATED, connect(token, true, uid, saved.revision).second.error.code)
         assertTrue(sync().agentsList.isEmpty())
         other.close(); user.close()
+    }
+
+    @Test fun `a personal agent receives the latest opening DM once, not an offline backlog`() = orbitsTest {
+        val cases = arrayOf("normal", "blocked", "deleted", "edited", "updated", "expired", "empty", "disabled")
+        val t = team("alice", *cases)
+        val base = "/v1/workspaces/${t.workspace.id}"
+        val admin = t["alice"].token
+        val (id, token) = register(t)
+        rest(Post, syncPath, token, SyncAgentRunner.newBuilder().setCatalog(RunnerTools.newBuilder().setPersonalAgents(true)).build()).parse(AgentRoster.newBuilder())
+        rest(Put, policy, admin, ServerPolicy.newBuilder().setPublicServer(true).build()).parse(ServerPolicy.newBuilder())
+        for (name in cases) {
+            val owner = t[name].token
+            val grant = PersonalAgentGrant.newBuilder().setHandle(name).setRunnerId(id).setModel("test").build()
+            assertEquals(200, rest(Post, "$base/personal-agent-grants", admin, grant).status.value)
+            suspend fun save(body: PersonalAgent.Builder) = rest(Put, "$base/personal-agent", owner, body.build()).parse(PersonalAgent.newBuilder())
+            var agent = save(PersonalAgent.newBuilder().setDisplayName("Helper"))
+            val uid = agent.user.id
+            val (user, _) = connect(owner)
+            val dm = user.request(ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
+                .setKind(Conversation.Kind.DM).addMemberIds(uid))).conversations.conversationsList.single().id
+            suspend fun send(n: Long, body: Plain.Builder = Plain.newBuilder().setMessage(MessagePosted.newBuilder()
+                .setContent(Content.newBuilder().setText("question $n")))) = assertTrue(user.request(ClientFrame.newBuilder()
+                .setSend(Send.newBuilder().setConversationId(dm).setClientMsgId(n).setPlain(body))).hasSendResult())
+            if (name != "empty") { send(1); send(2) }
+            when (name) {
+                "normal" -> assertEquals(Code.UNAUTHENTICATED, connect(token, true, uid, agent.revision + 1).second.error.code)
+                "blocked" -> assertEquals(200, rest(Put, "/v1/me/blocks/$uid", owner).status.value)
+                "deleted" -> send(3, Plain.newBuilder().setDelete(MessageDeleted.newBuilder().setTargetSeq(2)))
+                "edited" -> send(3, Plain.newBuilder().setEdit(MessageEdited.newBuilder().setTargetSeq(2).setContent(Content.newBuilder().setText("changed"))))
+                "updated" -> agent = save(agent.setSystemPrompt("new instructions"))
+                "expired" -> currentServices!!.db.tx { dsl ->
+                    assertEquals(1, dsl.update(ACT).set(ACT.CLAIMED_AT, now() - 31_000).where(ACT.AGENT_ID.eq(uid), ACT.KIND.eq(PERSONAL_START)).execute())
+                }
+                "disabled" -> {
+                    for (off in listOf(true, false)) rest(Put, policy, admin, ServerPolicy.newBuilder().setPublicServer(true)
+                        .setAgentsDisabled(off).build()).parse(ServerPolicy.newBuilder())
+                }
+            }
+            suspend fun connectRunner(): Conn {
+                val (runner, ready) = connect(token, true, uid, agent.revision)
+                assertTrue(ready.hasReady())
+                assertTrue(runner.request(ClientFrame.newBuilder().setPing(Ping.getDefaultInstance())).hasPong())
+                return runner
+            }
+            val runner = connectRunner()
+            val opening = runner.pending().flatMap { it.events.eventsList }
+            if (name == "normal") {
+                assertEquals(listOf(2L), opening.map { it.seq })
+                assertEquals(dm, opening.single().conversationId)
+                assertEquals(t[name].user.id, opening.single().senderId)
+                assertTrue(runner.request(ClientFrame.newBuilder().setStreamStart(StreamStart.newBuilder()
+                    .setConversationId(dm).setStreamId(1).setTriggerSeq(2))).hasOk())
+            } else assertTrue(opening.isEmpty(), name)
+            runner.close()
+            if (name == "blocked") assertEquals(200, rest(Delete, "/v1/me/blocks/$uid", owner).status.value)
+            if (name == "empty") send(3)
+            val again = connectRunner()
+            assertTrue(again.pending().none { it.hasEvents() }, name)
+            send(4)
+            assertEquals(4L, again.push(ServerFrame.BodyCase.EVENTS).events.eventsList.single().clientMsgId)
+            again.close(); user.close()
+        }
     }
 
     @Test fun `personal agents cannot outlive membership, suspension or the runner grant`() = orbitsTest {

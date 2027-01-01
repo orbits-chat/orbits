@@ -6,9 +6,11 @@ import java.net.URI
 import java.security.KeyFactory
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.X509EncodedKeySpec
+import me.startupme.orbits.db.Tables.AGENT_ACTIVITY as ACT
 import me.startupme.orbits.db.Tables.AGENT_RUNNERS as R
 import me.startupme.orbits.db.Tables.CONVERSATIONS as C
 import me.startupme.orbits.db.Tables.DEVICES
+import me.startupme.orbits.db.Tables.EVENTS as E
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.PERSONAL_AGENT_GRANTS as G
 import me.startupme.orbits.db.Tables.SERVER_POLICY
@@ -29,6 +31,7 @@ import me.startupme.orbits.proto.v1.AgentToolAccess
 import me.startupme.orbits.proto.v1.RunnerTools
 import me.startupme.orbits.proto.v1.SyncAgentRunner
 import me.startupme.orbits.proto.v1.Conversation
+import me.startupme.orbits.proto.v1.Event
 import me.startupme.orbits.proto.v1.Members
 import me.startupme.orbits.proto.v1.PairRunner
 import me.startupme.orbits.proto.v1.RunnerCredential
@@ -36,6 +39,8 @@ import me.startupme.orbits.proto.v1.RunnerInvite
 import me.startupme.orbits.proto.v1.WorkspaceAgent
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
+
+internal const val PERSONAL_START = "personal-dm"
 
 internal fun agentsDisabled(dsl: DSLContext) = dsl.select(SERVER_POLICY.AGENTS_DISABLED).from(SERVER_POLICY).fetchSingle().value1()
 
@@ -215,13 +220,33 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         result.build()
     }
 
-    suspend fun authenticate(token: String, agent: Long, revision: Long): Principal? = db.tx { dsl ->
+    suspend fun authenticate(token: String, agent: Long, revision: Long, registered: Session? = null): Principal? = db.tx { dsl ->
         val row = dsl.select(USERS.asterisk(), A.DEVICE_ID, A.SPEC, A.WORKSPACE_ID, A.OWNER_ID, R.TOOL_CATALOG).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
             .join(R).on(R.ID.eq(A.RUNNER_ID)).where(A.USER_ID.eq(agent), A.REVISION.eq(revision), USERS.SUSPENDED_AT.isNull,
                 USERS.DELETED_AT.isNull, R.TOKEN_HASH.eq(Tokens.hash(token))).fetchOne() ?: return@tx null
         if (agentsDisabled(dsl) || AgentSpec.parseFrom(row[A.SPEC]).paused) return@tx null
-        if (row[A.OWNER_ID] != null && row[R.TOOL_CATALOG]?.let { RunnerTools.parseFrom(it).personalAgents } != true) return@tx null
-        Principal(row.into(USERS).toProto(), row[A.DEVICE_ID], row[A.WORKSPACE_ID], revision)
+        val owner = row[A.OWNER_ID]
+        if (owner != null && row[R.TOOL_CATALOG]?.let { RunnerTools.parseFrom(it).personalAgents } != true) return@tx null
+        val p = Principal(row.into(USERS).toProto(), row[A.DEVICE_ID], row[A.WORKSPACE_ID], revision)
+        if (owner != null && registered?.principal == p) {
+            openingDm(dsl, p, owner)?.let { event -> afterCommit { registered.push(eventFrame(event)) } }
+        }
+        p
+    }
+
+    // Consume once after live registration, even for an empty DM. A racing live push has the same trigger seq.
+    private fun openingDm(dsl: DSLContext, p: Principal, owner: Long): Event? {
+        val start = dsl.deleteFrom(ACT).where(ACT.AGENT_ID.eq(p.userId), ACT.KIND.eq(PERSONAL_START), ACT.TARGET_ID.eq(owner))
+            .returning().fetchOne() ?: return null
+        if (start.revision != p.agentRevision || now() - start.claimedAt !in 0L..30_000L) return null
+        val event = dsl.select(E.PAYLOAD).from(MEMBERS).join(C).on(C.ID.eq(MEMBERS.CONVERSATION_ID))
+            .join(E).on(E.CONVERSATION_ID.eq(C.ID), E.SEQ.eq(C.LAST_SEQ)).join(USERS).on(USERS.ID.eq(E.SENDER_ID))
+            .where(MEMBERS.USER_ID.eq(p.userId), C.WORKSPACE_ID.eq(p.agentWorkspace), C.KIND.eq(Conversation.Kind.DM_VALUE.toShort()),
+                C.ARCHIVED.isFalse, C.E2EE.isFalse, E.CREATED_AT.ge(start.claimedAt), USERS.ID.eq(owner), USERS.IS_BOT.isFalse,
+                USERS.DELETED_AT.isNull, USERS.SUSPENDED_AT.isNull)
+            .andNotExists(dsl.selectOne().from(B).where(blockedPair(p.userId, USERS.ID)))
+            .fetchOne(E.PAYLOAD)?.let(Event::parseFrom) ?: return null
+        return event.takeIf { it.plain.message.content.text.isNotBlank() && memberIds(dsl, it.conversationId).toSet() == setOf(p.userId, owner) }
     }
 
     suspend fun revoke(p: Principal, workspace: Long, id: Long) = db.tx { dsl ->
@@ -376,6 +401,10 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         val (user, device) = identity(dsl, workspace, spec.handle, spec.displayName)
         dsl.insertInto(A).set(A.USER_ID, user).set(A.DEVICE_ID, device).set(A.WORKSPACE_ID, workspace)
             .set(A.OWNER_ID, owner).set(A.RUNNER_ID, spec.runnerId).set(A.SPEC, spec.toByteArray()).execute()
+        if (owner != null && !spec.paused) {
+            dsl.insertInto(ACT, ACT.AGENT_ID, ACT.KIND, ACT.TARGET_ID, ACT.SLOT, ACT.CLAIMED_AT, ACT.REVISION)
+                .values(user, PERSONAL_START, owner, 0L, now(), 1L).execute()
+        }
         return user
     }
 
