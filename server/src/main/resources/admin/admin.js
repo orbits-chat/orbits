@@ -525,7 +525,7 @@ const SERVER = {
           h('label', {}, agents, ' ', t('Allow external agent runners')),
           h('p', { class: 'muted' }, t('Turning this off disconnects runner-backed agents, including personal agents.')),
           h('label', {}, workspaceAgent, ' ', t('Workspace agent')),
-          h('p', { class: 'muted' }, t('Members can ask about their public channels and member profiles in a private agent chat. Includes automatic highlights. Runs on this server without a runner.'),
+          h('p', { class: 'muted' }, t('Lets each workspace turn on an agent that answers from public channels and member profiles and picks highlights. Off in every workspace until its administrator turns it on. Needs no runner.'),
             llm.answersEnabled && [' ', t('External answers enabled')], llm.enabled && [' ', t('External summaries enabled')]),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       serverLlm(llm, policy.workspaceAgentEnabled),
@@ -1115,7 +1115,7 @@ const WORKSPACE = {
   async agents(wsId) {
     const base = `/v1/workspaces/${wsId}`;
     const url = `${base}/agents`;
-    const [{ runners = [], agents: all = [], personalGrants = [], disabled, workspaceAgentEnabled }, { channels = [] }] =
+    const [{ runners = [], agents: all = [], personalGrants = [], disabled, workspaceAgentEnabled, workspaceAgentAvailable }, { channels = [] }] =
       await Promise.all([api('GET', url), api('GET', `${base}/default-channels`)]);
     const paired = runners.filter(r => r.publicKey);
     const agents = all.filter(a => !a.ownerId);
@@ -1144,7 +1144,8 @@ const WORKSPACE = {
           text: t('They lose access to its conversations. Their messages stay.'), submit: t('Delete'), onSubmit: () => api('DELETE', `${url}/${a.user.id}`) })), { danger: true }],
       ])))), empty('bot', t('Agents'), paired.length ? t('New agent') : t('Pair a runner on your own infrastructure first.')));
     return { head: h('button', { class: 'btn', onclick: () => route() }, t('Refresh')), body: [
-      workspaceAgentEnabled && section(t('Workspace agent'), t('The server runs workspace chat and highlights. Only a server administrator can turn them on or off.')),
+      workspaceAgentAvailable && section(t('Workspace agent'), t('Answers questions in a private agent chat and picks highlights, using public channels and member profiles.'),
+        h('a', { class: 'btn', href: `#/ws/${wsId}/settings` }, workspaceAgentEnabled ? t('Turned on') : t('Turned off'))),
       disabled && h('p', { class: 'secret-note' }, t('External runners are disabled on this server.')),
       section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
         runnerTable, runnerGuide($('.runner-guide')?.open ?? !paired.length)),
@@ -1258,6 +1259,7 @@ const WORKSPACE = {
     const f = workspaceFields(policy);
     const moderation = h('input', { type: 'checkbox', 'aria-label': t('Allow moderator deletion'),
       checked: !!policy.moderatorDeletionEnabled, disabled: !!policy.moderatorDeletionLocked });
+    const agent = h('input', { type: 'checkbox', checked: !!policy.workspaceAgentEnabled });
     return { body: h('div', {},
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('General')), h('p', {}, t('How the workspace appears to its members.'))),
         h('form', { class: 'panel', onsubmit: act(async () => {
@@ -1268,6 +1270,12 @@ const WORKSPACE = {
         }, t('Saved')) }, f.body,
           field(t('Allow moderator deletion'), moderation, policy.moderatorDeletionLocked
             ? t('This setting is controlled by the server.') : t('Moderators must give a reason visible to the conversation.')),
+          h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
+      h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Workspace agent')),
+        h('p', {}, t('Answers questions in a private agent chat and picks highlights, using public channels and member profiles.'))),
+        h('form', { class: 'panel', onsubmit: act(() => api('PUT', `/v1/workspaces/${wsId}`, { workspaceAgentEnabled: agent.checked }), t('Saved')) },
+          h('label', {}, agent, ' ', t('Use the workspace agent')),
+          h('p', { class: 'muted' }, t('If the server uses an external AI model, questions and excerpts from public channels are sent to it. Tell your members first. Messages from before you turn this on are never used.')),
           h('div', { class: 'actions-row' }, h('button', { class: 'btn primary' }, t('Save'))))),
       await reportNotifications(wsId),
       h('div', { class: 'split' }, h('div', {}, h('h3', {}, t('Default channels')),

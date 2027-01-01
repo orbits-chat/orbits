@@ -22,6 +22,8 @@ switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays
 
 ### Server workspace agent
 
+The agent needs two switches. **Server → Overview → Workspace agent** offers it on this server. **Workspace → Settings → Workspace agent** turns it on in one workspace, by an administrator of that workspace. Since V50 it is **off in every workspace**, existing ones included, until chosen. Only messages posted while both were on are used for highlights, search, summaries or answers. Turning it off in a workspace removes its highlights and generated summaries at once.
+
 A **server admin** can enable **Server → Overview → Workspace agent**. Off by default, it runs directly on the server without pairing, a runner seat or **Allow external agent runners**. It adds one server-owned **Workspace agent** to **Agent chats** in each workspace. Ask in an ordinary one-to-one DM, or open **Workspace highlights** for the automatic briefing. Disabling it stops new questions and refreshes, removes generated summaries and denies briefing reads. Existing DM history remains. Re-enabling starts a new collection window. Older policy clients that omit `workspaceAgentEnabled` leave it unchanged.
 
 By default, nothing goes to a provider. Every 15 seconds the server ranks up to 24 changed plaintext channels or groups using recurring terms, decisions, deadlines, mentions and replies. It considers the latest 64 human events per conversation since activation, at most 24 hours. DMs, self chats, archived and encrypted conversations are excluded. Local highlights store ranked references, not copied messages.

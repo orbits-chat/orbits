@@ -147,6 +147,7 @@ message Workspace {
   bool listed = 8;
   bool open_join = 9;
   bytes avatar_jpeg = 10;
+  bool workspace_agent_enabled = 11; // this workspace's choice; works only while the server offers the agent
 }
 
 message Workspaces {
@@ -262,6 +263,7 @@ message UpdateWorkspace {
   optional bool listed = 4;
   optional bool open_join = 5;
   optional bytes avatar_jpeg = 6; // empty clears it
+  optional bool workspace_agent_enabled = 7; // off by default; turning it on starts a new window without older messages
 }
 
 // The workspace name, typed again, so a workspace is not deleted by accident.

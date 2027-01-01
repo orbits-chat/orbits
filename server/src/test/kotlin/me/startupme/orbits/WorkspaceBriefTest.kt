@@ -36,6 +36,7 @@ class WorkspaceBriefTest {
         service.refresh()
         assertEquals(403, rest(Get, path, admin).status.value)
         assertEquals(401, rest(Get, path).status.value)
+        optInWorkspaceAgent()
         val enable = ServerPolicy.newBuilder().setAgentsDisabled(true).setWorkspaceAgentEnabled(true).build()
         rest(Put, "$base/members/${t["bob"].user.id}/scopes", admin, SetScopes.newBuilder().addScopes(Scopes.WORKSPACE_ADMIN).build()).parse(Ok.newBuilder())
         assertEquals(403, rest(Put, policy, bob, enable).status.value)

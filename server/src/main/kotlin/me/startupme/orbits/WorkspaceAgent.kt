@@ -6,6 +6,7 @@ import me.startupme.orbits.db.Tables.MEMBERS as M
 import me.startupme.orbits.db.Tables.SERVER_POLICY as S
 import me.startupme.orbits.db.Tables.USER_BLOCKS as B
 import me.startupme.orbits.db.Tables.USERS
+import me.startupme.orbits.db.Tables.WORKSPACES as WS
 import me.startupme.orbits.db.Tables.WORKSPACE_RECAPS as R
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.ConversationRecap
@@ -15,7 +16,19 @@ import me.startupme.orbits.proto.v1.WorkspaceBrief
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 
-internal fun workspaceAgentSince(dsl: DSLContext): Long = dsl.select(S.WORKSPACE_AGENT_SINCE).from(S).fetchSingle().value1()
+internal fun serverAgentSince(dsl: DSLContext): Long = dsl.select(S.WORKSPACE_AGENT_SINCE).from(S).fetchSingle().value1()
+
+/** When both the server and this workspace had turned the agent on; zero while either is off. Nothing older is used. */
+internal fun workspaceAgentSince(dsl: DSLContext, workspace: Long): Long {
+    val server = serverAgentSince(dsl)
+    val own = dsl.select(WS.AGENT_SINCE).from(WS).where(WS.ID.eq(workspace)).fetchOne()?.value1() ?: 0L
+    return if (server == 0L || own == 0L) 0L else maxOf(server, own)
+}
+
+/** Generated text and its references go at once; sources stay. */
+internal fun forgetRecaps(dsl: DSLContext, workspace: Long) {
+    dsl.deleteFrom(R).where(R.CONVERSATION_ID.`in`(dsl.select(C.ID).from(C).where(C.WORKSPACE_ID.eq(workspace)))).execute()
+}
 
 /** One read-only briefing per workspace. Rank locally, never post a private summary to a shared destination. */
 class WorkspaceBriefs internal constructor(private val db: Db, private val outbox: Outbox, private val model: ServerModel) {
@@ -63,17 +76,19 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
 
     suspend fun refresh() {
         val ids = db.tx { dsl ->
-            val since = workspaceAgentSince(dsl)
+            val since = serverAgentSince(dsl)
             if (since == 0L) return@tx null
-            dsl.select(C.ID).from(C).leftJoin(R).on(R.CONVERSATION_ID.eq(C.ID))
-                .where(eligible, C.LAST_ACTIVITY_AT.ge(cutoff(since)), C.LAST_SEQ.gt(0L),
-                    R.THROUGH_SEQ.isNull.or(R.THROUGH_SEQ.lt(C.LAST_SEQ)).or(R.UPDATED_AT.lt(since)))
+            val own = DSL.greatest(WS.AGENT_SINCE, DSL.value(since))
+            dsl.select(C.ID).from(C).join(WS).on(WS.ID.eq(C.WORKSPACE_ID)).leftJoin(R).on(R.CONVERSATION_ID.eq(C.ID))
+                .where(eligible, WS.AGENT_SINCE.gt(0L), C.LAST_ACTIVITY_AT.ge(DSL.greatest(own, DSL.value(cutoff(since)))), C.LAST_SEQ.gt(0L),
+                    R.THROUGH_SEQ.isNull.or(R.THROUGH_SEQ.lt(C.LAST_SEQ)).or(R.UPDATED_AT.lt(own)))
                 .orderBy(R.UPDATED_AT.asc().nullsFirst(), C.LAST_ACTIVITY_AT.desc()).limit(24).fetch(C.ID)
         } ?: return
         for (id in ids) db.tx { dsl ->
-            val (since, external) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE).from(S).fetchSingle()
+            val external = dsl.select(S.LLM_SINCE).from(S).fetchSingle().value1()
+            val (through, kind, workspace) = dsl.select(C.LAST_SEQ, C.KIND, C.WORKSPACE_ID).from(C).where(C.ID.eq(id), eligible).forKeyShare().fetchOne() ?: return@tx
+            val since = workspaceAgentSince(dsl, workspace)
             if (since == 0L) return@tx
-            val (through, kind) = dsl.select(C.LAST_SEQ, C.KIND).from(C).where(C.ID.eq(id), eligible).forKeyShare().fetchOne() ?: return@tx
             val events = dsl.select(E.PAYLOAD).from(E).join(USERS).on(USERS.ID.eq(E.SENDER_ID))
                 .where(E.CONVERSATION_ID.eq(id), E.SEQ.le(through), E.CREATED_AT.ge(cutoff(since)), USERS.IS_BOT.isFalse)
                 .orderBy(E.SEQ.desc()).limit(64).fetch(E.PAYLOAD).asReversed().map(Event::parseFrom)
@@ -100,8 +115,8 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
         val (since, external, revision) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE, S.LLM_SUMMARY_REVISION).from(S)
             .where(S.WORKSPACE_AGENT_SINCE.gt(0L), S.LLM_SINCE.gt(0L), S.LLM_LAST_AT.le(at - 15_000)).forUpdate().fetchOne() ?: return@tx
         val from = cutoff(maxOf(since, external))
-        val (id, through) = dsl.select(C.ID, C.LAST_SEQ).from(C).join(R).on(R.CONVERSATION_ID.eq(C.ID))
-            .where(publicChannel, R.LLM_INPUT_AT.ge(from), R.THROUGH_SEQ.eq(C.LAST_SEQ),
+        val (id, through) = dsl.select(C.ID, C.LAST_SEQ).from(C).join(R).on(R.CONVERSATION_ID.eq(C.ID)).join(WS).on(WS.ID.eq(C.WORKSPACE_ID))
+            .where(publicChannel, WS.AGENT_SINCE.gt(0L), R.LLM_INPUT_AT.ge(from), R.LLM_INPUT_AT.ge(WS.AGENT_SINCE), R.THROUGH_SEQ.eq(C.LAST_SEQ),
                 R.LLM_ATTEMPT_AT.lt(R.LLM_INPUT_AT), R.LLM_ATTEMPT_AT.le(at - 900_000))
             .orderBy(R.LLM_ATTEMPT_AT.asc(), R.IMPORTANCE.desc()).limit(1).fetchOne() ?: return@tx
         if (dsl.update(R).set(R.LLM_ATTEMPT_AT, at).where(R.CONVERSATION_ID.eq(id), R.THROUGH_SEQ.eq(through)).execute() == 0) return@tx
@@ -136,11 +151,13 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
         val (policy, row, input) = db.tx { dsl ->
             val policy = dsl.selectFrom(S).where(S.LLM_SUMMARY_REVISION.eq(revision), S.LLM_SINCE.gt(0L), S.WORKSPACE_AGENT_SINCE.gt(0L))
                 .fetchOne() ?: return@tx null
-            val bytes = dsl.select(R.HIGHLIGHTS).from(R).join(C).on(C.ID.eq(R.CONVERSATION_ID))
+            val (bytes, workspace) = dsl.select(R.HIGHLIGHTS, C.WORKSPACE_ID).from(R).join(C).on(C.ID.eq(R.CONVERSATION_ID))
                 .where(publicChannel, C.ID.eq(id), C.LAST_SEQ.eq(through), R.THROUGH_SEQ.eq(through), R.LLM_ATTEMPT_AT.eq(at))
-                .fetchOne(R.HIGHLIGHTS) ?: return@tx null
+                .fetchOne() ?: return@tx null
+            val since = workspaceAgentSince(dsl, workspace)
+            if (since == 0L) return@tx null
             val row = Snapshot(id, through, bytes)
-            val from = cutoff(maxOf(policy.workspaceAgentSince, policy.llmSince))
+            val from = cutoff(maxOf(since, policy.llmSince))
             val messages = visible(row, events(dsl, listOf(row), from), from)
             Triple(policy, row, if (messages.size >= 2) transcript(messages) else null)
         } ?: return
@@ -160,7 +177,8 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
 
     suspend fun read(p: Principal, workspace: Long): WorkspaceBrief = db.tx { dsl ->
         requireWorkspaceMember(dsl, workspace, p.userId)
-        val (since, external, revision) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE, S.LLM_SUMMARY_REVISION).from(S).fetchSingle()
+        val (external, revision) = dsl.select(S.LLM_SINCE, S.LLM_SUMMARY_REVISION).from(S).fetchSingle()
+        val since = workspaceAgentSince(dsl, workspace)
         if (p.user.isBot || since == 0L) throw forbidden("workspace agent unavailable")
         val from = cutoff(since)
         val brief = WorkspaceBrief.newBuilder().setExternalSummaries(external > 0)

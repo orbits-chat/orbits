@@ -259,6 +259,10 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
                 if (settings.moderatorDeletion != ModeratorDeletion.WORKSPACE) throw forbidden("moderator deletion is controlled by the server")
                 row.moderatorDeletionEnabled = r.moderatorDeletionEnabled
             }
+            if (r.hasWorkspaceAgentEnabled() && r.workspaceAgentEnabled != (row.agentSince > 0)) {
+                row.agentSince = if (r.workspaceAgentEnabled) now() else 0L
+                if (!r.workspaceAgentEnabled) forgetRecaps(dsl, workspaceId)
+            }
             if (name != null) row.name = name
             if (r.hasDescription()) row.description = description(r.description)
             if (r.hasListed()) row.listed = r.listed
@@ -380,7 +384,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         Workspace.newBuilder().setId(id).setName(name).setCreatedAt(createdAt).addAllScopes(scopes.sorted())
             .setModeratorDeletionEnabled(settings.moderatorDeletion.allows(moderatorDeletionEnabled))
             .setModeratorDeletionLocked(settings.moderatorDeletion != ModeratorDeletion.WORKSPACE)
-            .setDescription(description).setListed(listed).setOpenJoin(openJoin)
+            .setDescription(description).setListed(listed).setOpenJoin(openJoin).setWorkspaceAgentEnabled(agentSince > 0)
             .setAvatarJpeg(avatar?.let(ByteString::copyFrom) ?: ByteString.EMPTY).build()
 
     private fun description(value: String): String = value.trim().also {

@@ -72,7 +72,7 @@ class Timeline(
                         if (body.hasMessage()) {
                             uploads.attach(dsl, p, c.id, uploads.ids(body.message.content), seq)
                             if (!p.user.isBot && c.kind.toInt() == Conversation.Kind.DM_VALUE && workspaceAssistant(dsl, c) != null) {
-                                if (workspaceAgentSince(dsl) == 0L) throw forbidden("workspace agent unavailable")
+                                if (workspaceAgentSince(dsl, c.workspaceId) == 0L) throw forbidden("workspace agent unavailable")
                                 if (!questions.take(p.userId)) throw rateLimited()
                                 outbox.enqueue(dsl, Outbox.Kind.QUESTION, c.id, Outbox.pack(seq.toString()))
                             }
