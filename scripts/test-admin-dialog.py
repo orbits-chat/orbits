@@ -22,6 +22,13 @@ def serve(route):
             responses['/v1/workspaces/1/agents']['runners'].append(runner)
             return route.fulfill(json={'runner': runner, 'code': 'one-time-fixture'})
         return route.fulfill(status=400, json={'message': 'handle is taken'})
+    if route.request.method == 'PUT' and path == '/v1/admin/llm':
+        update = route.request.post_data_json
+        state = responses[path]
+        assert update['revision'] == state['revision']
+        state.update(revision=str(int(state['revision']) + 1), model=update['model'], enabled=update['enabled'],
+                     keyStored=not update['clearKey'] and (bool(update['apiKey']) or state.get('keyStored', False)))
+        return route.fulfill(json=state)
     if route.request.method == 'PUT' and path.endswith('/tools'):
         update = route.request.post_data_json
         agent = next(a for a in responses['/v1/workspaces/1/agents']['agents'] if a['user']['id'] == path.split('/')[-2])
@@ -235,4 +242,34 @@ with sync_playwright() as pw:
         group.locator('summary').click()
         expect(group).to_contain_text(snippet)
     assert guide.evaluate('el => el.scrollWidth <= el.clientWidth')
+    expect(page.get_by_role('heading', name='Server LLM')).to_have_count(0)
+    responses['/v1/me']['scopes'] = ['server:admin']
+    responses.update({'/v1/admin/stats': {}, '/v1/admin/server-policy': {'workspaceAgentEnabled': True},
+                      '/v1/server-notice': '', '/v1/admin/llm': {'revision': '0', 'baseUrl': 'https://api.openai.com/v1'}})
+    page.goto('https://orbits.test/admin/index.html?admin#/server/overview')
+    panel = page.locator('section').filter(has=page.get_by_role('heading', name='Server LLM'))
+    key = panel.get_by_label('API key', exact=True)
+    expect(key).to_be_disabled()
+    expect(panel).to_contain_text('ORBITS_LLM_ENCRYPTION_KEY')
+    responses['/v1/admin/llm']['encryptionReady'] = True
+    page.reload()
+    panel.get_by_label('Model ID').fill('demo')
+    key.fill('browser-fixture')
+    panel.get_by_label('Use the external model').check()
+    save = panel.get_by_role('button', name='Save model settings')
+    save.click()
+    expect(panel).to_contain_text('External summaries enabled')
+    expect(panel).to_contain_text('Key saved')
+    expect(key).to_have_value('')
+    panel.get_by_label('Model base URL').fill('https://other.example/v1')
+    save.click()
+    expect(page.get_by_role('alert')).to_contain_text('Replace or clear the API key')
+    panel.get_by_label('Delete saved API key').check()
+    expect(key).to_be_disabled()
+    with page.expect_request(lambda r: r.method == 'PUT') as request:
+        save.click()
+    assert request.value.post_data_json['clearKey'] and not request.value.post_data_json['enabled']
+    expect(panel).to_contain_text('Local highlights only')
+    expect(panel).not_to_contain_text('Key saved')
+    assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
     browser.close()

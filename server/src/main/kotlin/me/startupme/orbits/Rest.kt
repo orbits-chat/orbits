@@ -40,6 +40,7 @@ import me.startupme.orbits.proto.v1.DeleteAccount
 import me.startupme.orbits.proto.v1.RegisterApp
 import me.startupme.orbits.proto.v1.DeleteWorkspace
 import me.startupme.orbits.proto.v1.SendFeedback
+import me.startupme.orbits.proto.v1.SetServerLlm
 import me.startupme.orbits.proto.v1.SetSuspension
 import me.startupme.orbits.proto.v1.ServerPolicy
 import me.startupme.orbits.proto.v1.UpdateApp
@@ -353,6 +354,14 @@ fun Route.restRoutes(s: Services) {
         call.manage("server.workspaces.list") { s.admin.workspaces(it, q["after_id"]?.toLongOrNull() ?: 0, q["limit"]?.toIntOrNull() ?: 0) }
     }
     get("/v1/admin/stats") { call.manage("server.stats.read") { s.admin.stats(it) } }
+    get("/v1/admin/llm") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.manage("server.llm.read") { s.serverModel.settings(it) }
+    }
+    put("/v1/admin/llm") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.manage("server.llm.update", SetServerLlm.newBuilder()) { p, body -> s.serverModel.settings(p, body.build()) }
+    }
     get("/v1/admin/server-policy") { call.manage("server.policy.read") { s.userBlocks.policy(it) } }
     put("/v1/admin/server-policy") { call.manage("server.policy.update", ServerPolicy.newBuilder()) { p, body -> s.userBlocks.policy(p, body.build()) } }
     get("/v1/admin/apps") {

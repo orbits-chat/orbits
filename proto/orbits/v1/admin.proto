@@ -46,6 +46,28 @@ message ServerPolicy {
   optional bool workspace_agent_enabled = 3; // independent server-side recaps, off by default; absent preserves the setting
 }
 
+// GET /v1/admin/llm and PUT /v1/admin/llm (SetServerLlm) -> ServerLlm. Server admins only.
+// No credential, ciphertext or provider response is returned.
+message ServerLlm {
+  int64 revision = 1;
+  string base_url = 2;
+  string model = 3;
+  bool enabled = 4; // external summaries; the workspace agent must also be enabled
+  bool key_stored = 5;
+  bool encryption_ready = 6;
+  bool key_unreadable = 7;
+  int64 last_attempt_at = 8;
+  optional bool last_succeeded = 9;
+}
+message SetServerLlm {
+  int64 revision = 1;
+  string base_url = 2;
+  string model = 3;
+  bool enabled = 4;
+  string api_key = 5; // write only, blank preserves the credential for the same base URL
+  bool clear_key = 6;
+}
+
 message SetSuspension {
   bool suspended = 1;
 }

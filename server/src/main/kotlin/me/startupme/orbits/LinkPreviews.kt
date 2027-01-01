@@ -74,7 +74,7 @@ class LinkPreviews(private val db: Db) {
                     val mime = previewMime(info.headers().firstValue("content-type").orElse(""))
                     val html = mime == "text/html"
                     val cap = if (info.statusCode() != 200) 0 else if (html) 2 * 1024 * 1024 else if (mime in RASTER) 512 * 1024 else 0
-                    PreviewBody(cap, html || cap == 0)
+                    BoundedBody(cap, html || cap == 0)
                 }
                 try { job.get(5, TimeUnit.SECONDS) } finally { job.cancel(true) }
             } ?: return null
@@ -98,8 +98,8 @@ class LinkPreviews(private val db: Db) {
 
 private fun previewMime(value: String) = value.substringBefore(';').lowercase().trim()
 
-/** Keep the HTML up to `</head>` (sites like YouTube put og tags ~800 KiB in); oversized images are discarded. */
-private class PreviewBody(private val cap: Int, private val prefix: Boolean) : HttpResponse.BodySubscriber<ByteArray> {
+/** Only HTML previews allow a partial body up to `</head>`. Reject other oversized responses. */
+internal class BoundedBody(private val cap: Int, private val prefix: Boolean = false) : HttpResponse.BodySubscriber<ByteArray> {
     private val result = CompletableFuture<ByteArray>()
     private val bytes = ByteArrayOutputStream()
     private lateinit var upstream: Flow.Subscription
@@ -116,7 +116,7 @@ private class PreviewBody(private val cap: Int, private val prefix: Boolean) : H
             bytes.write(chunk)
             val headDone = prefix && String(chunk, Charsets.ISO_8859_1).contains("</head", ignoreCase = true)
             if (source.hasRemaining() || (prefix && bytes.size() == cap) || headDone) {
-                if (prefix) onComplete() else onError(IllegalArgumentException("preview image too large"))
+                if (prefix) onComplete() else onError(IllegalArgumentException("response too large"))
                 upstream.cancel()
                 return
             }

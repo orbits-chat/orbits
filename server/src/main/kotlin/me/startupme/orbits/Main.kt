@@ -98,6 +98,7 @@ fun main() {
             digestDelayMinutes = env["ORBITS_DIGEST_DELAY_MINUTES"]?.toLong() ?: 60,
             pushGateways = gateways,
             iosFcmApps = env["ORBITS_IOS_FCM_APPS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            llmEncryptionKey = llmEncryptionKey(env["ORBITS_LLM_ENCRYPTION_KEY"]),
             metricsToken = env["ORBITS_METRICS_TOKEN"]?.takeIf { it.isNotBlank() },
             reportChannel = env["ORBITS_REPORT_CHANNEL_ID"]?.toLong()?.also { require(it > 0 && !env["ORBITS_REPORT_BOT_TOKEN"].isNullOrBlank()) },
             reportBotToken = env["ORBITS_REPORT_BOT_TOKEN"],
@@ -147,6 +148,7 @@ data class Settings(
     val publicUrl: String = "http://localhost:8080", // how people reach this server; used in mailed links
     val mail: MailSettings? = null,             // null = no mail: emails stay unverified, admins reset passwords
     val digestDelayMinutes: Long = 60,          // unread DMs/mentions older than this go into the email digest (F1)
+    val llmEncryptionKey: javax.crypto.SecretKey? = null, // wraps the optional server provider credential and summaries
     val metricsToken: String? = null,           // enables /metrics (Bearer)
     val pushGateways: Map<String, String> = emptyMap(), // allowed push gateways (url -> this server's key); the first is the default
     val webhookAllowPrivate: Boolean = false,   // allow outgoing requests to private/loopback addresses: bot webhooks, push endpoints, gateways on your own network
@@ -214,7 +216,8 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val notifications = NotificationService(db, webhooks, settings.webhookAllowPrivate, vapid, settings.pushGateways.keys)
     val ephemeral = Ephemeral(db, hub)
     val agents = AgentService(db, hub, conversations)
-    val workspaceBriefs = WorkspaceBriefs(db)
+    internal val serverModel = ServerModel(db, settings.llmEncryptionKey)
+    val workspaceBriefs = WorkspaceBriefs(db, outbox, serverModel)
     val streams = Streams(db, hub, timeline, conversations)
     val mls = Mls(db, hub)
     val gateway = Gateway(auth, conversations, timeline, ephemeral, streams, mls, hub, agents)
@@ -309,7 +312,7 @@ fun Application.orbits(s: Services) {
         while (true) {
             delay(1.hours)
             // Separately: one failure must not stop the others from meeting their retention periods.
-            listOf<suspend () -> Any?>(s.auth::cleanup, s.mls::cleanup, s.apps::cleanup, s.notifications::cleanup, s.mail::cleanup, s.webhooks::cleanup, s.reports::cleanup, s.deletions::cleanup)
+            listOf<suspend () -> Any?>(s.auth::cleanup, s.mls::cleanup, s.apps::cleanup, s.notifications::cleanup, s.mail::cleanup, s.webhooks::cleanup, s.reports::cleanup, s.deletions::cleanup, s.workspaceBriefs::cleanup)
                 .forEach { runCatching { it() }.onFailure { e -> log.warn("cleanup failed", e) } }
         }
     }

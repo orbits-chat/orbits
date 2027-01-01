@@ -105,14 +105,16 @@ message PersonalAgent {
   string model = 8; // response
 }
 
-// GET /workspace-agent: a server-generated, member-filtered brief. No runner or provider access.
+// GET /workspace-agent: a server-generated, member-filtered brief. No runner access.
 message WorkspaceBrief {
   repeated ConversationRecap recaps = 1;
+  bool external_summaries = 2; // enabled for public plaintext channels only
 }
 message ConversationRecap {
   int64 conversation_id = 1;
   string name = 2;
   repeated RecapHighlight highlights = 3;
+  string summary = 4; // optional AI-generated plain text, never a source of links
 }
 message RecapHighlight {
   int64 seq = 1; // original message permalink

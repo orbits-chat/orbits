@@ -12,6 +12,8 @@ ORBITS_S3_ACCESS_KEY=orbits-$(secret 8)
 ORBITS_S3_SECRET_KEY=$(secret 40)
 # Scrape /metrics with "Authorization: Bearer <token>"
 ORBITS_METRICS_TOKEN=$(secret)
+# Wrap the optional server LLM credential and summaries. Not a provider API key.
+ORBITS_LLM_ENCRYPTION_KEY=$(head -c 32 /dev/urandom | base64)
 
 # How people reach this server, and where browsers reach the object storage (presigned URLs).
 ORBITS_PUBLIC_URL=http://localhost:8080
