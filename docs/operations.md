@@ -69,6 +69,24 @@ restoring, including file downloads.
 
 E2EE conversations are backed up as ciphertext; only the members' devices hold the keys.
 
+### Deletions after the backup
+
+A backup still holds what people deleted after it was taken. The server records every deleted account, workspace,
+conversation and message (internal ids only) in `deletion_log` and copies that log to `deletion-log.txt` in the object
+storage within ten seconds. When it starts on a restored database it deletes those items again **before serving**, and
+logs `replayed N deletions`. Deletions newer than the copy, or lost together with the object storage, cannot be replayed.
+
+- Restoring *because* of an accidental deletion? Remove `deletion-log.txt` from the bucket before starting the server.
+- `the deletion log ... belongs to another database` means the bucket was used by a different server, or the backup
+  predates version 44 of the schema. Nothing is replayed or overwritten; delete again by hand what is listed in the
+  file, then remove it.
+
+## Retention
+
+Checked hourly: feedback is deleted after one year, closed abuse reports one year after closing, administrator access
+records after two years, workspace verification codes after a day, the deletion log after 35 days (keep backups for
+less than that). Container logs are not the server's: limit their age on the host.
+
 ## Upgrades
 
 Back up, then either `git pull && docker compose up -d --build`, or with released images (`ORBITS_IMAGE` in `.env`,

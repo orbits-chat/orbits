@@ -332,6 +332,9 @@ class Conversations(
         hub.publish(members, removed(r.conversationId))
     }
 
+    /** After a restore. */
+    suspend fun eraseAgain(conversationId: Long) = uploads.deleteObjects(db.tx { dsl -> deleteConversationData(dsl, conversationId) })
+
     suspend fun listChannels(p: Principal, r: ListChannels): List<Conversation> {
         val limit = if (r.limit <= 0) 50 else minOf(r.limit, 200)
         return db.tx { dsl ->
@@ -461,6 +464,7 @@ fun deleteConversationData(dsl: DSLContext, conversationId: Long): List<String> 
     dsl.deleteFrom(MEMBERS).where(MEMBERS.CONVERSATION_ID.eq(conversationId)).execute()
     dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.SCOPE.eq(2.toShort()), NOTIFICATION_LEVELS.SCOPE_ID.eq(conversationId)).execute()
     dsl.deleteFrom(CONVERSATIONS).where(CONVERSATIONS.ID.eq(conversationId)).execute()
+    Erased.CONVERSATION.log(dsl, conversationId)
     return keys
 }
 

@@ -25,7 +25,7 @@ data class StorageConfig(
     val publicEndpoint: String? = null, // host clients use for presigned URLs; defaults to endpoint
 )
 
-/** The only S3 code path (D2, D6): presigned PUT/GET for clients, HEAD/DELETE for the server. */
+/** The only S3 code path (D2, D6): presigned PUT/GET for clients, HEAD/DELETE and small texts for the server. */
 class Storage(private val cfg: StorageConfig) : AutoCloseable {
     private val log = LoggerFactory.getLogger(Storage::class.java)
     private val credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create(cfg.accessKey, cfg.secretKey))
@@ -98,6 +98,21 @@ class Storage(private val cfg: StorageConfig) : AutoCloseable {
             client.headObject { it.bucket(cfg.bucket).key(key) }.contentLength()
         } catch (e: S3Exception) {
             if (e.statusCode() == 404) null else throw e
+        }
+    }
+
+    /** Small server-side text objects only; null if missing. */
+    suspend fun read(key: String): String? = withContext(Dispatchers.IO) {
+        try {
+            client.getObjectAsBytes { it.bucket(cfg.bucket).key(key) }.asUtf8String()
+        } catch (e: S3Exception) {
+            if (e.statusCode() == 404) null else throw e
+        }
+    }
+
+    suspend fun write(key: String, text: String) {
+        withContext(Dispatchers.IO) {
+            client.putObject({ it.bucket(cfg.bucket).key(key).contentType("text/plain") }, software.amazon.awssdk.core.sync.RequestBody.fromString(text))
         }
     }
 

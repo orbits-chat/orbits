@@ -281,24 +281,35 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
             val ws = dsl.selectFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).fetchOne()!!
             if (r.confirmName != ws.name) throw invalid("confirm_name must be the workspace's name")
             val everyone = workspaceAudience(dsl, workspaceId)
-            val keys = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.WORKSPACE_ID.eq(workspaceId)).fetch(CONVERSATIONS.ID)
-                .flatMap { deleteConversationData(dsl, it) }
-            val agents = me.startupme.orbits.db.Tables.WORKSPACE_AGENTS
-            removedBots += dsl.select(agents.USER_ID).from(agents).where(agents.WORKSPACE_ID.eq(workspaceId)).fetch(agents.USER_ID)
-            dsl.select(BOTS.USER_ID).from(BOTS).where(BOTS.WORKSPACE_ID.eq(workspaceId)).fetch(BOTS.USER_ID).forEach {
-                removeBot(dsl, workspaceId, it); removedBots += it
-            }
-            dsl.deleteFrom(OAUTH_CODES).where(OAUTH_CODES.WORKSPACE_ID.eq(workspaceId)).execute()
-            dsl.deleteFrom(INVITES).where(INVITES.WORKSPACE_ID.eq(workspaceId)).execute()
-            dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.SCOPE.eq(1.toShort()), NOTIFICATION_LEVELS.SCOPE_ID.eq(workspaceId)).execute()
-            dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId)).execute() // profiles and grants cascade
-            ws.delete()
+            val (keys, bots) = erase(dsl, workspaceId)
+            removedBots += bots
             everyone to keys
         }
         uploads.deleteObjects(keys)
         removedBots.forEach { hub.kick(it, CloseReason(CloseReason.Codes.VIOLATED_POLICY, "workspace deleted")) { true } }
         hub.publish(everyone, ServerFrame.newBuilder().setWorkspaceRemoved(WorkspaceRemoved.newBuilder().setWorkspaceId(workspaceId)).build())
     }
+
+    /** Everything a workspace holds. Returns the object keys of its files and the ids of its bots. */
+    private fun erase(dsl: DSLContext, workspaceId: Long): Pair<List<String>, List<Long>> {
+        val keys = dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.WORKSPACE_ID.eq(workspaceId)).fetch(CONVERSATIONS.ID)
+            .flatMap { deleteConversationData(dsl, it) }
+        val agents = me.startupme.orbits.db.Tables.WORKSPACE_AGENTS
+        val removed = dsl.select(agents.USER_ID).from(agents).where(agents.WORKSPACE_ID.eq(workspaceId)).fetch(agents.USER_ID).toMutableList()
+        dsl.select(BOTS.USER_ID).from(BOTS).where(BOTS.WORKSPACE_ID.eq(workspaceId)).fetch(BOTS.USER_ID).forEach {
+            removeBot(dsl, workspaceId, it); removed += it
+        }
+        dsl.deleteFrom(OAUTH_CODES).where(OAUTH_CODES.WORKSPACE_ID.eq(workspaceId)).execute()
+        dsl.deleteFrom(INVITES).where(INVITES.WORKSPACE_ID.eq(workspaceId)).execute()
+        dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.SCOPE.eq(1.toShort()), NOTIFICATION_LEVELS.SCOPE_ID.eq(workspaceId)).execute()
+        dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId)).execute() // profiles and grants cascade
+        dsl.deleteFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).execute()
+        Erased.WORKSPACE.log(dsl, workspaceId)
+        return keys to removed
+    }
+
+    /** After a restore. */
+    suspend fun eraseAgain(workspaceId: Long) = uploads.deleteObjects(db.tx { dsl -> erase(dsl, workspaceId).first })
 
     /** Invites still usable. Their codes cannot be shown again (only hashes are stored). */
     suspend fun invites(p: Principal, workspaceId: Long): Invites = db.tx { dsl ->

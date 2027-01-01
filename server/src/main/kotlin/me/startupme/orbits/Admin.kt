@@ -47,7 +47,7 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
      * Conversations get a Membership event so their history shows the departure.
      */
     suspend fun delete(userId: Long, actor: Principal) {
-        val conversations = db.tx { dsl ->
+        db.tx { dsl ->
             val user = dsl.selectFrom(USERS).where(USERS.ID.eq(userId), USERS.DELETED_AT.isNull).fetchOne() ?: throw notFound("user not found")
             if (user.isAgent) throw invalid("delete agents from the Agents tab")
             if (Scopes.SERVER_ADMIN in serverScopes(dsl, user.id) && serverAdmins(dsl) <= 1) throw invalid("the last server admin cannot be deleted")
@@ -56,6 +56,18 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
                 val names = dsl.select(WORKSPACES.NAME).from(WORKSPACES).where(WORKSPACES.ID.`in`(sole)).fetch(WORKSPACES.NAME)
                 throw invalid("the account is the last admin of ${names.joinToString()}: make someone else workspace:admin there first")
             }
+        }
+        erase(userId, actor)
+    }
+
+    /** After a restore. The checks passed the first time, but roles handed over since the backup are gone. */
+    suspend fun eraseAgain(userId: Long) {
+        val user = db.tx { it.selectFrom(USERS).where(USERS.ID.eq(userId), USERS.DELETED_AT.isNull).fetchOne()?.toProto() } ?: return
+        erase(userId, Principal(user, 0))
+    }
+
+    private suspend fun erase(userId: Long, actor: Principal) {
+        val conversations = db.tx { dsl ->
             dsl.select(MEMBERS.CONVERSATION_ID).from(MEMBERS).where(MEMBERS.USER_ID.eq(userId)).fetch(MEMBERS.CONVERSATION_ID)
         }
         val change = if (actor.userId == userId) Membership.Change.LEFT else Membership.Change.REMOVED
@@ -80,6 +92,7 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
             dsl.deleteFrom(KEY_PACKAGES).where(KEY_PACKAGES.DEVICE_ID.`in`(devices)).execute()
             dsl.deleteFrom(MLS_WELCOMES).where(MLS_WELCOMES.DEVICE_ID.`in`(devices)).execute()
             dsl.deleteFrom(EMAIL_TOKENS).where(EMAIL_TOKENS.USER_ID.eq(userId)).execute()
+            dsl.execute("delete from workspace_email_codes where user_id = ?", userId)
             dsl.deleteFrom(NOTIFICATION_SETTINGS).where(NOTIFICATION_SETTINGS.USER_ID.eq(userId)).execute()
             dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.USER_ID.eq(userId)).execute()
             dsl.deleteFrom(SERVER_GRANTS).where(SERVER_GRANTS.USER_ID.eq(userId)).execute()
@@ -90,6 +103,7 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
                 .set(USERS.SIGNUP_AGREEMENT, null as String?)
                 .set(USERS.DISPLAY_NAME, "Deleted user").set(USERS.PASSWORD_HASH, null as String?).set(USERS.DELETED_AT, now())
                 .where(USERS.ID.eq(userId)).execute()
+            Erased.ACCOUNT.log(dsl, userId)
             audiences to keys
         }
         uploads.deleteObjects(avatarKeys)

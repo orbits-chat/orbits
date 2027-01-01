@@ -108,7 +108,10 @@ fun main() {
             pwaLatestVersion = env["ORBITS_PWA_LATEST_VERSION"]?.trim()?.takeIf { it.isNotEmpty() },
             pwaReleaseToken = env["ORBITS_PWA_RELEASE_TOKEN"]?.trim()?.takeIf { it.isNotEmpty() },
         )
-        Services(db, storage, settings)
+        Services(db, storage, settings).also { s ->
+            // A restored backup must erase again what was deleted after it, before anyone can read it.
+            kotlinx.coroutines.runBlocking { s.deletions.sync() }
+        }
     } else null
 
     embeddedServer(Netty, port = port) { module(services, gateway, env["ORBITS_METRICS_TOKEN"]?.takeIf { it.isNotBlank() }) }.start(wait = true)
@@ -202,6 +205,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val apps = AppService(db, hub, bots, webhooks, notifier, marketplace, conversations)
     val profiles = Profiles(db, hub, auth, uploads)
     val accounts = AccountService(db, hub, timeline, apps, uploads)
+    val deletions = Deletions(db, storage, accounts, workspaces, conversations, timeline)
     val admin = AdminService(db, hub, accounts, apps)
     val reports = Reports(db, timeline, outbox, settings, auth)
     init { outbox.handle(Outbox.Kind.REPORT) { job, _ -> reports.notify(job.target, job.payload) } }
@@ -271,6 +275,13 @@ fun Application.orbits(s: Services) {
     }
     launch { s.search.run() }
     launch {
+        val log = LoggerFactory.getLogger("deletions")
+        while (true) {
+            delay(10.seconds)
+            runCatching { s.deletions.sync() }.onFailure { log.warn("copying the deletion log failed", it) }
+        }
+    }
+    launch {
         while (true) {
             delay(30.seconds)
             s.streams.expireIdle()
@@ -287,7 +298,9 @@ fun Application.orbits(s: Services) {
         val log = LoggerFactory.getLogger("cleanup")
         while (true) {
             delay(1.hours)
-            runCatching { s.auth.cleanup(); s.mls.cleanup(); s.apps.cleanup(); s.notifications.cleanup(); s.mail.cleanup(); s.webhooks.cleanup(); s.reports.cleanup() }.onFailure { log.warn("cleanup failed", it) }
+            // Separately: one failure must not stop the others from meeting their retention periods.
+            listOf<suspend () -> Any?>(s.auth::cleanup, s.mls::cleanup, s.apps::cleanup, s.notifications::cleanup, s.mail::cleanup, s.webhooks::cleanup, s.reports::cleanup, s.deletions::cleanup)
+                .forEach { runCatching { it() }.onFailure { e -> log.warn("cleanup failed", e) } }
         }
     }
 }
