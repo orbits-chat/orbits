@@ -39,6 +39,7 @@ The server refuses to start with the old development passwords unless `ORBITS_IN
 | `ORBITS_DIGEST_DELAY_MINUTES` | `60` | |
 | `ORBITS_PUSH_PREVIEWS` | `true` | previews in pushes for plain conversations |
 | `ORBITS_PUSH_DELAY_SECONDS` | `10` | message pushes wait this long and are dropped if read meanwhile |
+| `ORBITS_RETENTION_BOTS` | none | comma-separated user ids of support bots that may erase, with a plain `Redact`, other people's messages in the threads they started and in groups whose first message is theirs. For expiring support inquiries; grants nothing elsewhere |
 | `ORBITS_REPORT_CHANNEL_ID` / `ORBITS_REPORT_BOT_TOKEN` | unset | Legacy server-wide fallback until the first console save (including Off). Prefer `/admin/#/server/reports` for all reports and `/admin/#/ws/{id}/settings` for that workspace’s message reports. Choose a named private non-E2EE channel you belong to, invite a dedicated local bot and enter its token. Only the token hash is stored. Re-save after rotation. Only the receipt number and console URL are posted; no delivery backfill after changing destinations. Profile reports without conversation context go only to the server. Workspace admins see up to 100 recent receipt statuses, not evidence or identities. Server admins review all workspaces except cases against themselves. |
 | `ORBITS_VAPID_SUBJECT` | `mailto:admin@localhost` | contact sent to Web Push services |
 | `ORBITS_ROLES` | `core` | `core`, `push-gateway`, or `core,push-gateway` (one image, see docs/notifications.md) |

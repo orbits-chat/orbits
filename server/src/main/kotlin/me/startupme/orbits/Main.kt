@@ -101,6 +101,7 @@ fun main() {
             metricsToken = env["ORBITS_METRICS_TOKEN"]?.takeIf { it.isNotBlank() },
             reportChannel = env["ORBITS_REPORT_CHANNEL_ID"]?.toLong()?.also { require(it > 0 && !env["ORBITS_REPORT_BOT_TOKEN"].isNullOrBlank()) },
             reportBotToken = env["ORBITS_REPORT_BOT_TOKEN"],
+            retentionBots = env["ORBITS_RETENTION_BOTS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.map { it.toLong() }.toSet(),
             feedbackUrl = env["ORBITS_FEEDBACK_URL"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
                 require(it.startsWith("https://") || it.startsWith("http://")) { "ORBITS_FEEDBACK_URL must be an http(s) URL" }
             },
@@ -152,6 +153,7 @@ data class Settings(
     val trustedHosts: Set<String> = emptySet(), // hosts reached even on a private address (split DNS), e.g. your own apps' host
     val iosFcmApps: Set<String> = emptySet(), // app IDs whose default gateway has been configured for iOS FCM
     val reportChannel: Long? = null,
+    val retentionBots: Set<Long> = emptySet(),  // bot users that may erase the inquiries they opened (docs/configuration.md)
     val reportBotToken: String? = null,
     val feedbackUrl: String? = null,            // "Send feedback" goes here (Feedback.kt); null = off
     val feedbackToken: String? = null,          // sent to feedbackUrl as a Bearer token
@@ -198,7 +200,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val bots = BotService(db, hub, webhooks)
     val marketplace = Marketplace(db, settings, webhooks)
     val search = Search(db, settings.search)
-    val timeline = Timeline(db, hub, uploads, webhooks, notifier, search, settings.moderatorDeletion)
+    val timeline = Timeline(db, hub, uploads, webhooks, notifier, search, settings.moderatorDeletion, settings.retentionBots)
     val conversations = Conversations(db, hub, timeline, uploads, notifier)
     val workspaces = WorkspaceService(db, hub, settings, notifier, uploads, mailer, conversations)
     val auth = Auth(db, settings, hub, notifier, mail, workspaces)
