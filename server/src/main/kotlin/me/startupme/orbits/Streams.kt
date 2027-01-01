@@ -83,10 +83,13 @@ class Streams(private val db: Db, private val hub: Hub, private val timeline: Ti
 
     /** Any member may stop a stream. Everyone, the agent included, is told. */
     suspend fun cancel(p: Principal, r: StreamCancel) {
-        db.tx { dsl -> requireMember(dsl, r.conversationId, p.userId) }
-        val stream = live[r.conversationId to r.streamId] ?: throw notFound("stream not found")
-        stream.cancelled = true
-        hub.publish(stream.members, ServerFrame.newBuilder().setStreamCancel(r.toBuilder().setUserId(p.userId)).build())
+        val stream = live[r.conversationId to r.streamId]
+        db.tx { dsl ->
+            requireMember(dsl, r.conversationId, p.userId)
+            if (stream == null && !finishQuestion(dsl, r.conversationId, r.streamId)) throw notFound("stream not found")
+        }
+        stream?.cancelled = true
+        hub.publish(stream?.members ?: listOf(p.userId), ServerFrame.newBuilder().setStreamCancel(r.toBuilder().setUserId(p.userId)).build())
     }
 
     /** The connection closed: its unfinished streams die. */

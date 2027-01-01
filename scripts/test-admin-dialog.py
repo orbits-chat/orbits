@@ -26,7 +26,7 @@ def serve(route):
         update = route.request.post_data_json
         state = responses[path]
         assert update['revision'] == state['revision']
-        state.update(revision=str(int(state['revision']) + 1), model=update['model'], enabled=update['enabled'],
+        state.update(revision=str(int(state['revision']) + 1), model=update['model'], enabled=update['enabled'], answersEnabled=update['answersEnabled'],
                      keyStored=not update['clearKey'] and (bool(update['apiKey']) or state.get('keyStored', False)))
         return route.fulfill(json=state)
     if route.request.method == 'PUT' and path.endswith('/tools'):
@@ -255,8 +255,12 @@ with sync_playwright() as pw:
     page.reload()
     panel.get_by_label('Model ID').fill('demo')
     key.fill('browser-fixture')
-    panel.get_by_label('Use the external model').check()
+    panel.get_by_label('Send workspace questions').check()
     save = panel.get_by_role('button', name='Save model settings')
+    save.click()
+    expect(panel).to_contain_text('External answers enabled')
+    expect(panel.get_by_label('Use the external model')).not_to_be_checked()
+    panel.get_by_label('Use the external model').check()
     save.click()
     expect(panel).to_contain_text('External summaries enabled')
     expect(panel).to_contain_text('Key saved')
@@ -269,7 +273,8 @@ with sync_playwright() as pw:
     with page.expect_request(lambda r: r.method == 'PUT') as request:
         save.click()
     assert request.value.post_data_json['clearKey'] and not request.value.post_data_json['enabled']
-    expect(panel).to_contain_text('Local highlights only')
+    assert not request.value.post_data_json['answersEnabled']
+    expect(panel).to_contain_text('Local search and highlights')
     expect(panel).not_to_contain_text('Key saved')
     assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
     browser.close()

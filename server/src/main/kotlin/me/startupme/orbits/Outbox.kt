@@ -38,6 +38,7 @@ class Outbox(val db: Db) : AutoCloseable {
         REPORT(7, 8), // receipt number only, to the configured local channel
         FEEDBACK(6, 8), // relay one feedback to ORBITS_FEEDBACK_URL (Feedback.kt)
         RECAP(8, 1), // conversation ID and revisions only; never retry paid inference
+        QUESTION(9, 1), // workspace assistant DM and trigger sequence only
     }
 
     enum class Outcome { DONE, RETRY, DROP }

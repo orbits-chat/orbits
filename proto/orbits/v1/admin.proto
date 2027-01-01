@@ -43,7 +43,7 @@ message AdminUsers {
 message ServerPolicy {
   bool public_server = 1;
   optional bool agents_disabled = 2; // unset on PUT preserves the external runner policy
-  optional bool workspace_agent_enabled = 3; // independent server-side recaps, off by default; absent preserves the setting
+  optional bool workspace_agent_enabled = 3; // server-owned DM assistant and recaps; off by default, absent preserves the setting
 }
 
 // GET /v1/admin/llm and PUT /v1/admin/llm (SetServerLlm) -> ServerLlm. Server admins only.
@@ -58,6 +58,7 @@ message ServerLlm {
   bool key_unreadable = 7;
   int64 last_attempt_at = 8;
   optional bool last_succeeded = 9;
+  bool answers_enabled = 10; // separate permission for workspace questions, public excerpts and member profiles
 }
 message SetServerLlm {
   int64 revision = 1;
@@ -66,6 +67,7 @@ message SetServerLlm {
   bool enabled = 4;
   string api_key = 5; // write only, blank preserves the credential for the same base URL
   bool clear_key = 6;
+  optional bool answers_enabled = 7; // omission cannot enable answers or move them to a new provider
 }
 
 message SetSuspension {

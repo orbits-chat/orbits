@@ -36,8 +36,9 @@ import kotlin.random.Random
 class Timeline(
     private val db: Db, private val hub: Hub, private val uploads: UploadService, private val webhooks: Webhooks, private val notifier: Notifier,
     private val search: Search, private val moderatorDeletion: ModeratorDeletion,
-    private val retentionBots: Set<Long> = emptySet(),
+    private val retentionBots: Set<Long>, private val outbox: Outbox,
 ) {
+    private val questions = TokenBucket(0.2, 4.0)
 
     suspend fun send(p: Principal, r: Send): SendResult {
         if (r.clientMsgId == 0L) throw invalid("client_msg_id is required")
@@ -66,7 +67,14 @@ class Timeline(
                             mentioned.forEach { insert.values(c.id, seq, it) }
                             insert.execute()
                         }
-                        if (body.hasMessage()) uploads.attach(dsl, p, c.id, uploads.ids(body.message.content), seq)
+                        if (body.hasMessage()) {
+                            uploads.attach(dsl, p, c.id, uploads.ids(body.message.content), seq)
+                            if (!p.user.isBot && c.kind.toInt() == Conversation.Kind.DM_VALUE && workspaceAssistant(dsl, c) != null) {
+                                if (workspaceAgentSince(dsl) == 0L) throw forbidden("workspace agent unavailable")
+                                if (!questions.take(p.userId)) throw rateLimited()
+                                outbox.enqueue(dsl, Outbox.Kind.QUESTION, c.id, Outbox.pack(seq.toString()))
+                            }
+                        }
                         if (body.hasDelete()) redactMessage(dsl, c.id, body.delete.targetSeq) else emptyList()
                     }
                 }
@@ -213,12 +221,12 @@ class Timeline(
     }
 
     /** Proactive turns cannot supply mentions, attachments, actions or a different destination. */
-    internal fun agentPost(dsl: DSLContext, p: Principal, id: Long, root: Long, text: String): SendResult {
+    internal fun agentPost(dsl: DSLContext, p: Principal, id: Long, root: Long, text: String, stream: Long = 0): SendResult {
         val c = requireMember(dsl, id, p.userId)
         if (c.e2ee || c.archived || c.workspaceId != p.agentWorkspace) throw forbidden("agent access denied")
         requireDmAllowed(dsl, c, p.userId)
         val body = Plain.newBuilder().apply {
-            messageBuilder.setThreadRootSeq(root).contentBuilder.text = text
+            messageBuilder.setThreadRootSeq(root).setStreamId(stream).contentBuilder.text = text
         }.build()
         validate(dsl, p, c, body)
         val draft = Draft(null, { plain = body }, root.takeIf { it != 0L }, countsAsMessage = root == 0L)

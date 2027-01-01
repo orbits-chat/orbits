@@ -16,6 +16,7 @@ import me.startupme.orbits.db.Tables.USER_BLOCKS as B
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.Tables.WORKSPACE_AGENTS as A
+import me.startupme.orbits.db.Tables.WORKSPACE_ASSISTANTS as W
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.AgentRunnersRecord
 import me.startupme.orbits.db.tables.records.WorkspaceAgentsRecord
@@ -44,6 +45,9 @@ internal fun AgentSpec.allows(id: Long, kind: Int, encrypted: Boolean) = !encryp
 /** Check inside the same transaction that adds the membership, including explicit invites and mentions. */
 internal fun checkAgentAccess(dsl: DSLContext, ids: Collection<Long>, conversation: Long, kind: Int, encrypted: Boolean, actor: Long? = null) {
     if (ids.isEmpty()) return
+    if (dsl.fetchExists(W, W.USER_ID.`in`(ids)) && (actor == null || encrypted || kind != Conversation.Kind.DM_VALUE ||
+            workspaceAgentSince(dsl) == 0L || !dsl.fetchExists(USERS, USERS.ID.eq(actor), USERS.IS_BOT.isFalse)))
+        throw forbidden("workspace agent only accepts direct questions from members")
     for ((spec, owner) in dsl.select(A.SPEC, A.OWNER_ID).from(A).where(A.USER_ID.`in`(ids)).orderBy(A.USER_ID).forUpdate().fetch()) {
         if ((owner != null && (actor != owner || kind != Conversation.Kind.DM_VALUE)) || !AgentSpec.parseFrom(spec).allows(conversation, kind, encrypted))
             throw forbidden("agent not allowed in this conversation")
@@ -74,7 +78,7 @@ internal fun removePersonalGrant(dsl: DSLContext, hub: Hub, workspace: Long, own
     return true
 }
 
-/** Runner-backed agents only. The local workspace brief never has a runner assignment. */
+/** The server assistant shares agent identity and discovery, never a runner assignment or seat. */
 class AgentService(private val db: Db, private val hub: Hub, private val conversations: Conversations) {
     private val pairing = RateLimiter(30, 60_000)
     private val heartbeats = TokenBucket(1.0, 5.0)
@@ -141,7 +145,17 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
     /** Member directory only: never send runner settings, prompts or sealed keys to a chat client. */
     suspend fun chats(p: Principal, workspace: Long): Members = db.tx { dsl ->
         requireWorkspaceMember(dsl, workspace, p.userId)
-        val directory = Members.newBuilder().setWorkspaceAgentEnabled(!p.user.isBot && workspaceAgentSince(dsl) > 0)
+        val (since, answers) = dsl.select(SERVER_POLICY.WORKSPACE_AGENT_SINCE, SERVER_POLICY.LLM_ANSWERS_SINCE).from(SERVER_POLICY).fetchSingle()
+        val directory = Members.newBuilder().setWorkspaceAgentEnabled(!p.user.isBot && since > 0)
+        if (directory.workspaceAgentEnabled) {
+            val id = assistant(dsl, workspace)
+            val active = USERS.ID.eq(id).and(USERS.SUSPENDED_AT.isNull).and(USERS.DELETED_AT.isNull)
+                .andNotExists(dsl.selectOne().from(B).where(blockedPair(p.userId, USERS.ID)))
+            memberRows(dsl, workspace, false, active, 0, 1).singleOrNull()?.let {
+                directory.addMembers(it).setWorkspaceAgentId(id)
+                if (answers > 0) directory.workspaceAnswersSince = maxOf(since, answers)
+            }
+        }
         if (agentsDisabled(dsl)) return@tx directory.build()
         directory.personalAgentAllowed = dsl.fetchExists(G, G.WORKSPACE_ID.eq(workspace), G.OWNER_ID.eq(p.userId))
         val ids = dsl.select(A.USER_ID, A.SPEC).from(A).where(A.WORKSPACE_ID.eq(workspace), A.RUNNER_ID.isNotNull,
@@ -339,12 +353,27 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
             throw rateLimited()
     }
 
-    private fun create(dsl: DSLContext, workspace: Long, spec: AgentSpec, owner: Long?): Long {
-        val user = dsl.insertInto(USERS).set(USERS.HANDLE, spec.handle).set(USERS.DISPLAY_NAME, spec.displayName.ifBlank { spec.handle })
+    private fun assistant(dsl: DSLContext, workspace: Long): Long {
+        fun existing() = dsl.select(W.USER_ID).from(W).where(W.WORKSPACE_ID.eq(workspace)).fetchOne(W.USER_ID)
+        existing()?.let { return it }
+        lockWorkspace(dsl, workspace)
+        existing()?.let { return it }
+        val (user, device) = identity(dsl, workspace, AppService.botHandle("workspace"), I18n.t(I18n.defaultLocale, "Workspace agent"))
+        dsl.insertInto(W, W.WORKSPACE_ID, W.USER_ID, W.DEVICE_ID).values(workspace, user, device).execute()
+        return user
+    }
+
+    private fun identity(dsl: DSLContext, workspace: Long, handle: String, name: String): Pair<Long, Long> {
+        val user = dsl.insertInto(USERS).set(USERS.HANDLE, handle).set(USERS.DISPLAY_NAME, name.ifBlank { handle })
             .set(USERS.IS_BOT, true).set(USERS.IS_AGENT, true).set(USERS.CREATED_AT, now()).returningResult(USERS.ID).fetchSingle().value1()
         joinWorkspace(dsl, workspace, user, emptySet())
         val device = dsl.insertInto(DEVICES).set(DEVICES.USER_ID, user).set(DEVICES.NAME, "agent").set(DEVICES.CREATED_AT, now())
             .returningResult(DEVICES.ID).fetchSingle().value1()
+        return user to device
+    }
+
+    private fun create(dsl: DSLContext, workspace: Long, spec: AgentSpec, owner: Long?): Long {
+        val (user, device) = identity(dsl, workspace, spec.handle, spec.displayName)
         dsl.insertInto(A).set(A.USER_ID, user).set(A.DEVICE_ID, device).set(A.WORKSPACE_ID, workspace)
             .set(A.OWNER_ID, owner).set(A.RUNNER_ID, spec.runnerId).set(A.SPEC, spec.toByteArray()).execute()
         return user

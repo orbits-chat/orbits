@@ -95,14 +95,14 @@ object SearchText {
     }
 
     /** A tsquery in Postgres' input syntax (lexemes taken literally), or null when the text has no usable words. */
-    fun query(text: String): String? {
+    fun query(text: String, matchAny: Boolean = false): String? {
         val terms = LinkedHashSet<String>()
         for ((cjk, cps) in runs(text)) {
             if (!cjk) { if (cps.size >= 2) terms += quote(stem(word(cps))) + ":*" } // one letter would match nearly everything
             else if (cps.size == 1) terms += quote(cps[0])
             else cps.zipWithNext { a, b -> terms += quote(a + b) }
         }
-        return terms.take(MAX_QUERY_TERMS).joinToString(" & ").ifEmpty { null }
+        return terms.take(MAX_QUERY_TERMS).joinToString(if (matchAny) " | " else " & ").ifEmpty { null }
     }
 
     /** Drops one common ending, and a doubled final consonant after -ing/-ed ("running" -> "run"). */
@@ -118,6 +118,9 @@ object SearchText {
 
     private fun quote(t: String) = "'" + t.replace("\\", "\\\\").replace("'", "''") + "'" // tokens hold neither; kept safe anyway
 }
+
+internal fun matchesSearch(query: String) =
+    DSL.condition("array_to_tsvector(string_to_array({0}, ' ')) @@ {1}::tsquery", SEARCH_DOCS.TOKENS, DSL.`val`(query))
 
 /** Plain-message search. The durable work list is search_seq < last_seq, not the in-memory hints. */
 class Search(private val db: Db, val enabled: Boolean) {
@@ -222,7 +225,7 @@ class Search(private val db: Db, val enabled: Boolean) {
         val tsquery = SearchText.query(q.text) ?: throw invalid("query needs at least one word")
         val n = if (q.limit <= 0) 20 else minOf(q.limit, 100)
         val conditions = mutableListOf<Condition>(
-            DSL.condition("array_to_tsvector(string_to_array({0}, ' ')) @@ {1}::tsquery", SEARCH_DOCS.TOKENS, DSL.`val`(tsquery)),
+            matchesSearch(tsquery),
             SEARCH_DOCS.CONVERSATION_ID.`in`(DSL.select(MEMBERS.CONVERSATION_ID).from(MEMBERS).where(MEMBERS.USER_ID.eq(p.userId))),
         )
         if (q.workspaceId > 0) conditions += SEARCH_DOCS.WORKSPACE_ID.eq(q.workspaceId)

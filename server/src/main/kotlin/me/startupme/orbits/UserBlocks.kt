@@ -59,7 +59,7 @@ fun isPublicServer(dsl: DSLContext): Boolean = dsl.select(SERVER_POLICY.PUBLIC_S
 fun blocks(dsl: DSLContext, viewer: Long, sender: Long): Boolean =
     dsl.fetchExists(USER_BLOCKS, USER_BLOCKS.BLOCKER_ID.eq(viewer), USER_BLOCKS.BLOCKED_ID.eq(sender))
 
-private fun blockedPair(userId: Long, otherId: org.jooq.Field<Long>): org.jooq.Condition {
+internal fun blockedPair(userId: Long, otherId: org.jooq.Field<Long>): org.jooq.Condition {
     val a = USER_BLOCKS.BLOCKER_ID
     val b = USER_BLOCKS.BLOCKED_ID
     return a.eq(userId).and(b.eq(otherId)).or(a.eq(otherId).and(b.eq(userId)))

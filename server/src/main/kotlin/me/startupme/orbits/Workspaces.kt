@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString
 import io.ktor.websocket.CloseReason
 import me.startupme.orbits.db.Tables.BOTS
 import me.startupme.orbits.db.Tables.CONVERSATIONS
+import me.startupme.orbits.db.Tables.DEVICES
 import me.startupme.orbits.db.Tables.NOTIFICATION_LEVELS
 import me.startupme.orbits.db.Tables.OAUTH_CODES
 import me.startupme.orbits.db.Tables.INVITES
@@ -12,6 +13,7 @@ import me.startupme.orbits.db.Tables.WORKSPACE_ONBOARDING_GRANTS as GRANTS
 import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACES
+import me.startupme.orbits.db.Tables.WORKSPACE_ASSISTANTS
 import me.startupme.orbits.db.Tables.WORKSPACE_GRANTS
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.WorkspacesRecord
@@ -303,6 +305,10 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         dsl.deleteFrom(INVITES).where(INVITES.WORKSPACE_ID.eq(workspaceId)).execute()
         dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.SCOPE.eq(1.toShort()), NOTIFICATION_LEVELS.SCOPE_ID.eq(workspaceId)).execute()
         dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId)).execute() // profiles and grants cascade
+        dsl.deleteFrom(WORKSPACE_ASSISTANTS).where(WORKSPACE_ASSISTANTS.WORKSPACE_ID.eq(workspaceId)).returning().fetchOne()?.let { assistant ->
+            dsl.deleteFrom(DEVICES).where(DEVICES.ID.eq(assistant.deviceId)).execute()
+            dsl.deleteFrom(USERS).where(USERS.ID.eq(assistant.userId)).execute()
+        }
         dsl.deleteFrom(WORKSPACES).where(WORKSPACES.ID.eq(workspaceId)).execute()
         Erased.WORKSPACE.log(dsl, workspaceId)
         return keys to removed

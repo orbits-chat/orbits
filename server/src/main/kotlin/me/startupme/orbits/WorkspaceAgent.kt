@@ -97,7 +97,7 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
     // Claim at most one changed public channel per 15 seconds across all cores. Reads never initiate inference.
     private suspend fun enqueueSummary() = db.tx { dsl ->
         val at = now()
-        val (since, external, revision) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE, S.LLM_REVISION).from(S)
+        val (since, external, revision) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE, S.LLM_SUMMARY_REVISION).from(S)
             .where(S.WORKSPACE_AGENT_SINCE.gt(0L), S.LLM_SINCE.gt(0L), S.LLM_LAST_AT.le(at - 15_000)).forUpdate().fetchOne() ?: return@tx
         val from = cutoff(maxOf(since, external))
         val (id, through) = dsl.select(C.ID, C.LAST_SEQ).from(C).join(R).on(R.CONVERSATION_ID.eq(C.ID))
@@ -134,7 +134,7 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
 
     private suspend fun generate(id: Long, revision: Long, through: Long, at: Long) {
         val (policy, row, input) = db.tx { dsl ->
-            val policy = dsl.selectFrom(S).where(S.LLM_REVISION.eq(revision), S.LLM_SINCE.gt(0L), S.WORKSPACE_AGENT_SINCE.gt(0L))
+            val policy = dsl.selectFrom(S).where(S.LLM_SUMMARY_REVISION.eq(revision), S.LLM_SINCE.gt(0L), S.WORKSPACE_AGENT_SINCE.gt(0L))
                 .fetchOne() ?: return@tx null
             val bytes = dsl.select(R.HIGHLIGHTS).from(R).join(C).on(C.ID.eq(R.CONVERSATION_ID))
                 .where(publicChannel, C.ID.eq(id), C.LAST_SEQ.eq(through), R.THROUGH_SEQ.eq(through), R.LLM_ATTEMPT_AT.eq(at))
@@ -146,7 +146,7 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
         } ?: return
         val sealed = input?.let { model.summarize(policy, it, row.binding(revision, it)) }
         db.tx { dsl ->
-            val last = dsl.select(S.LLM_LAST_AT).from(S).where(S.LLM_REVISION.eq(revision), S.WORKSPACE_AGENT_SINCE.eq(policy.workspaceAgentSince))
+            val last = dsl.select(S.LLM_LAST_AT).from(S).where(S.LLM_SUMMARY_REVISION.eq(revision), S.WORKSPACE_AGENT_SINCE.eq(policy.workspaceAgentSince))
                 .forUpdate().fetchOne(S.LLM_LAST_AT) ?: return@tx
             if (last == at) dsl.update(S).set(S.LLM_LAST_OK, sealed != null).execute()
             if (sealed != null) dsl.update(R).set(R.LLM_SUMMARY, sealed).where(R.CONVERSATION_ID.eq(id), R.THROUGH_SEQ.eq(through),
@@ -160,7 +160,7 @@ class WorkspaceBriefs internal constructor(private val db: Db, private val outbo
 
     suspend fun read(p: Principal, workspace: Long): WorkspaceBrief = db.tx { dsl ->
         requireWorkspaceMember(dsl, workspace, p.userId)
-        val (since, external, revision) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE, S.LLM_REVISION).from(S).fetchSingle()
+        val (since, external, revision) = dsl.select(S.WORKSPACE_AGENT_SINCE, S.LLM_SINCE, S.LLM_SUMMARY_REVISION).from(S).fetchSingle()
         if (p.user.isBot || since == 0L) throw forbidden("workspace agent unavailable")
         val from = cutoff(since)
         val brief = WorkspaceBrief.newBuilder().setExternalSummaries(external > 0)

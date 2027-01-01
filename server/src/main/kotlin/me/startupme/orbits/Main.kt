@@ -202,7 +202,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val bots = BotService(db, hub, webhooks)
     val marketplace = Marketplace(db, settings, webhooks)
     val search = Search(db, settings.search)
-    val timeline = Timeline(db, hub, uploads, webhooks, notifier, search, settings.moderatorDeletion, settings.retentionBots)
+    val timeline = Timeline(db, hub, uploads, webhooks, notifier, search, settings.moderatorDeletion, settings.retentionBots, outbox)
     val conversations = Conversations(db, hub, timeline, uploads, notifier)
     val workspaces = WorkspaceService(db, hub, settings, notifier, uploads, mailer, conversations)
     val auth = Auth(db, settings, hub, notifier, mail, workspaces)
@@ -218,6 +218,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val agents = AgentService(db, hub, conversations)
     internal val serverModel = ServerModel(db, settings.llmEncryptionKey)
     val workspaceBriefs = WorkspaceBriefs(db, outbox, serverModel)
+    init { WorkspaceChat(db, hub, outbox, timeline, serverModel, settings) }
     val streams = Streams(db, hub, timeline, conversations)
     val mls = Mls(db, hub)
     val gateway = Gateway(auth, conversations, timeline, ephemeral, streams, mls, hub, agents)

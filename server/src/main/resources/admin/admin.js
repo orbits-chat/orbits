@@ -430,34 +430,38 @@ function serverLlm(config, workspaceAgentEnabled) {
   const key = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 2048, 'aria-label': t('API key') });
   const clear = h('input', { type: 'checkbox' });
   const enabled = h('input', { type: 'checkbox', checked: config.enabled });
+  const answers = h('input', { type: 'checkbox', checked: config.answersEnabled });
   const setup = !config.encryptionReady ? t('Set ORBITS_LLM_ENCRYPTION_KEY on the server before saving an API key.') :
     !window.isSecureContext ? t('Open the console over HTTPS to enter an API key.') : null;
   const validate = () => {
-    if (clear.checked) { key.value = ''; enabled.checked = false; }
+    if (clear.checked) { key.value = ''; enabled.checked = answers.checked = false; }
     key.disabled = clear.checked || !!setup;
-    enabled.disabled = clear.checked || (!enabled.checked && !!setup);
-    model.required = enabled.checked;
-    key.required = enabled.checked && (!config.keyStored || config.keyUnreadable);
+    for (const box of [enabled, answers]) box.disabled = clear.checked || (!box.checked && !!setup);
+    model.required = enabled.checked || answers.checked;
+    key.required = model.required && (!config.keyStored || config.keyUnreadable);
   };
-  enabled.onchange = clear.onchange = validate;
+  enabled.onchange = answers.onchange = clear.onchange = validate;
   validate();
   const save = act(async () => {
     const baseUrl = base.value.trim().replace(/\/+$/, '');
     if (config.keyStored && baseUrl !== config.baseUrl && !clear.checked && !key.value.trim())
       throw new Error(t('Replace or clear the API key when changing providers.'));
     await api('PUT', '/v1/admin/llm', { revision: config.revision || '0', baseUrl, model: model.value.trim(),
-      enabled: enabled.checked, apiKey: key.value.trim(), clearKey: clear.checked });
+      enabled: enabled.checked, answersEnabled: answers.checked, apiKey: key.value.trim(), clearKey: clear.checked });
     key.value = '';
   }, t('Saved'));
-  const status = !config.enabled || config.keyUnreadable ? t('Local highlights only') :
-    workspaceAgentEnabled ? t('External summaries enabled') : t('Workspace agent is off');
-  return section(t('Server LLM'), t('One model for workspace briefings across this server. Runner-backed agents keep their own settings.'),
-    badge(status, config.enabled && workspaceAgentEnabled && !config.keyUnreadable ? 'accent' : ''),
+  const active = (config.enabled || config.answersEnabled) && !config.keyUnreadable;
+  const status = !active ? badge(t('Local search and highlights')) : !workspaceAgentEnabled ? badge(t('Workspace agent is off')) :
+    h('span', { class: 'badges' }, config.enabled && badge(t('External summaries enabled'), 'accent'),
+      config.answersEnabled && badge(t('External answers enabled'), 'accent'));
+  return section(t('Server LLM'), t('One model for workspace questions and summaries. Runner-backed agents keep their own settings.'), status,
     h('form', { class: 'panel tool-panel', onsubmit: save, autocomplete: 'off' },
       field(t('Model base URL'), base, t('OpenAI uses Responses. Other public HTTPS endpoints must support Chat Completions. Include /v1, not the method path.')),
       h('div', { class: 'row agent-endpoint' }, field(t('Model ID'), model), field(t('API key'), key,
         setup || (config.keyUnreadable ? t('Replace the unreadable API key.') : config.keyStored ? t('Key saved. Leave blank to keep it.') : null))),
-      config.keyStored && h('div', { class: 'field' }, h('label', {}, clear, ' ', t('Delete saved API key and disable external summaries'))),
+      config.keyStored && h('div', { class: 'field' }, h('label', {}, clear, ' ', t('Delete saved API key and disable external answers and summaries'))),
+      h('label', {}, answers, ' ', t('Send workspace questions to the external model')),
+      h('p', { class: 'muted' }, t('The provider receives the question, up to two earlier questions, selected public channel messages and member names, handles and titles. No other DMs, groups or encrypted chats. Inform members first. Charges and provider retention may apply.')),
       h('label', {}, enabled, ' ', t('Use the external model for workspace summaries')),
       h('p', { class: 'muted' }, t('When the workspace agent is on, selected new public channel excerpts go to this provider automatically. No groups, DMs or encrypted chats. Charges and provider retention may apply.')),
       date(config.lastAttemptAt) && h('p', { class: 'muted' }, config.lastSucceeded ? t('Last attempt: summary generated') : t('Last attempt: no summary yet'), ' · ', ago(config.lastAttemptAt)),
@@ -521,8 +525,8 @@ const SERVER = {
           h('label', {}, agents, ' ', t('Allow external agent runners')),
           h('p', { class: 'muted' }, t('Turning this off disconnects runner-backed agents, including personal agents.')),
           h('label', {}, workspaceAgent, ' ', t('Workspace agent')),
-          h('p', { class: 'muted' }, t('Show highlights from each member’s plaintext channels and groups since activation. No DMs or runner.'),
-            llm.enabled && [' ', t('External summaries enabled')]),
+          h('p', { class: 'muted' }, t('Members can ask about their public channels and member profiles in a private agent chat. Includes automatic highlights. Runs on this server without a runner.'),
+            llm.answersEnabled && [' ', t('External answers enabled')], llm.enabled && [' ', t('External summaries enabled')]),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       serverLlm(llm, policy.workspaceAgentEnabled),
       section(t('Server notices'), null, null,
@@ -1140,7 +1144,7 @@ const WORKSPACE = {
           text: t('They lose access to its conversations. Their messages stay.'), submit: t('Delete'), onSubmit: () => api('DELETE', `${url}/${a.user.id}`) })), { danger: true }],
       ])))), empty('bot', t('Agents'), paired.length ? t('New agent') : t('Pair a runner on your own infrastructure first.')));
     return { head: h('button', { class: 'btn', onclick: () => route() }, t('Refresh')), body: [
-      workspaceAgentEnabled && section(t('Workspace agent'), t('Recaps run on the server. Only a server administrator can turn them on or off.')),
+      workspaceAgentEnabled && section(t('Workspace agent'), t('The server runs workspace chat and highlights. Only a server administrator can turn them on or off.')),
       disabled && h('p', { class: 'secret-note' }, t('External runners are disabled on this server.')),
       section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
         runnerTable, runnerGuide($('.runner-guide')?.open ?? !paired.length)),

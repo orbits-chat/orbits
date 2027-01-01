@@ -229,6 +229,8 @@ message Members {
   // Only populated for /agent-chats, scoped to the authenticated member.
   bool personal_agent_allowed = 2;
   bool workspace_agent_enabled = 3;
+  int64 workspace_agent_id = 4; // the server-owned agent in members, if available
+  int64 workspace_answers_since = 5; // nonzero: disclose external processing before composing a question
 }
 
 message PasswordResetRequest {

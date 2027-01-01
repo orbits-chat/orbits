@@ -69,6 +69,9 @@ message MessagePosted {
   int64 thread_root_seq = 2; // 0 = top level; must be a top-level message (no nesting)
   int64 reply_to_seq = 3;    // inline quote, 0 = none
   uint64 stream_id = 4;      // set by the server when this message ends an agent stream (D8)
+  // Only for the server workspace agent DM. Capture Members.workspace_answers_since at composition;
+  // zero or a stale window always means local lookup only, including queued and older-client messages.
+  int64 workspace_answers_since = 5;
 }
 
 // Only by the original sender. Text and mentions only; attachments cannot be edited.
