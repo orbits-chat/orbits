@@ -128,7 +128,7 @@ fun parseAddress(s: String): Pair<String, String?> {
     return m.groupValues[2].trim() to m.groupValues[1].trim().trim('"').ifEmpty { null }
 }
 
-/** Minimal JSON writer for provider requests (strings, numbers, booleans, lists, maps; null map values are dropped). */
+/** Minimal JSON writer for provider requests (including protobuf JSON values; null map values are dropped). */
 fun toJson(v: Any?): String = when (v) {
     null -> "null"
     is String -> buildString {
@@ -141,6 +141,7 @@ fun toJson(v: Any?): String = when (v) {
         append('"')
     }
     is Number, is Boolean -> v.toString()
+    is com.google.protobuf.Value -> com.google.protobuf.util.JsonFormat.printer().omittingInsignificantWhitespace().print(v)
     is Map<*, *> -> v.entries.filter { it.value != null }.joinToString(",", "{", "}") { toJson(it.key.toString()) + ":" + toJson(it.value) }
     is List<*> -> v.joinToString(",", "[", "]") { toJson(it) }
     else -> error("cannot write ${v::class} as JSON")

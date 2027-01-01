@@ -39,7 +39,7 @@
  "Key saved. Leave blank to keep it.": "키가 저장되어 있습니다. 그대로 사용하려면 비워 두세요.",
  "Delete saved API key and disable external answers and summaries": "저장된 API 키 삭제 및 외부 모델 답변과 요약 끄기",
  "Send workspace questions to the external model": "워크스페이스 질문을 외부 모델에 전송",
- "The provider receives the question, up to two earlier questions, selected public channel messages and member names, handles and titles. No other DMs, groups or encrypted chats. Inform members first. Charges and provider retention may apply.": "현재 질문, 이전 질문 최대 2개, 선별한 공개 채널 메시지와 멤버 이름·핸들·직책을 제공자에게 전송합니다. 다른 DM, 그룹 채팅, 종단간 암호화 대화는 제외합니다. 멤버에게 먼저 알리세요. 요금이 발생하거나 제공자가 데이터를 보관할 수 있습니다.",
+ "The provider receives each question and up to two earlier questions. If the model calls the search tool, a second request can include selected public channel messages, member counts, names, handles and titles. No other DMs, groups or encrypted chats. Inform members first. Both requests may incur charges and be retained.": "현재 질문과 이전 질문 최대 2개를 제공자에게 전송합니다. 모델이 검색 도구를 호출하면 두 번째 요청에 선별한 공개 채널 메시지나 멤버 수·이름·핸들·직책이 포함될 수 있습니다. 다른 DM, 그룹 채팅, 종단간 암호화 대화는 제외합니다. 멤버에게 먼저 알리세요. 두 요청 모두 요금이 발생하거나 제공자가 데이터를 보관할 수 있습니다.",
  "Use the external model for workspace summaries": "워크스페이스 대화 요약에 외부 모델 사용",
  "When the workspace agent is on, selected new public channel excerpts go to this provider automatically. No groups, DMs or encrypted chats. Charges and provider retention may apply.": "워크스페이스 에이전트가 켜져 있으면 공개 채널의 새 메시지에서 선별한 일부 내용을 이 제공자에게 자동 전송합니다. 그룹 채팅, DM, 암호화 대화는 제외합니다. 요금이 발생하거나 제공자가 데이터를 보관할 수 있습니다.",
  "Last attempt: summary generated": "마지막 시도: 요약 생성 완료",

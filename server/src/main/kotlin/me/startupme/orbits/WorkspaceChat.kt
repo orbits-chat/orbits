@@ -20,7 +20,6 @@ import me.startupme.orbits.proto.v1.Event
 import me.startupme.orbits.proto.v1.ServerFrame
 import me.startupme.orbits.proto.v1.StreamCancel
 import me.startupme.orbits.proto.v1.StreamStart
-import org.jooq.Condition
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 
@@ -30,9 +29,11 @@ internal fun workspaceAssistant(dsl: DSLContext, c: ConversationsRecord): Princi
         .where(A.WORKSPACE_ID.eq(c.workspaceId), U.DELETED_AT.isNull, U.SUSPENDED_AT.isNull)
         .fetchOne { Principal(it.into(U).toProto(), it[A.DEVICE_ID], c.workspaceId) }
 
+private fun questionJob(dm: Long, stream: Long) = O.ID.eq(stream).and(O.TARGET.eq(dm)).and(O.KIND.eq(Outbox.Kind.QUESTION.id))
+
 // Stop and the final DM append compete for the same job, even on different cores.
 internal fun finishQuestion(dsl: DSLContext, dm: Long, stream: Long) =
-    dsl.deleteFrom(O).where(O.ID.eq(stream), O.TARGET.eq(dm), O.KIND.eq(Outbox.Kind.QUESTION.id)).execute() == 1
+    dsl.deleteFrom(O).where(questionJob(dm, stream)).execute() == 1
 
 /** The assistant never joins a channel. Every lookup runs as the human asking in this one DM. */
 internal class WorkspaceChat(
@@ -64,16 +65,30 @@ internal class WorkspaceChat(
         }
     }
 
-    private data class Context(val question: String, val previous: List<String>, val count: Int, val people: List<String>, val sources: List<Source>) {
-        fun input() = toJson(mapOf("asOf" to Instant.now().toString(), "question" to question, "earlierQuestions" to previous, "activeMemberCount" to count,
-            "members" to people, "messages" to sources.mapIndexed { index, source ->
+    private data class Evidence(val search: WorkspaceSearch?, val count: Int?, val people: List<String>, val sources: List<Source> = emptyList()) {
+        fun output() = toJson(mapOf("activeMemberCount" to count, "members" to people.takeIf { count != null },
+            "messages" to sources.takeIf { search?.messages == true }?.mapIndexed { index, source ->
                 mapOf("number" to index + 1, "channel" to source.channel, "author" to source.author,
                     "time" to Instant.ofEpochMilli(source.event.createdAt).toString(), "text" to source.text)
             }))
     }
 
-    private data class Turn(val agent: Principal, val viewer: Long, val root: Long, val locale: String, val external: Boolean,
-                            val policy: ServerPolicyRecord, val context: Context)
+    private data class Turn(val agent: Principal, val trigger: Event, val locale: String, val external: Boolean, val from: Long,
+                            val policy: ServerPolicyRecord, val question: String, val previous: List<String>) {
+        val viewer get() = trigger.senderId
+        val root get() = trigger.plain.message.threadRootSeq
+
+        fun input() = toJson(mapOf("asOf" to Instant.ofEpochMilli(trigger.createdAt).toString(), "question" to question, "earlierQuestions" to previous))
+
+        fun sameChat(other: Turn) = agent == other.agent && trigger == other.trigger && policy.workspaceAgentSince == other.policy.workspaceAgentSince
+
+        fun canAnswer(other: Turn) = sameChat(other) && external && previous == other.previous &&
+            policy.llmAnswersSince == other.policy.llmAnswersSince && policy.llmBaseUrl == other.policy.llmBaseUrl &&
+            policy.llmModel == other.policy.llmModel && policy.llmKey.contentEquals(other.policy.llmKey)
+    }
+
+    private fun humans(ws: Long, viewer: Long) = W.WORKSPACE_ID.eq(ws).and(U.IS_BOT.isFalse).and(U.SUSPENDED_AT.isNull).and(U.DELETED_AT.isNull)
+        .andNotExists(DSL.selectOne().from(B).where(blockedPair(viewer, U.ID)))
 
     private fun String.clip(n: Int) = take(n).trimEnd { it.isHighSurrogate() }.trim().replace(whitespace, " ")
 
@@ -87,11 +102,9 @@ internal class WorkspaceChat(
         if (!trigger.plain.hasMessage() || now() - trigger.createdAt > 120_000) return null
         val viewer = trigger.senderId
         val ws = c.workspaceId
-        val humans = W.WORKSPACE_ID.eq(ws).and(U.IS_BOT.isFalse).and(U.SUSPENDED_AT.isNull).and(U.DELETED_AT.isNull)
-            .andNotExists(dsl.selectOne().from(B).where(blockedPair(viewer, U.ID)))
         val members = W.join(U).on(U.ID.eq(W.USER_ID))
         val user = dsl.select(U.LOCALE).from(members).join(M).on(M.USER_ID.eq(U.ID), M.CONVERSATION_ID.eq(dm))
-            .where(humans, U.ID.eq(viewer)).fetchOne() ?: return null
+            .where(humans(ws, viewer), U.ID.eq(viewer)).fetchOne() ?: return null
         if (blocks(dsl, viewer, agent.userId) || blocks(dsl, agent.userId, viewer)) return null
         val msg = trigger.plain.message
         val window = maxOf(policy.workspaceAgentSince, policy.llmAnswersSince)
@@ -111,32 +124,38 @@ internal class WorkspaceChat(
         val question = msg.content.text.clip(2000)
         val previous = questions.drop(1).filter { it.plain.hasMessage() && it.seq !in edited && it.plain.message.workspaceAnswersSince == msg.workspaceAnswersSince }
             .map { it.plain.message.content.text.clip(240) }.asReversed()
-        val context = evidence(dsl, ws, trigger, from, question, previous, humans)
-        return Turn(agent, viewer, root, I18n.localeOf(user.value1()), external, policy, context)
+        return Turn(agent, trigger, I18n.localeOf(user.value1()), external, from, policy, question, previous)
     }
 
-    private fun evidence(dsl: DSLContext, ws: Long, trigger: Event, from: Long, question: String, previous: List<String>,
-                         humans: Condition): Context {
+    private fun evidence(dsl: DSLContext, turn: Turn, search: WorkspaceSearch? = null): Evidence {
+        val ws = turn.agent.agentWorkspace
+        val trigger = turn.trigger
+        val from = turn.from
+        val humans = humans(ws, turn.viewer)
         val members = W.join(U).on(U.ID.eq(W.USER_ID))
+        val question = search?.query ?: turn.question
         fun terms(text: String) = words.findAll(text.lowercase()).map { it.value }.filterNot { it in filler }.distinct().take(12).joinToString(" ")
         val current = terms(question)
         fun tokens(text: String) = SearchText.documentTokens(text).filter { it.length > 1 }.map(SearchText::stem).distinct()
         val tokens = tokens(current).take(24)
-        val last = if (question.isBlank()) "" else terms(previous.lastOrNull().orEmpty())
+        val last = if (search != null || question.isBlank()) "" else terms(turn.previous.lastOrNull().orEmpty())
         val prior = tokens(last).filterNot { it in tokens }.take(8)
         fun score(text: String): Int {
             val lower = text.lowercase()
             return tokens.count { it in lower } * 4 + prior.count { it in lower }
         }
-        val count = dsl.fetchCount(dsl.selectOne().from(members).where(humans))
+        val count = if (search?.members == false) null else dsl.fetchCount(dsl.selectOne().from(members).where(humans))
         val name = DSL.coalesce(DSL.nullif(P.DISPLAY_NAME, ""), U.DISPLAY_NAME)
         val match = DSL.or((tokens + prior).map { U.HANDLE.containsIgnoreCase(it).or(name.containsIgnoreCase(it)).or(P.TITLE.containsIgnoreCase(it)) })
-        val roster = directory.containsMatchIn(question)
-        val people = dsl.select(U.ID, U.HANDLE, name, P.TITLE).from(members).leftJoin(P).on(P.WORKSPACE_ID.eq(W.WORKSPACE_ID), P.USER_ID.eq(W.USER_ID))
+        val roster = if (search == null) directory.containsMatchIn(question) else question.isEmpty()
+        val people = if (count == null) emptyMap() else dsl.select(U.ID, U.HANDLE, name, P.TITLE).from(members)
+            .leftJoin(P).on(P.WORKSPACE_ID.eq(W.WORKSPACE_ID), P.USER_ID.eq(W.USER_ID))
             .where(humans, if (roster) DSL.trueCondition() else match).orderBy(DSL.`when`(match, 0).otherwise(1), U.ID).limit(32)
             .fetch { (id, handle, display, title) -> id to listOfNotNull("@$handle", display, title).filter { it.isNotBlank() }.joinToString(" · ").clip(200) }
             .sortedByDescending { score(it.second) }.let { rows -> rows.filter { score(it.second) > 0 }.ifEmpty { if (roster) rows else emptyList() } }
             .take(10).toMap()
+        val result = Evidence(search, count, people.values.toList())
+        if (search?.messages == false) return result
 
         // Combine indexed matches with the live tail so questions work before indexing and with search disabled.
         val readable = C.WORKSPACE_ID.eq(ws).and(C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort())).and(C.DM_KEY.isNull)
@@ -158,7 +177,7 @@ internal class WorkspaceChat(
         // A partial edit history could resurrect superseded text. Omit messages rather than guessing.
         val changes = dsl.select(E.PAYLOAD).from(E).where(DSL.row(E.CONVERSATION_ID, E.TARGET_SEQ).`in`(keys))
             .orderBy(E.SEQ).limit(513).fetch(E.PAYLOAD)
-        if (changes.size > 512) return Context(question, previous, count, people.values.toList(), emptyList())
+        if (changes.size > 512) return result
         val edits = changes.map(Event::parseFrom).filter { it.plain.hasEdit() }.associateBy { it.conversationId to it.plain.edit.targetSeq }
         val rows = dsl.select(E.PAYLOAD, C.NAME, U.HANDLE).from(table).where(eligible, DSL.row(E.CONVERSATION_ID, E.SEQ).`in`(keys))
             .orderBy(E.CREATED_AT.desc(), E.CONVERSATION_ID, E.SEQ.desc()).fetch().mapNotNull { (bytes, channel, handle) ->
@@ -175,20 +194,21 @@ internal class WorkspaceChat(
         // A terse reply ("Friday") may only match through the root ("Launch date?").
         fun thread(e: Event) = e.conversationId to (e.plain.message.threadRootSeq.takeIf { it > 0 } ?: e.seq)
         val threads = ranked.filter { it.first > 0 }.map { thread(it.second.event) }.toSet()
-        val includeRecent = recent.containsMatchIn(question)
+        val includeRecent = if (search == null) recent.containsMatchIn(question) else question.isEmpty()
         val sources = ranked.filter { includeRecent || thread(it.second.event) in threads }.take(8).map { it.second }
-        return Context(question, previous, count, people.values.toList(), sources)
+        return result.copy(sources = sources)
     }
 
-    private fun reply(turn: Turn, answer: String?): String {
-        val context = turn.context
-        val refs = citation.findAll(answer.orEmpty()).map { it.groupValues[1].toIntOrNull() ?: 0 }.distinct().toList()
-        if (answer != null && !link.containsMatchIn(answer) && refs.all { it in 1..context.sources.size } &&
-            (refs.isNotEmpty() || context.sources.isEmpty())) {
-            return (listOf(answer) + refs.map { "[$it] ${context.sources[it - 1].link(settings.publicUrl)}" }).joinToString("\n")
-        }
+    private fun generated(answer: String, sources: List<Source>): String? {
+        val refs = citation.findAll(answer).map { it.groupValues[1].toIntOrNull() ?: 0 }.distinct().toList()
+        if (link.containsMatchIn(answer) || refs.any { it !in 1..sources.size } || (refs.isEmpty() && sources.isNotEmpty())) return null
+        return (listOf(answer) + refs.map { "[$it] ${sources[it - 1].link(settings.publicUrl)}" }).joinToString("\n")
+    }
+
+    private fun local(dsl: DSLContext, turn: Turn): String {
+        val context = evidence(dsl, turn)
         val lines = mutableListOf<String>()
-        if (directory.containsMatchIn(context.question)) lines += I18n.t(turn.locale, "Active workspace members: {count}", "count" to context.count)
+        if (directory.containsMatchIn(turn.question)) lines += I18n.t(turn.locale, "Active workspace members: {count}", "count" to checkNotNull(context.count))
         lines += context.people.take(5).map { it.replace(link, "…") }
         for (source in context.sources.take(3)) {
             val excerpt = "#${source.channel} ${source.author}: ${source.text}".replace(link, "…")
@@ -199,22 +219,37 @@ internal class WorkspaceChat(
     }
 
     private suspend fun respond(dm: Long, seq: Long, stream: Long) {
-        val turn = db.tx { lookup(it, dm, seq) } ?: return
+        val job = questionJob(dm, stream)
+        val turn = db.tx { dsl -> lookup(dsl, dm, seq)?.takeIf { dsl.fetchExists(O, job) } } ?: return
         val recipients = listOf(turn.viewer)
         hub.publish(recipients, ServerFrame.newBuilder().setStreamStart(StreamStart.newBuilder().setConversationId(dm)
             .setStreamId(stream).setSenderId(turn.agent.userId).setThreadRootSeq(turn.root).setTriggerSeq(seq)).build())
         var finished = false
         try {
-            val relevant = turn.context.sources.isNotEmpty() || turn.context.people.isNotEmpty() || directory.containsMatchIn(turn.context.question)
-            val answer = if (turn.external && relevant && turn.context.question.isNotEmpty() && calls.take(turn.agent.agentWorkspace) && capacity.tryAcquire()) {
-                try { model.answer(turn.policy, turn.context.input()) } finally { capacity.release() }
+            var used: Evidence? = null
+            val ws = turn.agent.agentWorkspace
+            val answer = if (turn.external && turn.question.isNotEmpty() && calls.take(ws) && capacity.tryAcquire()) {
+                try {
+                    model.answer(turn.policy, turn.input()) { search ->
+                        db.tx { dsl ->
+                            val current = lookup(dsl, dm, seq) ?: return@tx null
+                            if (!current.canAnswer(turn) || !dsl.fetchExists(O, job)) return@tx null
+                            val result = evidence(dsl, current, search)
+                            if (!dsl.fetchExists(O, job) || !calls.take(ws)) return@tx null
+                            used = result
+                            result.output()
+                        }
+                    }
+                } finally { capacity.release() }
             } else null
             finished = db.tx { dsl ->
                 if (!finishQuestion(dsl, dm, stream)) return@tx true // Stop has already notified the requester.
                 val current = lookup(dsl, dm, seq) ?: return@tx false
-                if (current.viewer != turn.viewer || current.agent != turn.agent || current.policy.workspaceAgentSince != turn.policy.workspaceAgentSince) return@tx false
-                val safe = answer?.takeIf { current.external && current.policy.llmAnswersSince == turn.policy.llmAnswersSince && current.context == turn.context }
-                timeline.agentPost(dsl, current.agent, dm, current.root, reply(current, safe), stream)
+                if (!current.sameChat(turn)) return@tx false
+                val snapshot = used
+                val safe = answer?.takeIf { current.canAnswer(turn) && (snapshot == null || evidence(dsl, current, snapshot.search) == snapshot) }
+                    ?.let { generated(it, snapshot?.sources.orEmpty()) }
+                timeline.agentPost(dsl, current.agent, dm, current.root, safe ?: local(dsl, current), stream)
                 true
             }
         } finally {

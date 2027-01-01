@@ -5,6 +5,7 @@ import io.ktor.http.HttpMethod.Companion.Delete
 import io.ktor.http.HttpMethod.Companion.Get
 import io.ktor.http.HttpMethod.Companion.Post
 import io.ktor.http.HttpMethod.Companion.Put
+import io.ktor.server.testing.ApplicationTestBuilder
 import java.net.http.HttpRequest
 import java.nio.ByteBuffer
 import java.util.Base64
@@ -75,14 +76,165 @@ class ServerLlmTest {
         })
     }
 
+    private fun response(text: String) = """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":${toJson(text)}}]}]}"""
+
+    private fun search(scope: String, query: String) = calls(toJson(mapOf("scope" to scope, "query" to query)))
+
+    private fun calls(vararg arguments: String): String {
+        val reasoning = mapOf("type" to "reasoning", "id" to "rs_1", "summary" to emptyList<String>(), "encrypted_content" to "opaque")
+        val calls = arguments.mapIndexed { i, args -> mapOf("type" to "function_call", "call_id" to "call_$i", "name" to "search_workspace", "arguments" to args) }
+        return toJson(mapOf("status" to "completed", "output" to listOf(reasoning) + calls))
+    }
+
+    private class Chat(val owner: Principal, val ws: Long, val agents: Members, val dm: Long, val channel: Long) {
+        private val s = currentServices!!
+        private var nonce = 0L
+
+        suspend fun send(id: Long, text: String, window: Long = if (id == dm) agents.workspaceAnswersSince else 0L) =
+            s.timeline.send(owner, Send.newBuilder().setConversationId(id).setClientMsgId(++nonce).setPlain(Plain.newBuilder()
+                .setMessage(MessagePosted.newBuilder().setWorkspaceAnswersSince(window).setContent(Content.newBuilder().setText(text)))).build()).seq
+
+        suspend fun ask(text: String, window: Long = agents.workspaceAnswersSince): String {
+            send(dm, text, window)
+            s.outbox.drain()
+            val reply = s.timeline.history(owner, GetHistory.newBuilder().setConversationId(dm).build()).eventsList.last()
+            assertEquals(agents.workspaceAgentId, reply.senderId)
+            return reply.plain.message.content.text
+        }
+    }
+
+    private suspend fun ApplicationTestBuilder.chat(model: ServerModel, base: String = update.baseUrl): Chat {
+        val s = currentServices!!
+        WorkspaceChat(s.db, s.hub, s.outbox, s.timeline, model, s.settings)
+        val t = team("owner")
+        val token = t["owner"].token
+        val p = s.auth.authenticate(token)!!
+        val ws = t.workspace.id
+        rest(Put, "/v1/admin/server-policy", token, ServerPolicy.newBuilder().setWorkspaceAgentEnabled(true).build()).parse(ServerPolicy.newBuilder())
+        model.settings(p, update.toBuilder().setEnabled(false).setAnswersEnabled(true).setBaseUrl(base).build())
+        val agents = s.agents.chats(p, ws)
+        val dm = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.DM).addMemberIds(agents.workspaceAgentId).build()).id
+        val channel = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.CHANNEL).setName("news").build()).id
+        return Chat(p, ws, agents, dm, channel)
+    }
+
+    @Test fun `conversation starts without workspace evidence and an empty search can clarify`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        val inputs = mutableListOf<String>()
+        val model = ServerModel(s.db, key) { request ->
+            inputs += body(request)
+            when (inputs.size) {
+                1 -> response("반가워요!")
+                2 -> response("A planet close to the Sun.")
+                3 -> search("messages", "Nebula")
+                4 -> response("Which release channel should I look for?")
+                else -> response("Invented [1]")
+            }
+        }
+        val chat = chat(model)
+        assertEquals("반가워요!", chat.ask("안녕하세요"))
+        assertEquals(1, inputs.size)
+        chat.send(chat.channel, "Mercury confidential schedule")
+        assertEquals("A planet close to the Sun.", chat.ask("What is the planet Mercury?"))
+        assertEquals(2, inputs.size)
+        assertTrue("안녕하세요" in inputs.last() && "반가워요" !in inputs.last())
+        assertEquals("Which release channel should I look for?", chat.ask("When are we shipping Nebula?"))
+        assertEquals(4, inputs.size)
+        assertTrue(inputs.take(3).all { "\"tools\"" in it && "search_workspace" in it && "\"parallel_tool_calls\":false" in it })
+        assertTrue(inputs.all { "\"store\":false" in it && "confidential schedule" !in it && "@owner" !in it && "activeMemberCount" !in it })
+        assertTrue("function_call_output" in inputs.last() && "\"tools\"" !in inputs.last() && "opaque" in inputs.last())
+        assertFalse("Invented" in chat.ask("Mercury")) // A direct answer cannot cite a source it never requested.
+        assertEquals(5, inputs.size)
+    }
+
+    @Test fun `compatible chat calls receive only the requested scope and use the model query`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        val requests = mutableListOf<HttpRequest>()
+        val model = ServerModel(s.db, key) { request ->
+            requests += request
+            val args = toJson(mapOf("scope" to if (requests.size == 1) "members" else "messages", "query" to "Mercury"))
+            when (requests.size) {
+                1, 3 -> """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                    {"id":"call_2","type":"function","function":{"name":"search_workspace","arguments":${toJson(args)}}}]}}]}"""
+                2 -> """{"choices":[{"finish_reason":"stop","message":{"content":"The designer is Pat."}}]}"""
+                else -> """{"choices":[{"finish_reason":"stop","message":{"content":"We ship Monday [1]."}}]}"""
+            }
+        }
+        val chat = chat(model, "https://model.test/v1")
+        s.profiles.updateProfile(chat.owner, chat.ws, UpdateProfile.newBuilder().setDisplayName("Pat").setTitle("Mercury designer").build())
+        val seq = chat.send(chat.channel, "Mercury launches Monday")
+        assertEquals("The designer is Pat.", chat.ask("Who designed the innermost planet project?"))
+        val reply = chat.ask("When do we ship it?")
+        assertTrue("We ship Monday [1]." in reply && "?c=${chat.channel}&seq=$seq" in reply)
+        assertEquals(4, requests.size)
+        assertTrue(requests.all { it.uri().toString() == "https://model.test/v1/chat/completions" })
+        val inputs = requests.map(::body)
+        assertTrue(listOf(inputs[0], inputs[2]).all { "\"function\":{\"name\":\"search_workspace\"" in it && "Mercury" !in it })
+        assertTrue(listOf(inputs[1], inputs[3]).all { "\"tool_call_id\":\"call_2\"" in it && "\"tools\"" !in it && "\"role\":\"assistant\"" in it })
+        assertTrue("Mercury designer" in inputs[1] && "activeMemberCount" in inputs[1] && "Monday" !in inputs[1])
+        assertTrue("Mercury launches Monday" in inputs[3] && "designer" !in inputs[3] && "activeMemberCount" !in inputs[3])
+    }
+
+    @Test fun `only one valid read-only call can run and summaries never use tools`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        val admin = s.auth.authenticate(signup("admin").token)!!
+        val valid = search("messages", "release")
+        var reply = valid
+        var attempts = 0
+        var lookups = 0
+        val model = ServerModel(s.db, key) { attempts++; reply }
+        model.settings(admin, update.toBuilder().setAnswersEnabled(true).build())
+        val policy = s.db.tx { it.selectFrom(S).fetchSingle() }
+        suspend fun run() = model.answer(policy, "{}") { lookups++; "{}" }
+        val args = """{"scope":"both","query":"release"}"""
+        for (invalid in listOf(valid.replace("search_workspace", "read_url"), valid.replace("call_0", ""),
+            search("all", "release"), search("members", "x".repeat(241)), search("both", "bad\nquery"),
+            calls("""{"scope":"both","query":"release","workspaceId":"other"}"""), calls("""{"scope":"both","query":null}"""),
+            calls("invalid"), calls(args, args),
+            response("SKIP"), response("https://example.test"), response(update.apiKey))) {
+            reply = invalid
+            attempts = 0
+            assertNull(run())
+            assertEquals(1, attempts)
+            assertEquals(0, lookups)
+        }
+        reply = valid
+        attempts = 0
+        assertNull(model.summarize(policy, "[]", "fixture"))
+        assertEquals(1, attempts)
+        attempts = 0
+        assertNull(run()) // Repeated call instead of a final answer.
+        assertEquals(2, attempts)
+        assertEquals(1, lookups)
+    }
+
+    @Test fun `revoking external answers during the first request prevents the tool continuation`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val pause = java.util.concurrent.Semaphore(0)
+        val model = ServerModel(s.db, key) { request ->
+            requests += body(request)
+            if (requests.size == 1) check(pause.tryAcquire(6, java.util.concurrent.TimeUnit.SECONDS))
+            search("both", "")
+        }
+        val chat = chat(model)
+        chat.send(chat.channel, "Mercury leaves tomorrow")
+        chat.send(chat.dm, "What is the latest news?")
+        kotlinx.coroutines.withTimeout(5000) { while (requests.isEmpty()) kotlinx.coroutines.delay(10) }
+        model.settings(chat.owner, update.toBuilder().setRevision(1).clearApiKey().setEnabled(false).setAnswersEnabled(false).build())
+        pause.release()
+        s.outbox.drain()
+        assertTrue("Mercury" !in requests.single())
+    }
+
     @Test fun `workspace chat requires separate approval and rechecks live evidence before posting or stopping`() = orbitsTest(Settings(llmEncryptionKey = key, publicUrl = "https://chat.test")) {
         val s = currentServices!!
         val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
         val pause = java.util.concurrent.Semaphore(0)
         val model = ServerModel(s.db, key) { request ->
             requests += body(request)
-            if (requests.size > 1) check(pause.tryAcquire(6, java.util.concurrent.TimeUnit.SECONDS))
-            """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Phoenix ships Friday [1]"}]}]}"""
+            if (requests.size >= 4) check(pause.tryAcquire(6, java.util.concurrent.TimeUnit.SECONDS))
+            if (requests.size % 2 == 1) search("both", "Phoenix") else response("Phoenix ships Friday [1]")
         }
         WorkspaceChat(s.db, s.hub, s.outbox, s.timeline, model, s.settings)
         val t = team("owner", "member", "blocked")
@@ -143,24 +295,25 @@ class ServerLlmTest {
         val first = replies().last()
         assertTrue(first.streamId > 0 && "Phoenix ships Friday [1]" in first.content.text)
         assertTrue("https://chat.test/?c=$channel&seq=$seq&thread=$root" in first.content.text)
-        val input = requests.single()
-        assertTrue(listOf("Who owns Phoenix", "Phoenix confirmed Friday", "Phoenix lead", "Phoenix engineer").all { it in input })
-        assertTrue(listOf("old proposal", "restricted", "private group", "private DM", "blocked message", "before external", "local-only", "@example.com", update.apiKey).none { it in input })
+        assertEquals(2, requests.size)
+        assertTrue("Who owns Phoenix" in requests.first() && "Phoenix confirmed" !in requests.first() && "Phoenix lead" !in requests.first())
+        assertTrue(listOf("function_call_output", "Phoenix confirmed Friday", "Phoenix lead", "Phoenix engineer").all { it in requests.last() })
+        assertTrue(listOf("old proposal", "restricted", "private group", "private DM", "blocked message", "before external", "local-only", "@example.com", update.apiKey).none { text -> requests.any { text in it } })
         say(b, dm, "What about the date?", version)
         suspend fun waitForModel(n: Int) = kotlinx.coroutines.withTimeout(5000) { while (requests.size < n) kotlinx.coroutines.delay(10) }
-        waitForModel(2)
-        assertTrue("Who owns Phoenix" in requests.last() && "Phoenix ships Friday" !in requests.last())
+        waitForModel(4)
+        assertTrue("Who owns Phoenix" in requests.last() && "Phoenix ships Friday" !in requests.last() && "Phoenix confirmed Friday" in requests.last())
         assertTrue(a.request(ClientFrame.newBuilder().setRemoveMember(RemoveMember.newBuilder().setConversationId(channel).setUserId(t["member"].user.id))).hasOk())
         pause.release()
         assertFalse("Friday" in replies().last().content.text)
         val trigger = say(b, dm, "Who owns Phoenix?", version)
-        waitForModel(3)
+        waitForModel(5)
         var start = b.push(ServerFrame.BodyCase.STREAM_START).streamStart
         while (start.triggerSeq != trigger) start = b.push(ServerFrame.BodyCase.STREAM_START).streamStart
         assertTrue(b.request(ClientFrame.newBuilder().setStreamCancel(StreamCancel.newBuilder().setConversationId(dm).setStreamId(start.streamId))).hasOk())
         pause.release()
         assertEquals(3, replies().size)
-        assertEquals(3, requests.size)
+        assertEquals(5, requests.size)
         a.close(); b.close(); other.close()
     }
 
@@ -169,35 +322,23 @@ class ServerLlmTest {
         val inputs = mutableListOf<String>()
         val model = ServerModel(s.db, key) { request ->
             inputs.add(body(request))
-            if (inputs.size == 2) error("provider unavailable")
-            val text = if (inputs.size == 1) "Invented [99]" else "Invented without reference"
-            """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"$text"}]}]}"""
+            when (inputs.size) {
+                1, 4 -> search("messages", "Mercury")
+                2 -> response("Invented [99]")
+                3 -> error("provider unavailable")
+                else -> response("Invented without reference")
+            }
         }
-        WorkspaceChat(s.db, s.hub, s.outbox, s.timeline, model, s.settings)
-        val t = team("owner")
-        val token = t["owner"].token
-        val p = s.auth.authenticate(token)!!
-        val ws = t.workspace.id
-        rest(Put, "/v1/admin/server-policy", token, ServerPolicy.newBuilder().setWorkspaceAgentEnabled(true).build()).parse(ServerPolicy.newBuilder())
-        val config = update.toBuilder().setEnabled(false).setAnswersEnabled(true)
-        model.settings(p, config.build())
-        val first = s.agents.chats(p, ws)
-        val dm = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.DM).addMemberIds(first.workspaceAgentId).build()).id
-        val channel = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.CHANNEL).setName("launch").build()).id
-        model.settings(p, config.setModel("next").setRevision(1).clearApiKey().build())
-        val version = s.agents.chats(p, ws).workspaceAnswersSince
-        assertTrue(version > first.workspaceAnswersSince)
-        var nonce = 0L
-        suspend fun send(id: Long, text: String, window: Long) = s.timeline.send(p, Send.newBuilder().setConversationId(id).setClientMsgId(++nonce)
-            .setPlain(Plain.newBuilder().setMessage(MessagePosted.newBuilder().setWorkspaceAnswersSince(window).setContent(Content.newBuilder().setText(text)))).build())
-        send(channel, "Mercury leaves tomorrow", 0)
-        for (i in 0..3) {
-            send(dm, if (i == 0) "Mercury queued locally" else "When is Mercury due?", if (i == 0) first.workspaceAnswersSince else version)
-            s.outbox.drain()
-            assertEquals(i, inputs.size)
-            val result = s.timeline.history(p, GetHistory.newBuilder().setConversationId(dm).build()).eventsList.last()
-            assertEquals(first.workspaceAgentId, result.senderId)
-            val text = result.plain.message.content.text
+        val chat = chat(model)
+        model.settings(chat.owner, update.toBuilder().setEnabled(false).setAnswersEnabled(true).setModel("next").setRevision(1).clearApiKey().build())
+        val version = s.agents.chats(chat.owner, chat.ws).workspaceAnswersSince
+        assertTrue(version > chat.agents.workspaceAnswersSince)
+        chat.send(chat.channel, "Mercury leaves tomorrow")
+        assertTrue("Mercury leaves tomorrow" in chat.ask("Mercury queued locally"))
+        assertTrue(inputs.isEmpty())
+        for (expected in listOf(2, 3, 5)) {
+            val text = chat.ask("When is Mercury due?", version)
+            assertEquals(expected, inputs.size)
             assertTrue("Mercury leaves tomorrow" in text && "Invented" !in text)
         }
         assertTrue(inputs.none { "queued locally" in it })

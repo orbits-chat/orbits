@@ -30,13 +30,23 @@ By default, nothing goes to a provider. Every 15 seconds the server ranks up to 
 
 #### Workspace questions (V49)
 
-Ask “Who is the product designer?”, “When did we agree to ship Mercury?” or “Who mentioned that deadline?” The same agent serves all members, but each member has their own persistent DM without end-to-end encryption. The assistant has no login, runner, channel memberships or tools. It cannot take actions. It posts replies only in the requesting DM or thread. Stop suppresses the final answer; it cannot recall an in-flight request.
+Ask “Who is the product designer?”, “When did we agree to ship Mercury?” or “Who mentioned that deadline?” The same agent serves all members, but each member has their own persistent DM without end-to-end encryption. The assistant has no login, runner or channel memberships. Its only tool is a read-only workspace search. It cannot take actions. It posts replies only in the requesting DM or thread. Stop suppresses the final answer and pending searches; it cannot recall an in-flight request.
 
 The server searches as the requester: current, active member profiles (workspace display name, handle and title) and human posts from public plaintext channels the requester belongs to, since activation. No administrator-only email, grants, DMs outside this conversation, private channels, groups, archived chats, encrypted messages or attachments. Blocks in either direction, member departures, edits and deletions are respected. Search combines indexed matches with a bounded recent window, so it is not exhaustive. With search indexing disabled only recent messages are available. Results include original message or thread links. A delivered reply is an ordinary DM message, not a live view: later changes to the source do not rewrite the reply.
 
 By default answers are local search results. For natural-language answers, configure the **Server LLM** as below, notify members and review consent, provider retention and billing. Enable **Send workspace questions to the external model** separately. Enabling summaries does not enable answers or vice versa. The composer identifies external processing. Only a question composed for the current activation window authorizes a request: older clients and stale queued messages get local results. `GET /v1/workspaces/{id}/agent-chats` returns `workspaceAgentId` and `workspaceAnswersSince`; after disclosing the latter, carry it on `MessagePosted` in that DM only. Preserve it across retries; do not upgrade queued messages.
 
-A request can include the current question (up to 2,000 characters), up to two recent questions from this member in the same DM or thread (240 characters each), the visible human member count, up to ten matching profiles and up to eight public channel excerpts (360 characters each), including author handles, channel names and timestamps. Only messages since both activations and the current provider configuration qualify. No prior generated answers. The server rechecks the evidence before posting and constructs the source links itself. No paid retries. Each node admits at most three simultaneous requests, with per-member and per-workspace rate limits. Missing evidence, capacity limits, provider failure or changed evidence lead to local results or no answer if access was lost. Check generated answers against the originals.
+Choose a model that supports function calling. Each eligible turn starts with the current question (up to 2,000 characters), its timestamp and up to two earlier questions from this member in the same DM or thread in the last hour (240 characters each). No prior generated answers, profiles or channel posts. The model can answer greetings and general questions directly, even in an empty workspace.
+
+For workspace facts the model can call `search_workspace` once. The server checks the current permission window and access again. A second request carries the tool result for the requested scope only:
+
+- `messages`: up to eight public channel excerpts (360 characters each), with author handles, channel names and timestamps. Only posts since both activations and the current provider configuration qualify.
+- `members`: the visible human member count and up to ten matching profiles.
+- `both`: both sets, under the same limits.
+
+The model supplies search terms, never workspace IDs, permissions or time windows. An empty query selects recent posts or the directory. The model can ask for clarification if nothing matches. The server rechecks the evidence before posting and constructs source links itself. Check generated answers against the originals.
+
+Budget for **one or two billable requests per question**, including greetings and unsuccessful searches. No paid retries. Each node admits at most three simultaneous turns, with per-member limits and a per-workspace budget shared by both requests. Capacity limits, unsupported tools, provider failure or changed evidence lead to local results or no answer if access was lost.
 
 #### Optional external summaries (V48)
 

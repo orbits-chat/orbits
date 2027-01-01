@@ -461,7 +461,7 @@ function serverLlm(config, workspaceAgentEnabled) {
         setup || (config.keyUnreadable ? t('Replace the unreadable API key.') : config.keyStored ? t('Key saved. Leave blank to keep it.') : null))),
       config.keyStored && h('div', { class: 'field' }, h('label', {}, clear, ' ', t('Delete saved API key and disable external answers and summaries'))),
       h('label', {}, answers, ' ', t('Send workspace questions to the external model')),
-      h('p', { class: 'muted' }, t('The provider receives the question, up to two earlier questions, selected public channel messages and member names, handles and titles. No other DMs, groups or encrypted chats. Inform members first. Charges and provider retention may apply.')),
+      h('p', { class: 'muted' }, t('The provider receives each question and up to two earlier questions. If the model calls the search tool, a second request can include selected public channel messages, member counts, names, handles and titles. No other DMs, groups or encrypted chats. Inform members first. Both requests may incur charges and be retained.')),
       h('label', {}, enabled, ' ', t('Use the external model for workspace summaries')),
       h('p', { class: 'muted' }, t('When the workspace agent is on, selected new public channel excerpts go to this provider automatically. No groups, DMs or encrypted chats. Charges and provider retention may apply.')),
       date(config.lastAttemptAt) && h('p', { class: 'muted' }, config.lastSucceeded ? t('Last attempt: summary generated') : t('Last attempt: no summary yet'), ' · ', ago(config.lastAttemptAt)),

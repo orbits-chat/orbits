@@ -251,6 +251,7 @@ with sync_playwright() as pw:
     key = panel.get_by_label('API key', exact=True)
     expect(key).to_be_disabled()
     expect(panel).to_contain_text('ORBITS_LLM_ENCRYPTION_KEY')
+    expect(panel).to_contain_text('If the model calls the search tool, a second request')
     responses['/v1/admin/llm']['encryptionReady'] = True
     page.reload()
     panel.get_by_label('Model ID').fill('demo')
