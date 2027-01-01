@@ -16,10 +16,16 @@ class UserBlocks(private val db: Db, private val hub: Hub) {
         if (update != null) {
             dsl.update(SERVER_POLICY).set(SERVER_POLICY.PUBLIC_SERVER, update.publicServer).apply {
                 if (update.hasAgentsDisabled()) set(SERVER_POLICY.AGENTS_DISABLED, update.agentsDisabled)
+                if (update.hasWorkspaceAgentEnabled()) {
+                    val since = SERVER_POLICY.WORKSPACE_AGENT_SINCE
+                    if (update.workspaceAgentEnabled) set(since, org.jooq.impl.DSL.`when`(since.eq(0L), now()).otherwise(since))
+                    else set(since, 0L)
+                }
             }.execute()
             if (update.agentsDisabled) afterCommit { hub.disconnectAgents() }
         }
-        ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).setAgentsDisabled(agentsDisabled(dsl)).build()
+        ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).setAgentsDisabled(agentsDisabled(dsl))
+            .setWorkspaceAgentEnabled(workspaceAgentSince(dsl) > 0).build()
     }
 
     suspend fun list(p: Principal): BlockedUsers = db.tx { list(it, p.userId) }

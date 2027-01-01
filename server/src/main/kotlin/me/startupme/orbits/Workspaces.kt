@@ -339,6 +339,10 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         else requireWorkspaceScope(dsl, workspaceId, p.userId, Scopes.MEMBERS_REMOVE)
         if (dsl.fetchExists(USERS, USERS.ID.eq(userId), USERS.IS_AGENT.isTrue)) throw invalid("remove agents from the Agents tab")
         if (soleAdminOf(dsl, userId, workspaceId).isNotEmpty()) throw invalid(SOLE_ADMIN)
+        // A concurrent personal approval takes a shared lock on this membership.
+        dsl.selectFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspaceId), WORKSPACE_MEMBERS.USER_ID.eq(userId))
+            .forUpdate().fetchOne() ?: throw notFound("member not found")
+        removePersonalGrant(dsl, hub, workspaceId, userId)
         dsl.deleteFrom(MEMBERS).where(
             MEMBERS.USER_ID.eq(userId),
             MEMBERS.CONVERSATION_ID.`in`(dsl.select(CONVERSATIONS.ID).from(CONVERSATIONS).where(CONVERSATIONS.WORKSPACE_ID.eq(workspaceId))),

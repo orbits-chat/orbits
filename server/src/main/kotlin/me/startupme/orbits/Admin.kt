@@ -84,7 +84,8 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
         db.tx { dsl -> dsl.select(APPS.ID).from(APPS).where(APPS.OWNER_ID.eq(userId)).fetch(APPS.ID) }.forEach { apps.deleteAsOwner(userId, it) }
 
         val (left, avatarKeys) = db.tx { dsl ->
-            val workspaces = dsl.select(WORKSPACE_MEMBERS.WORKSPACE_ID).from(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.USER_ID.eq(userId)).fetch(WORKSPACE_MEMBERS.WORKSPACE_ID)
+            val workspaces = dsl.select(WORKSPACE_MEMBERS.WORKSPACE_ID).from(WORKSPACE_MEMBERS)
+                .where(WORKSPACE_MEMBERS.USER_ID.eq(userId)).forUpdate().fetch(WORKSPACE_MEMBERS.WORKSPACE_ID)
             val audiences = workspaces.associateWith { workspaceAudience(dsl, it) }
             val devices = dsl.select(DEVICES.ID).from(DEVICES).where(DEVICES.USER_ID.eq(userId))
             endSessions(dsl, SESSIONS.USER_ID.eq(userId)) // no publish: the user already left every conversation above
@@ -96,6 +97,7 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
             dsl.deleteFrom(NOTIFICATION_SETTINGS).where(NOTIFICATION_SETTINGS.USER_ID.eq(userId)).execute()
             dsl.deleteFrom(NOTIFICATION_LEVELS).where(NOTIFICATION_LEVELS.USER_ID.eq(userId)).execute()
             dsl.deleteFrom(SERVER_GRANTS).where(SERVER_GRANTS.USER_ID.eq(userId)).execute()
+            for (workspace in workspaces) removePersonalGrant(dsl, hub, workspace, userId)
             dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.USER_ID.eq(userId)).execute() // profiles and grants cascade
             val keys = dsl.deleteFrom(UPLOADS).where(UPLOADS.OWNER_ID.eq(userId), UPLOADS.CONVERSATION_ID.isNull).returning(UPLOADS.OBJECT_KEY).fetch(UPLOADS.OBJECT_KEY)
             dsl.update(USERS)
@@ -165,6 +167,13 @@ class AdminService(private val db: Db, private val hub: Hub, private val account
             dsl.update(runners).set(runners.REVISION, runners.REVISION.plus(1L))
                 .where(runners.ID.`in`(dsl.select(agents.RUNNER_ID).from(agents).where(agents.USER_ID.eq(userId)))).execute()
             if (r.suspended) {
+                for (agent in dsl.selectFrom(agents).where(agents.OWNER_ID.eq(userId)).forUpdate().fetch()) {
+                    agent.spec = me.startupme.orbits.proto.v1.AgentSpec.parseFrom(agent.spec).toBuilder().setPaused(true).build().toByteArray()
+                    agent.revision += 1L
+                    agent.store()
+                    dsl.update(runners).set(runners.REVISION, runners.REVISION.plus(1L)).where(runners.ID.eq(agent.runnerId)).execute()
+                    afterCommit { hub.disconnectAgent(agent.userId) }
+                }
                 dsl.deleteFrom(PUSH_REGISTRATIONS).where(PUSH_REGISTRATIONS.USER_ID.eq(userId)).execute()
                 endSessions(dsl, SESSIONS.USER_ID.eq(userId))
             } else AfterCommit(emptyList())

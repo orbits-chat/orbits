@@ -5,7 +5,11 @@ import me.startupme.orbits.db.Tables.CONVERSATIONS as C
 import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS as WM
+import me.startupme.orbits.db.tables.records.PersonalAgentGrantsRecord
 import me.startupme.orbits.proto.v1.AgentAction
+import me.startupme.orbits.proto.v1.AgentBuiltins
+import me.startupme.orbits.proto.v1.AgentSchedule
+import me.startupme.orbits.proto.v1.PersonalAgent
 import me.startupme.orbits.proto.v1.AgentSpec
 import me.startupme.orbits.proto.v1.Conversation
 import me.startupme.orbits.proto.v1.Event
@@ -19,6 +23,25 @@ private fun human(dsl: DSLContext, workspace: Long, handle: String) = dsl.select
     .join(WM).on(WM.USER_ID.eq(USERS.ID)).where(WM.WORKSPACE_ID.eq(workspace), USERS.HANDLE.eq(handle),
         USERS.IS_BOT.isFalse, USERS.DELETED_AT.isNull, USERS.SUSPENDED_AT.isNull).fetchOne(USERS.ID)
 
+/** Build from an allowlist instead of accepting a member-supplied AgentSpec or destination. */
+internal fun personalSpec(request: PersonalAgent, handle: String, grant: PersonalAgentGrantsRecord, owner: String, dsl: DSLContext): AgentSpec {
+    if (request.displayName.isBlank() || request.displayName.contains('\u0000')) throw invalid("choose a display name")
+    val spec = AgentSpec.newBuilder().setHandle(handle).setDisplayName(request.displayName.trim()).setSystemPrompt(request.systemPrompt)
+        .setRunnerId(grant.runnerId).setModel(grant.model).setModelUrl(grant.modelUrl).setPaused(request.paused).setAllowDms(true)
+        .setBuiltins(AgentBuiltins.getDefaultInstance()).addDisabledTools("web_search")
+    fun task(prompt: String) = AgentSchedule.newBuilder().setPrompt(prompt).setDmHandle(owner).setDmUserId(grant.ownerId)
+    if (request.hasSchedule()) {
+        val s = request.schedule
+        if (s.dmHandle.isNotEmpty() || s.dmUserId != 0L || s.channelId != 0L || s.afterSilenceMinutes != 0 || s.paused || s.background)
+            throw invalid("personal schedules can only reach the owner")
+        spec.addSchedules(task(s.prompt).setStartAt(s.startAt).setRepeatMinutes(s.repeatMinutes))
+    }
+    val result = prepareAutomation(dsl, grant.workspaceId, spec.build())
+    if (request.backgroundTask.isEmpty()) return result
+    if (request.paused || request.backgroundTask.isBlank() || request.backgroundTask.length > 2048) throw invalid("invalid background task")
+    return result.toBuilder().addSchedules(task(request.backgroundTask).setStartAt(now()).setBackground(true)).build()
+}
+
 internal fun prepareAutomation(dsl: DSLContext, workspace: Long, requested: AgentSpec): AgentSpec {
     val spec = requested.toBuilder()
     if (spec.replyIntervalSeconds !in 0..86400 || (!spec.replyInChannel && spec.replyIntervalSeconds != 0) ||
@@ -28,6 +51,7 @@ internal fun prepareAutomation(dsl: DSLContext, workspace: Long, requested: Agen
     if (spec.schedulesCount > 10) throw invalid("at most 10 schedules per agent")
     val destinations = mutableSetOf<Pair<Boolean, String>>()
     for (s in spec.schedulesBuilderList) {
+        if (s.background) throw invalid("background tasks require a personal agent")
         val follow = s.afterSilenceMinutes != 0
         val validTime = if (follow) s.afterSilenceMinutes in 1..10080 && s.startAt == 0L && s.repeatMinutes == 0
             else s.startAt in 1..253402300799999L && (s.repeatMinutes == 0 || s.repeatMinutes in 15..10080)
@@ -88,7 +112,7 @@ internal class AgentActions(private val db: Db, private val conversations: Conve
             val every = scheduled.repeatMinutes * 60_000L
             if (r.conversationId != 0L || r.triggerSeq != 0L || r.scheduledAt <= 0 || now() - r.scheduledAt !in 0..grace ||
                 elapsed < 0 || (if (every == 0L) elapsed != 0L else elapsed % every != 0L)) throw forbidden("not a due schedule")
-            kind = if (peer == 0L) "channel" else "dm"
+            kind = if (scheduled.background) "background" else if (peer == 0L) "channel" else "dm"
             interval = 0L // slot is the exact due time, not the runner's polling time
         } else {
             if (r.scheduledAt != 0L || r.triggerSeq <= 0L) throw invalid("expected a message trigger")

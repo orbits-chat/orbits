@@ -15,7 +15,14 @@ option java_multiple_files = true;
 //   PUT    /agents/{uid}/tools AgentToolAccess -> WorkspaceAgent (revision checked, permissions only)
 //   DELETE /agents/{uid}                 -> Ok
 //   POST   /agent-runners     NewRunner  -> RunnerInvite (single-use code, ten minutes)
-//   DELETE /agent-runners/{runner}       -> Ok (also pauses and unassigns its agents)
+//   DELETE /agent-runners/{runner}       -> Ok (pauses custom agents, removes personal grants and agents)
+//   POST   /personal-agent-grants PersonalAgentGrant -> Ok
+//   DELETE /personal-agent-grants/{uid}  -> Ok (expel and revoke by owner ID)
+// Workspace members under /v1/workspaces/{id}:
+//   GET    /workspace-agent              -> WorkspaceBrief (when enabled by a server admin)
+//   GET    /personal-agent               -> PersonalAgent (approved members only)
+//   PUT    /personal-agent PersonalAgent -> PersonalAgent (create or revision-checked update)
+//   DELETE /personal-agent               -> Ok (keep approval)
 // The runner pairs once and keeps its own key pair. Neither credential is an ordinary user/bot token.
 //   POST /v1/agent-runners/pair   PairRunner         -> RunnerCredential
 //   POST /v1/agent-runners/sync   SyncAgentRunner    -> AgentRoster (Bearer runner token, assigned agents only)
@@ -40,6 +47,7 @@ message RunnerTools {
   int32 rest_endpoints = 6; // unnamed destinations; actual tools are named in AgentSpec
   bool hosted_default = 7; // hosted search on the default model base
   bool hosted_openai = 8; // hosted search when explicitly selecting OpenAI
+  bool personal_agents = 9; // supports owner-only, tool-free personal jobs
 }
 
 message AgentToolAccess {
@@ -66,11 +74,51 @@ message AgentRoster {
   bool disabled = 3;
   int64 revision = 4;
   bool unchanged = 5;
+  repeated PersonalAgentGrant personal_grants = 6; // admins only; personal prompts and tasks are not in their roster
+  bool workspace_agent_enabled = 7;
 }
 message WorkspaceAgent {
   User user = 1;
   AgentSpec spec = 2;
   int64 revision = 3;
+  int64 owner_id = 4; // personal: only this member can DM the agent
+}
+
+// Workspace admin: POST /personal-agent-grants; DELETE /personal-agent-grants/{uid} expels and revokes.
+message PersonalAgentGrant {
+  string handle = 1; // the human member, resolved and pinned on grant
+  int64 runner_id = 2;
+  string model = 3;
+  string model_url = 4; // optional runner-approved endpoint, never a token
+  int64 owner_id = 5; // response
+}
+
+// Approved member: GET, PUT (expected revision, zero to create), DELETE /personal-agent.
+message PersonalAgent {
+  int64 revision = 1;
+  string display_name = 2;
+  string system_prompt = 3;
+  bool paused = 4;
+  AgentSchedule schedule = 5; // only start_at, repeat_minutes and prompt; always delivered to the owner
+  string background_task = 6; // write-only: run once now, separately from the schedule
+  User user = 7; // response; echo the agent ID on updates
+  string model = 8; // response
+}
+
+// GET /workspace-agent: a server-generated, member-filtered brief. No runner or provider access.
+message WorkspaceBrief {
+  repeated ConversationRecap recaps = 1;
+}
+message ConversationRecap {
+  int64 conversation_id = 1;
+  string name = 2;
+  repeated RecapHighlight highlights = 3;
+}
+message RecapHighlight {
+  int64 seq = 1; // original message permalink
+  int64 thread_root_seq = 2;
+  int64 source_seq = 3; // latest edit or original message
+  string text = 4; // hydrated only when serving an authorized reader
 }
 message AgentSpec {
   string handle = 1;
@@ -123,4 +171,5 @@ message AgentSchedule {
   string prompt = 6;
   bool paused = 7;
   int32 after_silence_minutes = 8; // instead of start_at and repeat_minutes: follow up once after an unanswered reply
+  bool background = 9; // server-created one-shot personal task only
 }

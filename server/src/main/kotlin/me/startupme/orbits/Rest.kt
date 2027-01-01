@@ -246,7 +246,33 @@ fun Route.restRoutes(s: Services) {
         call.manage("workspace.member.scopes", SetScopes.newBuilder()) { p, body -> ws.setScopes(p, call.id("id"), call.id("uid"), body.build()); ok }
     }
 
-    get("/v1/workspaces/{id}/agent-chats") { call.rpc { s.agents.chats(call.principal(auth), call.id("id")) } }
+    get("/v1/workspaces/{id}/agent-chats") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc { s.agents.chats(call.principal(auth), call.id("id")) }
+    }
+    get("/v1/workspaces/{id}/workspace-agent") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc { s.workspaceBriefs.read(call.principal(auth), call.id("id")) }
+    }
+    post("/v1/workspaces/{id}/personal-agent-grants") {
+        call.manage("workspace.agent.grant", me.startupme.orbits.proto.v1.PersonalAgentGrant.newBuilder()) { p, body ->
+            s.agents.grant(p, call.id("id"), body.build()); ok
+        }
+    }
+    delete("/v1/workspaces/{id}/personal-agent-grants/{uid}") {
+        call.manage("workspace.agent.expel") { s.agents.expel(it, call.id("id"), call.id("uid")); ok }
+    }
+    get("/v1/workspaces/{id}/personal-agent") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc { s.agents.personal(call.principal(auth), call.id("id")) }
+    }
+    put("/v1/workspaces/{id}/personal-agent") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.rpc(me.startupme.orbits.proto.v1.PersonalAgent.newBuilder()) { s.agents.personal(call.principal(auth), call.id("id"), it.build()) }
+    }
+    delete("/v1/workspaces/{id}/personal-agent") {
+        call.rpc { s.agents.deletePersonal(call.principal(auth), call.id("id")); ok }
+    }
     get("/v1/workspaces/{id}/agents") {
         call.response.header(HttpHeaders.CacheControl, "no-store")
         call.manage("workspace.agent.list") { s.agents.list(it, call.id("id")) }

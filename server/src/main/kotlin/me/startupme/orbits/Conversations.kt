@@ -68,7 +68,7 @@ class Conversations(
             requireWorkspaceMember(dsl, r.workspaceId, p.userId)
             if (r.kind == Conversation.Kind.CHANNEL) requireWorkspaceScope(dsl, r.workspaceId, p.userId, Scopes.CHANNELS_CREATE)
             requireWorkspaceMembers(dsl, r.workspaceId, others)
-            checkAgentAccess(dsl, others, 0L, r.kind.number, r.e2Ee)
+            checkAgentAccess(dsl, others, 0L, r.kind.number, r.e2Ee, p.userId)
             if (dmKey != null) {
                 if (!selfChat) requireDmAllowed(dsl, p.userId, others.single())
                 existingPrivate(dsl, r.workspaceId, dmKey, members)?.let {

@@ -464,6 +464,7 @@ const SERVER = {
     const noticeUrl = h('input', { type: 'url', value: notice, maxlength: 2048, placeholder: 'https://…' });
     const publicServer = h('input', { type: 'checkbox', checked: !!policy.publicServer });
     const agents = h('input', { type: 'checkbox', checked: !policy.agentsDisabled });
+    const workspaceAgent = h('input', { type: 'checkbox', checked: policy.workspaceAgentEnabled });
     const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
     return h('div', {},
       pageHead(t('Overview'), t('How this server is used right now.'), s.version && badge(/^\d/.test(s.version) ? 'v' + s.version : s.version, 'mono')),
@@ -472,11 +473,14 @@ const SERVER = {
         stat('building', count(s.workspaces), t('workspaces')), stat('chat', count(s.conversations), t('conversations')), stat('events', count(s.events), t('events')),
         stat('plug', count(s.connections), t('connections (this node)')), stat('file', bytes(s.uploadBytes), t('stored files')), stat('bell', count(s.pushRegistrations), t('push registrations'))),
       section(t('Public server'), null, null,
-        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked, agentsDisabled: !agents.checked }), t('Saved')) },
+        h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked,
+          agentsDisabled: !agents.checked, workspaceAgentEnabled: workspaceAgent.checked }), t('Saved')) },
           h('label', {}, publicServer, ' ', t('Public server')),
           h('p', { class: 'muted' }, t('Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.')),
           h('label', {}, agents, ' ', t('Allow external agent runners')),
-          h('p', { class: 'muted' }, t('Models and tools run outside Orbits. Turning this off disconnects all native agents.')),
+          h('p', { class: 'muted' }, t('Turning this off disconnects runner-backed agents, including personal agents.')),
+          h('label', {}, workspaceAgent, ' ', t('Workspace agent')),
+          h('p', { class: 'muted' }, t('Create one automatic recap per workspace on this server, without a runner or external model. Only show members highlights from their own plaintext channels and group chats since activation. No DMs.')),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       section(t('Server notices'), null, null,
         h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-notice', noticeUrl.value.trim()), t('Saved')) },
@@ -847,6 +851,35 @@ function toolPanel(url, runner, agents, disabled) {
   return panel;
 }
 
+function personalAgents(base, runners, grants, agents, full) {
+  const url = `${base}/personal-agent-grants`;
+  const available = runners.filter(r => r.catalog?.personalAgents);
+  const grant = act(async () => {
+    const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', autocomplete: 'off' });
+    const runner = h('select', { required: true }, available.map(r => h('option', { value: r.id }, r.name)));
+    const model = h('input', { required: true, maxLength: 256 });
+    const address = h('input', { type: 'url', maxLength: 2048, placeholder: 'https://…' });
+    const input = (label, control, hint) => { control.setAttribute('aria-label', label); return field(label, control, hint); };
+    return !!await openDialog({ title: t('Approve personal agent'), submit: t('Approve'), body: [
+      input(t('Member handle without @'), handle), input(t('Runner'), runner), input(t('Model ID'), model),
+      input(t('Model base URL'), address, t('Leave blank for the runner default or enter an approved URL without /chat/completions.')),
+      h('p', { class: 'muted' }, t('Uses the runner’s local credentials. Scheduled and background tasks may incur model charges. No tools or channel access.'))],
+      onSubmit: () => api('POST', url, { handle: handle.value, runnerId: runner.value, model: model.value.trim(), modelUrl: address.value.trim() }) });
+  });
+  return section(t('Personal agents'), t('Reserve one of ten seats per member. Only the owner can chat with their agent. Removal also revokes permission to create another.'),
+    h('button', { class: 'btn', disabled: full || !available.length, onclick: grant }, t('Approve personal agent')),
+    !available.length && h('p', { class: 'muted' }, t('Pair or update a runner to approve personal agents.')),
+    grants.length > 0 && table([t('Owner'), t('Personal agent'), t('Runner'), t('Model ID'), ''], grants.map(g => {
+      const agent = agents.find(a => a.ownerId === g.ownerId);
+      const remove = act(() => confirmByName({ title: t('Revoke access for @{handle}?', { handle: g.handle }), name: g.handle,
+        text: t('The personal agent and its tasks will be removed. Previous messages stay.'), submit: t('Remove'),
+        onSubmit: () => api('DELETE', `${url}/${g.ownerId}`) }));
+      return h('tr', {}, h('td', {}, `@${g.handle}`), h('td', {}, agent ? who(agent.user, agent.spec.paused ? t('Paused') : '') : badge(t('Not created'))),
+        h('td', {}, runners.find(r => r.id === g.runnerId)?.name || '—'), h('td', {}, g.model),
+        h('td', { class: 'actions' }, h('button', { class: 'btn sm danger', onclick: remove }, t('Remove'))));
+    })));
+}
+
 function editAgent(url, runners, channels, agent) {
   const s = agent?.spec || { allowDms: true };
   const handle = h('input', { required: true, pattern: '[a-z0-9_.\\-]{2,32}', value: s.handle || '', disabled: !!agent,
@@ -1035,8 +1068,11 @@ const WORKSPACE = {
   async agents(wsId) {
     const base = `/v1/workspaces/${wsId}`;
     const url = `${base}/agents`;
-    const [{ runners = [], agents = [], disabled }, { channels = [] }] = await Promise.all([api('GET', url), api('GET', `${base}/default-channels`)]);
+    const [{ runners = [], agents: all = [], personalGrants = [], disabled, workspaceAgentEnabled }, { channels = [] }] =
+      await Promise.all([api('GET', url), api('GET', `${base}/default-channels`)]);
     const paired = runners.filter(r => r.publicKey);
+    const agents = all.filter(a => !a.ownerId);
+    const full = disabled || agents.length + personalGrants.length >= 10;
     const add = act(async () => {
       const name = h('input', { required: true, maxLength: 80, 'aria-label': t('Runner'), placeholder: 'office-runner' });
       const invite = await openDialog({ title: t('Add runner'), body: field(t('Runner'), name,
@@ -1050,7 +1086,7 @@ const WORKSPACE = {
       h('td', {}, r.name, ' ', !r.publicKey ? badge(t('Pairing')) : Date.now() - Number(r.lastSeen) < 60000 ? badge(t('Online'), 'ok') : badge(t('Offline'))),
       h('td', {}, r.publicKey ? ago(r.lastSeen) : [t('Expires'), ' ', when(r.expiresAt)]),
       h('td', { class: 'actions' }, h('button', { class: 'btn sm danger', onclick: act(() => confirmAction({ title: t('Revoke'),
-        text: t('This disconnects the runner, pauses its agents and clears their saved tokens.'), submit: t('Revoke'),
+        text: t('This disconnects the runner, pauses its agents and clears their saved tokens. Personal agents and their approvals are removed.'), submit: t('Revoke'),
         onSubmit: () => api('DELETE', `${base}/agent-runners/${r.id}`) })) }, t('Revoke'))))));
     const agentTable = table([t('Agents'), t('Runner'), t('Model ID'), ''], agents.map(a => h('tr', {},
       h('td', {}, who(a.user, a.spec.paused ? t('Paused') : '')), h('td', {}, runners.find(r => r.id === a.spec.runnerId)?.name || '—'), h('td', {}, a.spec.model),
@@ -1061,11 +1097,13 @@ const WORKSPACE = {
           text: t('They lose access to its conversations. Their messages stay.'), submit: t('Delete'), onSubmit: () => api('DELETE', `${url}/${a.user.id}`) })), { danger: true }],
       ])))), empty('bot', t('Agents'), paired.length ? t('New agent') : t('Pair a runner on your own infrastructure first.')));
     return { head: h('button', { class: 'btn', onclick: () => route() }, t('Refresh')), body: [
-      disabled && h('p', { class: 'secret-note' }, t('Agents are disabled on this server.')),
+      workspaceAgentEnabled && section(t('Workspace agent'), t('Recaps run on the server. Only a server administrator can turn them on or off.')),
+      disabled && h('p', { class: 'secret-note' }, t('External runners are disabled on this server.')),
       section(t('Runners'), t('Models and tools run on your infrastructure.'), h('button', { class: 'btn', disabled: disabled || runners.length >= 3, onclick: add }, t('Add runner')),
         runnerTable, runnerGuide($('.runner-guide')?.open ?? !paired.length)),
       section(t('Agents'), t('Only allow conversations whose content can be sent to the configured model.'),
-        h('button', { class: 'btn primary', disabled: disabled || !paired.length || agents.length >= 10, onclick: manage() }, t('New agent')), agentTable),
+        h('button', { class: 'btn primary', disabled: full || !paired.length, onclick: manage() }, t('New agent')), agentTable),
+      personalAgents(base, paired, personalGrants, all, full),
       paired.length > 0 && section(t('Tool management'), t('Choose an agent to change access. Each tool lists its assigned agents, including paused agents.'), null,
         paired.map(r => toolPanel(url, r, agents.filter(a => a.spec.runnerId === r.id), disabled)))] };
   },

@@ -43,6 +43,7 @@ message AdminUsers {
 message ServerPolicy {
   bool public_server = 1;
   optional bool agents_disabled = 2; // unset on PUT preserves the external runner policy
+  optional bool workspace_agent_enabled = 3; // independent server-side recaps, off by default; absent preserves the setting
 }
 
 message SetSuspension {

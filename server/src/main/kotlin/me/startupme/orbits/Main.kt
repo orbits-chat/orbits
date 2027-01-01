@@ -214,6 +214,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val notifications = NotificationService(db, webhooks, settings.webhookAllowPrivate, vapid, settings.pushGateways.keys)
     val ephemeral = Ephemeral(db, hub)
     val agents = AgentService(db, hub, conversations)
+    val workspaceBriefs = WorkspaceBriefs(db)
     val streams = Streams(db, hub, timeline, conversations)
     val mls = Mls(db, hub)
     val gateway = Gateway(auth, conversations, timeline, ephemeral, streams, mls, hub, agents)
@@ -276,6 +277,13 @@ fun Application.orbits(s: Services) {
         gatewayRoutes(s.gateway)
     }
     launch { s.search.run() }
+    launch {
+        val log = LoggerFactory.getLogger("workspace-agent")
+        while (true) {
+            delay(15.seconds)
+            runCatching { s.workspaceBriefs.refresh() }.onFailure { log.warn("workspace recap refresh failed", it) }
+        }
+    }
     launch {
         val log = LoggerFactory.getLogger("deletions")
         while (true) {

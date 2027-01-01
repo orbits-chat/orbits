@@ -10,6 +10,7 @@ import me.startupme.orbits.db.Tables.AGENT_RUNNERS as R
 import me.startupme.orbits.db.Tables.CONVERSATIONS as C
 import me.startupme.orbits.db.Tables.DEVICES
 import me.startupme.orbits.db.Tables.MEMBERS
+import me.startupme.orbits.db.Tables.PERSONAL_AGENT_GRANTS as G
 import me.startupme.orbits.db.Tables.SERVER_POLICY
 import me.startupme.orbits.db.Tables.USER_BLOCKS as B
 import me.startupme.orbits.db.Tables.USERS
@@ -17,7 +18,10 @@ import me.startupme.orbits.db.Tables.WORKSPACES
 import me.startupme.orbits.db.Tables.WORKSPACE_AGENTS as A
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.AgentRunnersRecord
+import me.startupme.orbits.db.tables.records.WorkspaceAgentsRecord
 import me.startupme.orbits.proto.v1.AgentRoster
+import me.startupme.orbits.proto.v1.PersonalAgent
+import me.startupme.orbits.proto.v1.PersonalAgentGrant
 import me.startupme.orbits.proto.v1.AgentRunner
 import me.startupme.orbits.proto.v1.AgentSpec
 import me.startupme.orbits.proto.v1.AgentToolAccess
@@ -38,24 +42,52 @@ internal fun AgentSpec.allows(id: Long, kind: Int, encrypted: Boolean) = !encryp
     if (kind == Conversation.Kind.DM_VALUE) allowDms else allChannels || id in channelIdsList
 
 /** Check inside the same transaction that adds the membership, including explicit invites and mentions. */
-internal fun checkAgentAccess(dsl: DSLContext, ids: Collection<Long>, conversation: Long, kind: Int, encrypted: Boolean) {
+internal fun checkAgentAccess(dsl: DSLContext, ids: Collection<Long>, conversation: Long, kind: Int, encrypted: Boolean, actor: Long? = null) {
     if (ids.isEmpty()) return
-    for (spec in dsl.select(A.SPEC).from(A).where(A.USER_ID.`in`(ids)).orderBy(A.USER_ID).forUpdate().fetch(A.SPEC)) {
-        if (!AgentSpec.parseFrom(spec).allows(conversation, kind, encrypted)) throw forbidden("agent not allowed in this conversation")
+    for ((spec, owner) in dsl.select(A.SPEC, A.OWNER_ID).from(A).where(A.USER_ID.`in`(ids)).orderBy(A.USER_ID).forUpdate().fetch()) {
+        if ((owner != null && (actor != owner || kind != Conversation.Kind.DM_VALUE)) || !AgentSpec.parseFrom(spec).allows(conversation, kind, encrypted))
+            throw forbidden("agent not allowed in this conversation")
     }
 }
 
 internal fun Hub.disconnectAgent(id: Long) = kick(id, CloseReason(CloseReason.Codes.VIOLATED_POLICY, "agent configuration changed")) { true }
 
-/** External execution only. No network client, provider credentials or model calls in the Orbits core. */
+private fun touch(dsl: DSLContext, runner: Long) {
+    dsl.update(R).set(R.REVISION, R.REVISION.plus(1L)).where(R.ID.eq(runner)).execute()
+}
+
+private fun removeAgent(dsl: DSLContext, hub: Hub, agent: WorkspaceAgentsRecord) {
+    val id = agent.userId
+    val workspace = agent.workspaceId
+    agent.runnerId?.let { touch(dsl, it) }
+    agent.delete()
+    dsl.deleteFrom(MEMBERS).where(MEMBERS.USER_ID.eq(id)).execute()
+    dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.USER_ID.eq(id), WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspace)).execute()
+    val audience = workspaceAudience(dsl, workspace)
+    afterCommit { hub.disconnectAgent(id); announceLeft(hub, audience, workspace, id) }
+}
+
+internal fun removePersonalGrant(dsl: DSLContext, hub: Hub, workspace: Long, owner: Long): Boolean {
+    val grant = dsl.selectFrom(G).where(G.WORKSPACE_ID.eq(workspace), G.OWNER_ID.eq(owner)).forUpdate().fetchOne() ?: return false
+    dsl.selectFrom(A).where(A.WORKSPACE_ID.eq(workspace), A.OWNER_ID.eq(owner)).forUpdate().fetchOne()?.let { removeAgent(dsl, hub, it) }
+    grant.delete()
+    return true
+}
+
+/** Runner-backed agents only. The local workspace brief never has a runner assignment. */
 class AgentService(private val db: Db, private val hub: Hub, private val conversations: Conversations) {
     private val pairing = RateLimiter(30, 60_000)
     private val heartbeats = TokenBucket(1.0, 5.0)
+    private val personalWrites = TokenBucket(0.1, 5.0)
+
+    private fun lockWorkspace(dsl: DSLContext, workspace: Long) {
+        dsl.select(WORKSPACES.ID).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("workspace not found")
+    }
 
     private fun admin(dsl: DSLContext, p: Principal, workspace: Long, write: Boolean = false) {
         if (p.user.isBot) throw forbidden("agent management requires a person")
         requireWorkspaceScope(dsl, workspace, p.userId, Scopes.WORKSPACE_ADMIN)
-        if (write) dsl.select(WORKSPACES.ID).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).forUpdate().fetchSingle()
+        if (write) lockWorkspace(dsl, workspace)
     }
 
     private val toolName = Regex("[A-Za-z0-9_-]{1,64}")
@@ -86,30 +118,43 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         dsl.select(A.asterisk(), USERS.asterisk()).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
             .where(A.WORKSPACE_ID.eq(workspace)).apply {
                 if (runner != null) and(A.RUNNER_ID.eq(runner)).and(USERS.SUSPENDED_AT.isNull).and(USERS.DELETED_AT.isNull)
-            }.orderBy(A.USER_ID).fetch { row -> WorkspaceAgent.newBuilder().setUser(row.into(USERS).toProto())
-                .setSpec(AgentSpec.parseFrom(row[A.SPEC])).setRevision(row[A.REVISION]).build() }
+            }.orderBy(A.USER_ID).fetch { row ->
+                val spec = AgentSpec.parseFrom(row[A.SPEC]).toBuilder()
+                if (runner == null && row[A.OWNER_ID] != null) spec.clearSystemPrompt().clearSchedules()
+                WorkspaceAgent.newBuilder().setUser(row.into(USERS).toProto()).setOwnerId(row[A.OWNER_ID] ?: 0L)
+                    .setSpec(spec).setRevision(row[A.REVISION]).build()
+            }
 
     suspend fun list(p: Principal, workspace: Long): AgentRoster = db.tx { dsl ->
         admin(dsl, p, workspace)
         val agents = roster(dsl, workspace)
-        AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(agents)
+        val grants = dsl.select(G.asterisk(), USERS.HANDLE).from(G).join(USERS).on(USERS.ID.eq(G.OWNER_ID))
+            .where(G.WORKSPACE_ID.eq(workspace)).orderBy(G.OWNER_ID).fetch {
+                PersonalAgentGrant.newBuilder().setOwnerId(it[G.OWNER_ID]).setHandle(it[USERS.HANDLE]).setRunnerId(it[G.RUNNER_ID])
+                    .setModel(it[G.MODEL]).setModelUrl(it[G.MODEL_URL]).build()
+            }
+        AgentRoster.newBuilder().setDisabled(agentsDisabled(dsl)).addAllAgents(agents).addAllPersonalGrants(grants)
+            .setWorkspaceAgentEnabled(workspaceAgentSince(dsl) > 0)
             .addAllRunners(dsl.selectFrom(R).where(R.WORKSPACE_ID.eq(workspace)).orderBy(R.ID).fetch { it.toProto(agents) }).build()
     }
 
     /** Member directory only: never send runner settings, prompts or sealed keys to a chat client. */
     suspend fun chats(p: Principal, workspace: Long): Members = db.tx { dsl ->
         requireWorkspaceMember(dsl, workspace, p.userId)
-        if (agentsDisabled(dsl)) return@tx Members.getDefaultInstance()
-        val ids = dsl.select(A.USER_ID, A.SPEC).from(A).where(A.WORKSPACE_ID.eq(workspace), A.RUNNER_ID.isNotNull)
+        val directory = Members.newBuilder().setWorkspaceAgentEnabled(!p.user.isBot && workspaceAgentSince(dsl) > 0)
+        if (agentsDisabled(dsl)) return@tx directory.build()
+        directory.personalAgentAllowed = dsl.fetchExists(G, G.WORKSPACE_ID.eq(workspace), G.OWNER_ID.eq(p.userId))
+        val ids = dsl.select(A.USER_ID, A.SPEC).from(A).where(A.WORKSPACE_ID.eq(workspace), A.RUNNER_ID.isNotNull,
+            A.OWNER_ID.isNull.or(A.OWNER_ID.eq(p.userId)))
             .andNotExists(dsl.selectOne().from(B).where(B.BLOCKER_ID.eq(p.userId).and(B.BLOCKED_ID.eq(A.USER_ID))
                 .or(B.BLOCKED_ID.eq(p.userId).and(B.BLOCKER_ID.eq(A.USER_ID)))))
             .fetch().mapNotNull { row ->
                 val spec = AgentSpec.parseFrom(row[A.SPEC])
                 row[A.USER_ID].takeIf { spec.allowDms && !spec.paused }
             }
-        if (ids.isEmpty()) return@tx Members.getDefaultInstance()
+        if (ids.isEmpty()) return@tx directory.build()
         val active = USERS.ID.`in`(ids).and(USERS.IS_AGENT.isTrue).and(USERS.SUSPENDED_AT.isNull).and(USERS.DELETED_AT.isNull)
-        Members.newBuilder().addAllMembers(memberRows(dsl, workspace, false, active, 0L, ids.size)).build()
+        directory.addAllMembers(memberRows(dsl, workspace, false, active, 0L, ids.size)).build()
     }
 
     suspend fun invite(p: Principal, workspace: Long, name: String): RunnerInvite = db.tx { dsl ->
@@ -148,25 +193,27 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         if (runner.lastSeen < now() - 10_000 || !runner.toolCatalog.contentEquals(catalog))
             dsl.update(R).set(R.LAST_SEEN, now()).set(R.TOOL_CATALOG, catalog).where(R.ID.eq(runner.id)).execute()
         result.revision = runner.revision
-        if (request.revision == runner.revision && request.hasCatalog() == (runner.toolCatalog != null)) result.unchanged = true
+        if (request.revision == runner.revision && runner.toolCatalog.contentEquals(catalog)) result.unchanged = true
         else result.addAllAgents(roster(dsl, runner.workspaceId, runner.id).filterNot {
             // A downgraded runner would silently ignore the deny list.
-            it.spec.paused || (!request.hasCatalog() && it.spec.disabledToolsCount > 0)
+            it.spec.paused || (!request.hasCatalog() && it.spec.disabledToolsCount > 0) || (it.ownerId != 0L && !request.catalog.personalAgents)
         })
         result.build()
     }
 
     suspend fun authenticate(token: String, agent: Long, revision: Long): Principal? = db.tx { dsl ->
-        val row = dsl.select(USERS.asterisk(), A.DEVICE_ID, A.SPEC, A.WORKSPACE_ID).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
+        val row = dsl.select(USERS.asterisk(), A.DEVICE_ID, A.SPEC, A.WORKSPACE_ID, A.OWNER_ID, R.TOOL_CATALOG).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
             .join(R).on(R.ID.eq(A.RUNNER_ID)).where(A.USER_ID.eq(agent), A.REVISION.eq(revision), USERS.SUSPENDED_AT.isNull,
                 USERS.DELETED_AT.isNull, R.TOKEN_HASH.eq(Tokens.hash(token))).fetchOne() ?: return@tx null
         if (agentsDisabled(dsl) || AgentSpec.parseFrom(row[A.SPEC]).paused) return@tx null
+        if (row[A.OWNER_ID] != null && row[R.TOOL_CATALOG]?.let { RunnerTools.parseFrom(it).personalAgents } != true) return@tx null
         Principal(row.into(USERS).toProto(), row[A.DEVICE_ID], row[A.WORKSPACE_ID], revision)
     }
 
     suspend fun revoke(p: Principal, workspace: Long, id: Long) = db.tx { dsl ->
         admin(dsl, p, workspace, true)
         val runner = dsl.selectFrom(R).where(R.ID.eq(id), R.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("runner not found")
+        for (owner in dsl.select(G.OWNER_ID).from(G).where(G.RUNNER_ID.eq(id)).fetch(G.OWNER_ID)) removePersonalGrant(dsl, hub, workspace, owner)
         for (agent in dsl.selectFrom(A).where(A.RUNNER_ID.eq(id)).fetch()) {
             agent.spec = AgentSpec.parseFrom(agent.spec).toBuilder().clearRunnerId().clearMcpKey().clearModelKey()
                 .apply { restToolsBuilderList.forEach { it.clearKey() } }.setPaused(true).build().toByteArray()
@@ -222,6 +269,7 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         admin(dsl, p, workspace, true)
         if (agentsDisabled(dsl)) throw forbidden("agents disabled")
         val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
+        if (agent.ownerId != null) throw forbidden("personal agents have no tools")
         if (agent.revision != request.revision) throw invalid("agent changed; refresh and try again")
         val old = AgentSpec.parseFrom(agent.spec)
         val spec = old.toBuilder().clearBuiltins().clearDisabledTools().addAllDisabledTools(request.disabledToolsList)
@@ -242,6 +290,7 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
             admin(dsl, p, workspace, true)
             if (agentsDisabled(dsl)) throw forbidden("agents disabled")
             val agent = id?.let { dsl.selectFrom(A).where(A.USER_ID.eq(it), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found") }
+            if (agent?.ownerId != null) throw forbidden("only the owner can edit a personal agent")
             val old = agent?.let { AgentSpec.parseFrom(it.spec) }
             // A departed recipient or archived channel must never prevent an emergency pause.
             val pauseOnly = requested.paused && old?.toBuilder()?.setPaused(true)?.build() == requested
@@ -250,15 +299,8 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
             if (!pauseOnly && spec.channelIdsCount != dsl.fetchCount(C, C.WORKSPACE_ID.eq(workspace), C.ID.`in`(spec.channelIdsList),
                     C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort()), C.E2EE.isFalse, C.ARCHIVED.isFalse)) throw invalid("choose active public plaintext channels in this workspace")
             val uid = if (id == null) {
-                if (dsl.fetchCount(A, A.WORKSPACE_ID.eq(workspace)) >= 10) throw rateLimited()
-                val user = dsl.insertInto(USERS).set(USERS.HANDLE, spec.handle).set(USERS.DISPLAY_NAME, spec.displayName.ifBlank { spec.handle })
-                    .set(USERS.IS_BOT, true).set(USERS.IS_AGENT, true).set(USERS.CREATED_AT, now()).returningResult(USERS.ID).fetchSingle().value1()
-                joinWorkspace(dsl, workspace, user, emptySet())
-                val device = dsl.insertInto(DEVICES).set(DEVICES.USER_ID, user).set(DEVICES.NAME, "agent").set(DEVICES.CREATED_AT, now())
-                    .returningResult(DEVICES.ID).fetchSingle().value1()
-                dsl.insertInto(A).set(A.USER_ID, user).set(A.DEVICE_ID, device).set(A.WORKSPACE_ID, workspace)
-                    .set(A.RUNNER_ID, spec.runnerId).set(A.SPEC, spec.toByteArray()).execute()
-                user
+                requireSeat(dsl, workspace)
+                create(dsl, workspace, spec, null)
             } else {
                 check(agent != null && old != null)
                 if (old.handle != spec.handle) throw invalid("agent handle cannot change")
@@ -292,21 +334,96 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
         return saved
     }
 
-    private fun touch(dsl: DSLContext, runner: Long) {
-        dsl.update(R).set(R.REVISION, R.REVISION.plus(1L)).where(R.ID.eq(runner)).execute()
+    private fun requireSeat(dsl: DSLContext, workspace: Long) {
+        if (dsl.fetchCount(A, A.WORKSPACE_ID.eq(workspace), A.OWNER_ID.isNull) + dsl.fetchCount(G, G.WORKSPACE_ID.eq(workspace)) >= 10)
+            throw rateLimited()
     }
 
-    suspend fun delete(p: Principal, workspace: Long, id: Long) {
-        val audience = db.tx { dsl ->
-            admin(dsl, p, workspace, true)
-            val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
-            agent.runnerId?.let { touch(dsl, it) }
-            agent.delete()
-            dsl.deleteFrom(MEMBERS).where(MEMBERS.USER_ID.eq(id)).execute()
-            dsl.deleteFrom(WORKSPACE_MEMBERS).where(WORKSPACE_MEMBERS.USER_ID.eq(id), WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspace)).execute()
-            workspaceAudience(dsl, workspace)
+    private fun create(dsl: DSLContext, workspace: Long, spec: AgentSpec, owner: Long?): Long {
+        val user = dsl.insertInto(USERS).set(USERS.HANDLE, spec.handle).set(USERS.DISPLAY_NAME, spec.displayName.ifBlank { spec.handle })
+            .set(USERS.IS_BOT, true).set(USERS.IS_AGENT, true).set(USERS.CREATED_AT, now()).returningResult(USERS.ID).fetchSingle().value1()
+        joinWorkspace(dsl, workspace, user, emptySet())
+        val device = dsl.insertInto(DEVICES).set(DEVICES.USER_ID, user).set(DEVICES.NAME, "agent").set(DEVICES.CREATED_AT, now())
+            .returningResult(DEVICES.ID).fetchSingle().value1()
+        dsl.insertInto(A).set(A.USER_ID, user).set(A.DEVICE_ID, device).set(A.WORKSPACE_ID, workspace)
+            .set(A.OWNER_ID, owner).set(A.RUNNER_ID, spec.runnerId).set(A.SPEC, spec.toByteArray()).execute()
+        return user
+    }
+
+    suspend fun delete(p: Principal, workspace: Long, id: Long) = db.tx { dsl ->
+        admin(dsl, p, workspace, true)
+        val agent = dsl.selectFrom(A).where(A.USER_ID.eq(id), A.WORKSPACE_ID.eq(workspace)).forUpdate().fetchOne() ?: throw notFound("agent not found")
+        removeAgent(dsl, hub, agent)
+        if (agent.ownerId != null) dsl.deleteFrom(G).where(G.WORKSPACE_ID.eq(workspace), G.OWNER_ID.eq(agent.ownerId)).execute()
+    }
+
+    suspend fun grant(p: Principal, workspace: Long, request: PersonalAgentGrant) = db.tx { dsl ->
+        admin(dsl, p, workspace, true)
+        if (agentsDisabled(dsl)) throw forbidden("agents disabled")
+        val runner = paired(dsl, workspace, request.runnerId)
+        if (runner.toolCatalog?.let { RunnerTools.parseFrom(it).personalAgents } != true) throw invalid("update the runner first")
+        val owner = dsl.select(USERS.ID).from(USERS).join(WORKSPACE_MEMBERS).on(WORKSPACE_MEMBERS.USER_ID.eq(USERS.ID))
+            .where(WORKSPACE_MEMBERS.WORKSPACE_ID.eq(workspace), USERS.HANDLE.eq(request.handle), USERS.IS_BOT.isFalse,
+                USERS.SUSPENDED_AT.isNull, USERS.DELETED_AT.isNull).forShare().fetchOne(USERS.ID) ?: throw invalid("choose an active human workspace member")
+        validate(AgentSpec.newBuilder().setHandle("personal").setModel(request.model).setModelUrl(request.modelUrl).build(), runner, null, null)
+        requireSeat(dsl, workspace)
+        if (dsl.insertInto(G, G.WORKSPACE_ID, G.OWNER_ID, G.RUNNER_ID, G.MODEL, G.MODEL_URL)
+                .values(workspace, owner, request.runnerId, request.model, request.modelUrl).onConflictDoNothing().execute() == 0)
+            throw invalid("member already has a personal agent grant")
+    }
+
+    suspend fun expel(p: Principal, workspace: Long, owner: Long) = db.tx { dsl ->
+        admin(dsl, p, workspace, true)
+        if (!removePersonalGrant(dsl, hub, workspace, owner)) throw notFound("personal agent grant not found")
+    }
+
+    suspend fun deletePersonal(p: Principal, workspace: Long) = db.tx { dsl ->
+        requireWorkspaceMember(dsl, workspace, p.userId)
+        lockWorkspace(dsl, workspace)
+        val agent = dsl.selectFrom(A).where(A.WORKSPACE_ID.eq(workspace), A.OWNER_ID.eq(p.userId)).forUpdate().fetchOne()
+            ?: throw notFound("personal agent not found")
+        removeAgent(dsl, hub, agent)
+    }
+
+    suspend fun personal(p: Principal, workspace: Long, update: PersonalAgent? = null): PersonalAgent {
+        val result = db.tx { dsl ->
+            requireWorkspaceMember(dsl, workspace, p.userId)
+            if (p.user.isBot || agentsDisabled(dsl)) throw forbidden("personal agent unavailable")
+            if (update != null) {
+                if (!personalWrites.take(p.userId)) throw rateLimited()
+                lockWorkspace(dsl, workspace)
+            }
+            val handle = dsl.select(USERS.HANDLE).from(USERS).where(USERS.ID.eq(p.userId), USERS.SUSPENDED_AT.isNull,
+                USERS.DELETED_AT.isNull).forShare().fetchOne(USERS.HANDLE) ?: throw forbidden("account unavailable")
+            val grant = dsl.selectFrom(G).where(G.WORKSPACE_ID.eq(workspace), G.OWNER_ID.eq(p.userId)).forUpdate().fetchOne()
+                ?: throw forbidden("personal agent not approved")
+            val agent = dsl.selectFrom(A).where(A.WORKSPACE_ID.eq(workspace), A.OWNER_ID.eq(p.userId)).forUpdate().fetchOne()
+            val old = agent?.let { AgentSpec.parseFrom(it.spec) }
+            val info = PersonalAgent.newBuilder().setModel(grant.model)
+            if (update != null) {
+                if (update.revision != (agent?.revision ?: 0L) || (agent != null && update.user.id != agent.userId)) throw invalid("agent changed; refresh and try again")
+                val runner = paired(dsl, workspace, grant.runnerId)
+                if (runner.toolCatalog?.let { RunnerTools.parseFrom(it).personalAgents } != true) throw invalid("update the runner first")
+                val spec = personalSpec(update, old?.handle ?: AppService.botHandle("personal"), grant, handle, dsl)
+                validate(spec, runner, agent?.userId, old)
+                if (agent == null) create(dsl, workspace, spec, p.userId) else {
+                    dsl.update(USERS).set(USERS.DISPLAY_NAME, spec.displayName).where(USERS.ID.eq(agent.userId)).execute()
+                    agent.spec = spec.toByteArray()
+                    agent.revision += 1L
+                    agent.store()
+                    afterCommit { hub.disconnectAgent(agent.userId) }
+                }
+                touch(dsl, grant.runnerId)
+            } else if (agent == null) return@tx info.build()
+            val row = dsl.select(USERS.asterisk(), A.SPEC, A.REVISION).from(A).join(USERS).on(USERS.ID.eq(A.USER_ID))
+                .where(A.WORKSPACE_ID.eq(workspace), A.OWNER_ID.eq(p.userId)).fetchSingle()
+            val spec = AgentSpec.parseFrom(row[A.SPEC])
+            info.setRevision(row[A.REVISION]).setUser(row.into(USERS).toProto()).setDisplayName(spec.displayName)
+                .setSystemPrompt(spec.systemPrompt).setPaused(spec.paused)
+            spec.schedulesList.firstOrNull { !it.background }?.let { info.setSchedule(it.toBuilder().clearDmHandle().clearDmUserId()) }
+            info.build()
         }
-        hub.disconnectAgent(id)
-        announceLeft(hub, audience, workspace, id)
+        if (update != null) announceJoined(db, hub, workspace, result.user.id)
+        return result
     }
 }

@@ -8,6 +8,9 @@ import io.ktor.http.HttpMethod.Companion.Put
 import io.ktor.server.testing.ApplicationTestBuilder
 import java.security.KeyPairGenerator
 import kotlin.test.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import me.startupme.orbits.db.Tables.EVENTS
 import me.startupme.orbits.proto.v1.*
 import me.startupme.orbits.proto.v1.Error.Code
@@ -91,6 +94,108 @@ class AgentTest {
         bob.close()
         assertEquals(200, rest(Delete, "$base/members/${t["bob"].user.id}", admin).status.value)
         assertEquals(404, rest(Get, path, member).status.value)
+    }
+
+    @Test fun `one approved personal agent per member, owner-only DM and jobs, no admin or member impersonation`() = orbitsTest {
+        val t = team("alice", "bob")
+        val base = "/v1/workspaces/${t.workspace.id}"
+        val grants = "$base/personal-agent-grants"
+        val mine = "$base/personal-agent"
+        val alice = t["alice"].token
+        val bob = t["bob"].token
+        val owner = t["bob"].user.id
+        val (id, token) = register(t)
+        val access = PersonalAgentGrant.newBuilder().setHandle("bob").setRunnerId(id).setModel("approved").build()
+        val modern = SyncAgentRunner.newBuilder().setCatalog(RunnerTools.newBuilder().setPersonalAgents(true)).build()
+        suspend fun sync(request: SyncAgentRunner = modern) = rest(Post, syncPath, token, request).parse(AgentRoster.newBuilder())
+        assertEquals(403, rest(Get, mine, bob).status.value)
+        assertEquals(403, rest(Post, grants, bob, access).status.value)
+        assertEquals(400, rest(Post, grants, alice, access).status.value) // legacy runner
+        sync()
+        assertEquals(200, rest(Post, grants, alice, access).status.value)
+        assertEquals(400, rest(Post, grants, alice, access).status.value)
+        assertEquals(403, rest(Get, mine, alice).status.value)
+        assertTrue(rest(Get, "$base/agent-chats", bob).parse(Members.newBuilder()).personalAgentAllowed)
+        val schedule = AgentSchedule.newBuilder().setStartAt(now()).setRepeatMinutes(15).setPrompt("scheduled")
+        val request = PersonalAgent.newBuilder().setDisplayName("Helper").setModel("not approved").setSystemPrompt("private")
+            .setBackgroundTask("do this now").setSchedule(schedule)
+        assertEquals(400, rest(Put, mine, bob, request.clone().setSchedule(schedule.clone().setDmHandle("alice")).build()).status.value)
+        val create = request.build()
+        val attempts = coroutineScope { List(2) { async { rest(Put, mine, bob, create) } }.awaitAll() }
+        assertEquals(listOf(200, 400), attempts.map { it.status.value }.sorted())
+        val saved = attempts.single { it.status.value == 200 }.parse(PersonalAgent.newBuilder())
+        assertEquals("approved", saved.model)
+        assertEquals("private", rest(Get, mine, bob).parse(PersonalAgent.newBuilder()).systemPrompt)
+        assertEquals("", saved.backgroundTask)
+        val uid = saved.user.id
+        val roster = rest(Get, "$base/agents", alice).parse(AgentRoster.newBuilder())
+        assertEquals(owner, roster.personalGrantsList.single().ownerId)
+        val listed = roster.agentsList.single()
+        assertEquals(owner, listed.ownerId)
+        assertTrue(listed.spec.systemPrompt.isEmpty() && listed.spec.schedulesCount == 0)
+        assertEquals(403, rest(Put, "$base/agents/$uid", alice, spec(id).build()).status.value)
+        assertEquals(403, rest(Put, "$base/agents/$uid/tools", alice, AgentToolAccess.newBuilder().setRevision(saved.revision).build()).status.value)
+        assertTrue(rest(Get, "$base/agent-chats", alice).parse(Members.newBuilder()).membersList.isEmpty())
+        assertEquals(uid, rest(Get, "$base/agent-chats", bob).parse(Members.newBuilder()).membersList.single().user.id)
+        val (other, _) = connect(alice)
+        val (user, _) = connect(bob)
+        fun open(kind: Conversation.Kind = Conversation.Kind.DM, encrypted: Boolean = false) = ClientFrame.newBuilder().setCreateConversation(
+            CreateConversation.newBuilder().setWorkspaceId(t.workspace.id).setKind(kind).setE2Ee(encrypted).addMemberIds(uid))
+        assertEquals(Code.FORBIDDEN, other.request(open()).error.code)
+        assertEquals(Code.FORBIDDEN, user.request(open(Conversation.Kind.GROUP)).error.code)
+        assertEquals(Code.FORBIDDEN, user.request(open(encrypted = true)).error.code)
+        val dm = user.request(open()).conversations.conversationsList.single().id
+        assertTrue(sync(SyncAgentRunner.newBuilder().setCatalog(RunnerTools.getDefaultInstance()).build()).agentsList.isEmpty())
+        assertEquals(Code.UNAUTHENTICATED, connect(token, true, uid, saved.revision).second.error.code)
+        val spec = sync().agentsList.single().spec
+        assertEquals(2, spec.schedulesCount)
+        assertTrue(spec.schedulesList.all { it.dmUserId == owner && it.channelId == 0L })
+        assertTrue(spec.schedulesList.last().background && spec.hasBuiltins() && spec.builtins.enabledCount == 0)
+        assertEquals(listOf("web_search"), spec.disabledToolsList)
+        val (runner, _) = connect(token, true, uid, saved.revision)
+        spec.schedulesList.forEachIndexed { index, rule ->
+            val slot = AgentAction.newBuilder().setScheduleNumber(index + 1).setScheduledAt(rule.startAt)
+            assertTrue(runner.request(action(slot)).hasOk())
+            assertEquals(dm, runner.request(action(slot, "done")).sendResult.conversationId)
+            assertEquals(Code.RATE_LIMITED, runner.request(action(slot)).error.code)
+        }
+        assertEquals(403, rest(Delete, "$grants/$owner", bob).status.value)
+        assertEquals(200, rest(Delete, "$grants/$owner", alice).status.value)
+        assertEquals(1008, runner.closeReason()?.code?.toInt())
+        assertEquals(403, rest(Put, mine, bob, request.build()).status.value)
+        assertEquals(Code.UNAUTHENTICATED, connect(token, true, uid, saved.revision).second.error.code)
+        assertTrue(sync().agentsList.isEmpty())
+        other.close(); user.close()
+    }
+
+    @Test fun `personal agents cannot outlive membership, suspension or the runner grant`() = orbitsTest {
+        val t = team("alice", "bob", "carol")
+        val base = "/v1/workspaces/${t.workspace.id}"
+        val admin = t["alice"].token
+        val (id, token) = register(t)
+        rest(Post, syncPath, token, SyncAgentRunner.newBuilder().setCatalog(RunnerTools.newBuilder().setPersonalAgents(true)).build()).parse(AgentRoster.newBuilder())
+        suspend fun roster() = rest(Get, "$base/agents", admin).parse(AgentRoster.newBuilder())
+        for (owner in listOf("alice", "bob", "carol")) {
+            val access = PersonalAgentGrant.newBuilder().setHandle(owner).setRunnerId(id).setModel("test").build()
+            assertEquals(200, rest(Post, "$base/personal-agent-grants", admin, access).status.value)
+            val mine = "$base/personal-agent"
+            val personal = rest(Put, mine, t[owner].token, PersonalAgent.newBuilder().setDisplayName("Helper").build()).parse(PersonalAgent.newBuilder())
+            val changed = rest(Put, mine, t[owner].token, personal.setSystemPrompt("new").build()).parse(PersonalAgent.newBuilder())
+            assertEquals(personal.user.id, changed.user.id)
+            assertEquals(2L, changed.revision)
+        }
+        assertEquals(200, rest(Delete, "$base/personal-agent", admin).status.value)
+        assertFalse(rest(Get, "$base/personal-agent", admin).parse(PersonalAgent.newBuilder()).hasUser())
+        assertEquals(200, rest(Put, "$base/personal-agent", admin, PersonalAgent.newBuilder().setDisplayName("New").build()).status.value)
+        val bob = t["bob"].user.id
+        assertEquals(200, rest(Put, "/v1/admin/users/$bob/suspension", admin, SetSuspension.newBuilder().setSuspended(true).build()).status.value)
+        assertTrue(roster().agentsList.single { it.ownerId == bob }.spec.paused)
+        assertEquals(200, rest(Delete, "$base/members/$bob", admin).status.value)
+        assertEquals(200, rest(Delete, "/v1/admin/users/${t["carol"].user.id}", admin).status.value)
+        assertEquals(t["alice"].user.id, roster().agentsList.single().ownerId)
+        assertEquals(200, rest(Delete, "$base/agent-runners/$id", admin).status.value)
+        assertTrue(roster().let { it.personalGrantsCount == 0 && it.agentsCount == 0 })
+        assertEquals(403, rest(Get, "$base/personal-agent", admin).status.value)
     }
 
     @Test fun `built-in tools preserve explicit denial and reject unknown or conflicting names`() = orbitsTest {

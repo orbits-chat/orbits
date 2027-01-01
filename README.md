@@ -164,6 +164,10 @@ ws.onmessage = e => console.log(JSON.parse(e.data)) // ready, then every event, 
 
 **Agent chats.** Workspace members can start or resume a one-to-one plaintext DM without a mention. `GET /v1/workspaces/{id}/agent-chats` returns `Members` for active, unblocked agents that allow DMs, independent of member pagination. It exposes no agent settings and does not guarantee the runner is online. Use the normal `CreateConversation` DM request with just the agent ID.
 
+**[Workspace agent](docs/admin-console.md#server-workspace-agent).** A server admin can enable one automatic, read-only recap per workspace. The server selects highlights locally and links to source messages in the viewer's own plaintext channels and group chats. No runner, external model, DM or encrypted chat access.
+
+**[Personal agents](docs/admin-console.md#personal-agents).** Workspace admins approve individual members, a runner and a model. Each approved member can create one owner-only agent in the workspace and receive scheduled or background task results by DM. Admins can list and expel personal agents.
+
 **A bot in five minutes.** A workspace admin creates a bot in the console and gets a token.
 [`examples/agent`](examples/agent/agent.mjs) is a dependency-free Node agent that streams, shows "thinking",
 honours Stop and answers with buttons:

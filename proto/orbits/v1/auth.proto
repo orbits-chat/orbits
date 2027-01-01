@@ -226,6 +226,9 @@ message ChangePassword {
 
 message Members {
   repeated Member members = 1;
+  // Only populated for /agent-chats, scoped to the authenticated member.
+  bool personal_agent_allowed = 2;
+  bool workspace_agent_enabled = 3;
 }
 
 message PasswordResetRequest {
