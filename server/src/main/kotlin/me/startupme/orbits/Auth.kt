@@ -102,16 +102,25 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
             dsl.selectFrom(USERS).where(field.eq(identifier)).fetchOne()
         }
         val handle = user?.handle ?: identifier
-        if (loginFailuresPerHandle.blocked(handle)) throw rateLimited()
+        // Attempts over the per-address limit above are not recorded, so a flood cannot fill the table.
+        if (loginFailuresPerHandle.blocked(handle)) {
+            db.logAttempt("login", "limited", user?.id, ip)
+            throw rateLimited()
+        }
         // Verify against a dummy hash for unknown users so timing does not reveal which handles exist.
         val ok = withContext(Dispatchers.Default) { Passwords.verify(r.password, user?.passwordHash ?: DUMMY_HASH) }
         if (user == null || !ok) {
             loginFailuresPerHandle.hit(handle)
+            db.logAttempt("login", "rejected", user?.id, ip)
             throw unauthenticated("invalid credentials")
         }
-        if (user.suspendedAt != null) throw forbidden("this account is suspended")
+        if (user.suspendedAt != null) {
+            db.logAttempt("login", "suspended", user.id, ip)
+            throw forbidden("this account is suspended")
+        }
         val device = r.deviceName.trim().take(64)
         val result = db.tx { dsl -> issue(dsl, user, r.deviceName).also { notifier.queueNewDevice(dsl, user.id, it.deviceId, device) } }
+        db.logAttempt("login", "ok", user.id, ip)
         mail.securityNotice(user.id, MailTemplates.Kind.NEW_SIGN_IN) { locale ->
             mapOf("handle" to user.handle, "device" to device.ifEmpty { I18n.t(locale, "a new device") },
                 "time" to java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'").format(java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC)))
@@ -180,12 +189,13 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
     }
 
     /** Changing your own password needs the current one; your other devices are signed out. */
-    suspend fun changePassword(p: Principal, r: ChangePassword) {
+    suspend fun changePassword(p: Principal, r: ChangePassword, ip: String) {
         if (loginFailuresPerHandle.blocked(p.user.handle)) throw rateLimited()
         val stored = db.tx { it.select(USERS.PASSWORD_HASH).from(USERS).where(USERS.ID.eq(p.userId)).fetchOne(USERS.PASSWORD_HASH) }
             ?: throw invalid("this account has no password")
         if (!withContext(Dispatchers.Default) { Passwords.verify(r.currentPassword, stored) }) {
             loginFailuresPerHandle.hit(p.user.handle)
+            db.logAttempt("password_change", "rejected", p.userId, ip)
             throw ApiError(me.startupme.orbits.proto.v1.Error.Code.FORBIDDEN, "current password is wrong")
         }
         validatePassword(r.newPassword)
@@ -197,6 +207,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
         }
         hub.kick(p.userId, REVOKED) { it.deviceId != p.deviceId }
         ended.publish(hub)
+        db.logAttempt("password_change", "ok", p.userId, ip)
         mail.securityNotice(p.userId, MailTemplates.Kind.PASSWORD_CHANGED)
     }
 

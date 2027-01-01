@@ -137,7 +137,7 @@ class AccountMail(private val db: Db, private val hub: Hub, private val mailer: 
     }
 
     /** Sets the new password, marks the email verified (the link proved it), and signs out every device. */
-    suspend fun confirmReset(r: PasswordResetConfirm) {
+    suspend fun confirmReset(r: PasswordResetConfirm, ip: String) {
         if (r.newPassword.length !in 8..256) throw invalid("password must be 8 to 256 characters")
         val hash = withContext(Dispatchers.Default) { Passwords.hash(r.newPassword) }
         var ended: AfterCommit? = null
@@ -148,6 +148,7 @@ class AccountMail(private val db: Db, private val hub: Hub, private val mailer: 
             ended = endSessions(dsl, SESSIONS.USER_ID.eq(row.userId))
             row.userId to dsl.select(USERS.EMAIL).from(USERS).where(USERS.ID.eq(row.userId)).fetchOne(USERS.EMAIL)
         }
+        db.logAttempt("password_reset", "ok", userId, ip)
         hub.kick(userId, CloseReason(CloseReason.Codes.VIOLATED_POLICY, "password reset")) { true }
         ended?.publish(hub)
         email?.let { mailer.send(it, MailTemplates.Kind.PASSWORD_RESET_DONE, locale = db.tx { dsl -> localeOf(dsl, userId) }) }

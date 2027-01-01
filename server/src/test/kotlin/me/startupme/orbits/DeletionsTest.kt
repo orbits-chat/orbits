@@ -4,6 +4,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.server.testing.ApplicationTestBuilder
 import me.startupme.orbits.proto.v1.Attachment
 import me.startupme.orbits.proto.v1.AuthResult
+import me.startupme.orbits.proto.v1.ChangePassword
 import me.startupme.orbits.proto.v1.ClientFrame
 import me.startupme.orbits.proto.v1.Content
 import me.startupme.orbits.proto.v1.Conversation
@@ -12,6 +13,7 @@ import me.startupme.orbits.proto.v1.CreateUpload
 import me.startupme.orbits.proto.v1.CreateWorkspace
 import me.startupme.orbits.proto.v1.DeleteAccount
 import me.startupme.orbits.proto.v1.DeleteWorkspace
+import me.startupme.orbits.proto.v1.LoginRequest
 import me.startupme.orbits.proto.v1.MessageDeleted
 import me.startupme.orbits.proto.v1.MessagePosted
 import me.startupme.orbits.proto.v1.Ok
@@ -146,6 +148,7 @@ class DeletionsTest {
         for ((name, time) in listOf("expired" to -5L, "kept" to 5L)) {
             sql("insert into feedback (text, client, client_version, created_at) values ('$name', '', '', ${at(year.plusMinutes(time))})")
             sql("insert into admin_audit (occurred_at, actor_id, action) values (${at(two.plusMinutes(time))}, 1, '$name')")
+            sql("insert into login_log (at, action, result) values (${at(today.minusDays(90).plusMinutes(time))}, '$name', 'ok')")
             sql("insert into deletion_log (at, kind, target, seq) values (${at(log.plusMinutes(time))}, 4, 1, ${time + 5})")
             sql("insert into abuse_reports (reporter_id, subject_id, conversation_id, seq, reason, details, created_at, closed_at, decision) values (${t["alice"].user.id}, 999, 0, 0, 'spam', '$name', 1, ${at(year.plusMinutes(time))}, 'dismissed')")
         }
@@ -153,7 +156,33 @@ class DeletionsTest {
         currentServices!!.deletions.cleanup(); currentServices!!.reports.cleanup()
         assertEquals(listOf("kept"), sql("select text from feedback"))
         assertEquals(listOf("kept"), sql("select action from admin_audit where action in ('kept', 'expired')"))
+        assertEquals(listOf("kept"), sql("select action from login_log where action in ('kept', 'expired')"))
         assertEquals(listOf("10"), sql("select seq from deletion_log where target = 1"))
         assertEquals(listOf("kept", "open"), sql("select details from abuse_reports order by details"))
+    }
+
+    @Test
+    fun `sign-in and password attempts are recorded without what was typed`() = orbitsTest {
+        val t = team("alice", "bob")
+        val (alice, bob) = t["alice"] to t["bob"]
+        suspend fun login(handle: String, password: String) = rest(HttpMethod.Post, "/v1/auth/login", body = LoginRequest.newBuilder()
+            .setHandle(handle).setPassword(password).setDeviceName("d").build()).status.value
+        assertEquals(200, login("bob", PASSWORD))
+        assertEquals(401, login("bob", "typed-secret-1"))
+        assertEquals(401, login("typed-secret-2", "typed-secret-3"))
+        suspend fun change(current: String) = rest(HttpMethod.Put, "/v1/me/password", bob.token,
+            ChangePassword.newBuilder().setCurrentPassword(current).setNewPassword("another-password").build()).status.value
+        assertEquals(403, change("typed-secret-4"))
+        assertEquals(200, change(PASSWORD))
+        sql("update users set suspended_at = 1 where id = ${alice.user.id}")
+        assertEquals(403, login("alice", PASSWORD))
+        repeat(9) { login("bob", "typed-secret-5") }
+        assertEquals(429, login("bob", "another-password"))
+
+        val rows = sql("select action || ' ' || result || ' ' || coalesce(user_id, 0) from login_log order by id")
+        val b = bob.user.id
+        assertEquals(listOf("login ok $b", "login rejected $b", "login rejected 0", "password_change rejected $b", "password_change ok $b", "login suspended ${alice.user.id}"), rows.take(6))
+        assertEquals("login limited $b", rows.last())
+        assertEquals(listOf("0"), sql("select count(*) from login_log l where l::text like '%typed-secret%'"))
     }
 }

@@ -156,9 +156,9 @@ fun Route.restRoutes(s: Services) {
             I18n.t(locale, if (ok) "Your email is verified." else "This link is invalid or expired.") + "</h2>", ContentType.Text.Html, if (ok) HttpStatusCode.OK else HttpStatusCode.BadRequest)
     }
     post("/v1/auth/password-reset") { call.rpc(PasswordResetRequest.newBuilder()) { s.mail.requestReset(it.build(), call.request.origin.remoteHost); ok } }
-    post("/v1/auth/password-reset/confirm") { call.rpc(PasswordResetConfirm.newBuilder()) { s.mail.confirmReset(it.build()); ok } }
+    post("/v1/auth/password-reset/confirm") { call.rpc(PasswordResetConfirm.newBuilder()) { s.mail.confirmReset(it.build(), call.request.origin.remoteHost); ok } }
     delete("/v1/me") { call.rpc(DeleteAccount.newBuilder()) { s.accounts.deleteSelf(call.principal(auth), it.build()); ok } }
-    put("/v1/me/password") { call.rpc(ChangePassword.newBuilder()) { auth.changePassword(call.principal(auth), it.build()); ok } }
+    put("/v1/me/password") { call.rpc(ChangePassword.newBuilder()) { auth.changePassword(call.principal(auth), it.build(), call.request.origin.remoteHost); ok } }
     get("/v1/users/by-handle/{handle}") { call.rpc { s.profiles.user(call.principal(auth), null, call.parameters["handle"]) } }
     get("/v1/users/{id}") { call.rpc { s.profiles.user(call.principal(auth), call.id("id"), null) } }
     get("/v1/devices") { call.rpc { auth.devices(call.principal(auth)) } }
