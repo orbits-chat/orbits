@@ -36,6 +36,7 @@ import kotlin.random.Random
 class Timeline(
     private val db: Db, private val hub: Hub, private val uploads: UploadService, private val webhooks: Webhooks, private val notifier: Notifier,
     private val search: Search, private val moderatorDeletion: ModeratorDeletion,
+    private val retentionBots: Set<Long> = emptySet(),
 ) {
 
     suspend fun send(p: Principal, r: Send): SendResult {
@@ -140,13 +141,28 @@ class Timeline(
             val c = requireMember(dsl, r.conversationId, p.userId)
             val ev = eventForRedaction(dsl, c.id, r.seq)
             if (ev.hasMlsCommit() || ev.hasMembership()) throw invalid("this event cannot be redacted")
-            if (ev.senderId != p.userId) throw forbidden("moderation requires a removal reason")
+            if (ev.senderId != p.userId && !ownsThread(dsl, p.userId, c, ev)) throw forbidden("moderation requires a removal reason")
             if (ev.hasRedacted()) return@tx emptyList()
             wipe(dsl, c.id, ev)
             notifier.queueRetract(dsl, Notifier.Conv(c.id, c.workspaceId, c.kind.toInt(), c.name, c.e2ee), r.seq, memberIds(dsl, c.id))
             uploads.detach(dsl, c.id, ev.seq)
         }
         uploads.deleteObjects(keys)
+    }
+
+    /**
+     * Support bots the operator listed (ORBITS_RETENTION_BOTS) expire whole inquiries, including the team's answers:
+     * plain threads whose root the bot wrote, and groups whose first event is the bot's.
+     */
+    private fun ownsThread(dsl: DSLContext, bot: Long, c: ConversationsRecord, ev: Event): Boolean {
+        if (bot !in retentionBots || !ev.hasPlain()) return false
+        fun event(seq: Long) = dsl.select(EVENTS.PAYLOAD).from(EVENTS).where(EVENTS.CONVERSATION_ID.eq(c.id), EVENTS.SEQ.eq(seq))
+            .fetchOne(EVENTS.PAYLOAD)?.let(Event::parseFrom)
+        if (c.kind.toInt() == Conversation.Kind.GROUP_VALUE) return event(1)?.senderId == bot
+        val message = if (ev.plain.hasEdit()) event(ev.plain.edit.targetSeq) else ev
+        // A wiped message keeps its thread in the marker only when it was moderated, so erase edits before messages.
+        val root = message?.takeIf { it.hasPlain() && it.plain.hasMessage() }?.plain?.message?.threadRootSeq ?: return false
+        return root != 0L && event(root)?.senderId == bot
     }
 
     private fun eventForRedaction(dsl: DSLContext, conversationId: Long, seq: Long): Event =

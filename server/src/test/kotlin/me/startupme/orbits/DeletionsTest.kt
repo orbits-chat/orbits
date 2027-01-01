@@ -3,6 +3,11 @@ package me.startupme.orbits
 import io.ktor.http.HttpMethod
 import io.ktor.server.testing.ApplicationTestBuilder
 import me.startupme.orbits.proto.v1.Attachment
+import me.startupme.orbits.proto.v1.Redact
+import me.startupme.orbits.proto.v1.MessageEdited
+import me.startupme.orbits.proto.v1.JoinChannel
+import me.startupme.orbits.proto.v1.CreateBot
+import me.startupme.orbits.proto.v1.BotCreated
 import me.startupme.orbits.proto.v1.AuthResult
 import me.startupme.orbits.proto.v1.ChangePassword
 import me.startupme.orbits.proto.v1.ClientFrame
@@ -185,4 +190,42 @@ class DeletionsTest {
         assertEquals("login limited $b", rows.last())
         assertEquals(listOf("0"), sql("select count(*) from login_log l where l::text like '%typed-secret%'"))
     }
+
+    @Test
+    fun `a listed support bot erases the inquiries it opened and nothing else`() {
+        suspend fun ApplicationTestBuilder.check(listed: Boolean) {
+            val t = team("alice", "bob")
+            val (alice, bob) = t["alice"] to t["bob"]
+            val created = rest(HttpMethod.Post, "/v1/workspaces/${t.workspace.id}/bots", alice.token,
+                CreateBot.newBuilder().setHandle("support").setDisplayName("Support").addScopes(Scopes.CHANNELS_CREATE).build()).parse(BotCreated.newBuilder()).build()
+            val bot = bob.toBuilder().setToken(created.token).setUser(created.bot.user).build()
+            if (listed) assertEquals(BOT, bot.user.id)
+            val conv = channel(alice, t.workspace.id, "help")
+            for (who in listOf(bot, bob)) rpc(who, ClientFrame.newBuilder().setJoinChannel(JoinChannel.newBuilder().setConversationId(conv)))
+            fun reply(text: String, root: Long) = text(text).apply { messageBuilder.threadRootSeq = root }
+            suspend fun redact(seq: Long, c: Long = conv) = rpc(bot, ClientFrame.newBuilder().setRedact(Redact.newBuilder().setConversationId(c).setSeq(seq))).hasOk()
+            val ask = send(bot, conv, text("question"))
+            val answer = send(bob, conv, reply("answer", ask))
+            val edit = send(bob, conv, Plain.newBuilder().setEdit(MessageEdited.newBuilder().setTargetSeq(answer).setContent(Content.newBuilder().setText("better"))))
+            val other = send(bob, conv, text("unrelated"))
+            val inOther = send(bob, conv, reply("unrelated reply", other))
+            val group = rpc(bot, ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
+                .setKind(Conversation.Kind.GROUP).setName("case-1").addMemberIds(bob.user.id))).conversations.getConversations(0).id
+            send(bot, group, text("private question"))
+            val inGroup = send(bob, group, text("private answer"))
+            val bobs = rpc(bob, ClientFrame.newBuilder().setCreateConversation(CreateConversation.newBuilder().setWorkspaceId(t.workspace.id)
+                .setKind(Conversation.Kind.GROUP).setName("bobs").addMemberIds(bot.user.id))).conversations.getConversations(0).id
+            val inBobs = send(bob, bobs, text("bob's own group"))
+
+            assertEquals(listOf(listed, listed, listed), listOf(redact(edit), redact(answer), redact(inGroup, group)))
+            assertEquals(listOf(false, false, false), listOf(redact(other), redact(inOther), redact(inBobs, bobs)))
+            assertEquals(true, redact(ask)) // its own
+            assertEquals(listOf(if (listed) "0" else "2"), sql("select count(*) from events where position('better'::bytea in payload) > 0 or position('private answer'::bytea in payload) > 0"))
+            assertEquals(listOf("3"), sql("select count(*) from events where position('unrelated'::bytea in payload) > 0 or position('own group'::bytea in payload) > 0"))
+        }
+        orbitsTest { check(false) }
+        orbitsTest(Settings(retentionBots = setOf(BOT))) { check(true) }
+    }
+
+    private companion object { const val BOT = 3L } // ids restart with every test's schema: alice, bob, the bot
 }
