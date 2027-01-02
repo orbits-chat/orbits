@@ -1,7 +1,6 @@
 package me.startupme.orbits
 
 import io.ktor.client.statement.bodyAsText
-import io.ktor.http.HttpMethod.Companion.Delete
 import io.ktor.http.HttpMethod.Companion.Get
 import io.ktor.http.HttpMethod.Companion.Post
 import io.ktor.http.HttpMethod.Companion.Put
@@ -12,20 +11,19 @@ import java.util.Base64
 import java.util.concurrent.Flow
 import kotlin.test.*
 import me.startupme.orbits.db.Tables.SERVER_POLICY as S
-import me.startupme.orbits.db.Tables.WORKSPACE_RECAPS as R
 import me.startupme.orbits.proto.v1.*
 
 class ServerLlmTest {
     private val key = llmEncryptionKey(Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() }))
     private val path = "/v1/admin/llm"
     private val update = SetServerLlm.newBuilder().setModel("test-model").setBaseUrl("https://api.openai.com/v1")
-        .setApiKey("provider-fixture").setEnabled(true).build()
+        .setApiKey("provider-fixture").setAnswersEnabled(true).build()
 
     @Test fun `no provider or usable key by default`() = orbitsTest {
         assertFailsWith<IllegalArgumentException> { llmEncryptionKey("bad-key") }
         val admin = signup("owner").token
         val initial = rest(Get, path, admin).parse(ServerLlm.newBuilder())
-        assertFalse(initial.encryptionReady || initial.keyStored || initial.enabled)
+        assertFalse(initial.encryptionReady || initial.keyStored || initial.answersEnabled)
         assertEquals(400, rest(Put, path, admin, update).status.value)
     }
 
@@ -47,7 +45,7 @@ class ServerLlmTest {
         assertEquals("no-store", saved.headers["Cache-Control"])
         assertFalse(update.apiKey in saved.bodyAsText())
         val state = rest(Get, path, admin).parse(ServerLlm.newBuilder()).build()
-        assertTrue(state.encryptionReady && state.keyStored && state.enabled && !state.keyUnreadable)
+        assertTrue(state.encryptionReady && state.keyStored && state.answersEnabled && !state.keyUnreadable)
         assertEquals(1, state.revision)
         assertEquals(400, rest(Put, path, admin, update).status.value)
         val s = currentServices!!
@@ -62,7 +60,7 @@ class ServerLlmTest {
         assertEquals(400, rest(Put, path, admin, next.build()).status.value)
         next.setApiKey("replacement-fixture")
         assertEquals("https://second.example/v1", rest(Put, path, admin, next.build()).parse(ServerLlm.newBuilder()).baseUrl)
-        val cleared = next.setRevision(3).clearApiKey().setClearKey(true).setEnabled(false).build()
+        val cleared = next.setRevision(3).clearApiKey().setClearKey(true).setAnswersEnabled(false).build()
         assertFalse(rest(Put, path, admin, cleared).parse(ServerLlm.newBuilder()).keyStored)
         assertNull(s.db.tx { it.select(S.LLM_KEY).from(S).fetchSingle().value1() })
     }
@@ -215,7 +213,7 @@ class ServerLlmTest {
             search("all", "release"), search("members", "x".repeat(241)), search("both", "bad\nquery"),
             calls("""{"scope":"both","query":"release","workspaceId":"other"}"""), calls("""{"scope":"both","query":null}"""),
             calls("invalid"), calls(args, args),
-            response("SKIP"), response("https://example.test"), response(update.apiKey))) {
+            response("https://example.test"), response(update.apiKey))) {
             reply = invalid
             attempts = 0
             assertNull(run())
@@ -223,9 +221,6 @@ class ServerLlmTest {
             assertEquals(0, lookups)
         }
         reply = valid
-        attempts = 0
-        assertNull(model.summarize(policy, "[]", "fixture"))
-        assertEquals(1, attempts)
         attempts = 0
         assertNull(run()) // Repeated call instead of a final answer.
         assertEquals(2, attempts)
@@ -292,7 +287,7 @@ class ServerLlmTest {
             return b.request(ClientFrame.newBuilder().setGetHistory(GetHistory.newBuilder().setConversationId(dm)))
                 .events.eventsList.filter { it.senderId == assistant }.map { it.plain.message }
         }
-        rest(Put, path, admin, update).parse(ServerLlm.newBuilder())
+        rest(Put, path, admin, update.toBuilder().setAnswersEnabled(false).build()).parse(ServerLlm.newBuilder())
         assertEquals(0L, directory().workspaceAnswersSince)
         say(a, channel, "Phoenix before external consent")
         val qa = update.toBuilder().clearApiKey().setRevision(1).setEnabled(false).setAnswersEnabled(true).build()
@@ -371,117 +366,81 @@ class ServerLlmTest {
         assertTrue(inputs.none { "queued locally" in it })
     }
 
-    @Test fun `external summaries use one public channel after both switches, recheck every source and fail closed`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+    private fun read(channel: String, hours: Int) = calls(toJson(mapOf("channel" to channel, "hours" to hours))).replace("search_workspace", "read_channel")
+
+    @Test fun `a channel is summarized only when asked, from posts this person can read`() = orbitsTest(Settings(llmEncryptionKey = key)) {
         val s = currentServices!!
-        val requests = mutableListOf<HttpRequest>()
-        val model = ServerModel(s.db, key) { request ->
-            requests.add(request)
-            when (requests.size) {
-                1 -> """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Friday launch agreed."}]}]}"""
-                2 -> """{"choices":[{"message":{"content":"Budget approved."},"finish_reason":"stop"}]}"""
-                else -> error("provider-fixture")
-            }
-        }
-        val brief = WorkspaceBriefs(s.db, s.outbox, model)
-        val t = team("alice", "bob", "outsider")
-        val admin = t["alice"].token
-        val bob = t["bob"].token
-        val (a, _) = connect(admin)
-        val (b, _) = connect(bob)
-        val policy = "/v1/admin/server-policy"
-        val local = ServerPolicy.newBuilder().setPublicServer(true).setWorkspaceAgentEnabled(true).setAgentsDisabled(true).build()
-        suspend fun create(kind: Conversation.Kind, name: String, ws: Long = t.workspace.id): Long {
-            val c = CreateConversation.newBuilder().setWorkspaceId(ws).setKind(kind).setName(name)
-            if (ws == t.workspace.id) c.addMemberIds(t["bob"].user.id)
-            return a.request(ClientFrame.newBuilder().setCreateConversation(c)).conversations.conversationsList.single().id
-        }
-        var clientId = 0L
-        suspend fun say(id: Long, text: String, who: Conn = a, root: Long = 0L): Long {
-            val msg = MessagePosted.newBuilder().setContent(Content.newBuilder().setText(text)).setThreadRootSeq(root)
-            val result = who.request(ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(id)
-                .setClientMsgId(++clientId).setPlain(Plain.newBuilder().setMessage(msg))))
-            assertTrue(result.hasSendResult())
-            return result.sendResult.seq
-        }
-        suspend fun refresh() { brief.refresh(); s.outbox.drain() }
-        suspend fun read(token: String = bob, ws: Long = t.workspace.id) = rest(Get, "/v1/workspaces/$ws/workspace-agent", token).parse(WorkspaceBrief.newBuilder())
-        val second = rest(Post, "/v1/workspaces", admin, CreateWorkspace.newBuilder().setName("other").build()).parse(Workspace.newBuilder()).id
-        val id = create(Conversation.Kind.CHANNEL, "release")
-        say(id, "before local opt-in")
-        optInWorkspaceAgent()
-        rest(Put, policy, admin, local).parse(ServerPolicy.newBuilder())
-        say(id, "before external opt-in")
-        refresh()
-        rest(Put, path, admin, update).parse(ServerLlm.newBuilder())
-        val root = say(id, "Release date?")
-        refresh()
+        val requests = mutableListOf<String>()
+        var call = ""
+        var final = ""
+        val chat = chat(ServerModel(s.db, key) { request ->
+            requests += body(request)
+            if (requests.size % 2 == 1) call else response(final)
+        })
+        suspend fun create(name: String, kind: Conversation.Kind = Conversation.Kind.CHANNEL) = s.conversations.create(chat.owner,
+            CreateConversation.newBuilder().setWorkspaceId(chat.ws).setKind(kind).setName(name).build()).id
+        val launch = create("launch")
+        val first = chat.send(launch, "We ship on Friday")
+        val typo = chat.send(launch, "Minji edits app.tsx on Mnday")
+        s.timeline.send(chat.owner, Send.newBuilder().setConversationId(launch).setClientMsgId(900).setPlain(Plain.newBuilder().setEdit(
+            MessageEdited.newBuilder().setTargetSeq(typo).setContent(Content.newBuilder().setText("Minji edits app.tsx on Monday")))).build())
+        val gone = chat.send(launch, "Deleted remark")
+        s.timeline.redact(chat.owner, Redact.newBuilder().setConversationId(launch).setSeq(gone).build())
+        chat.send(chat.channel, "Unrelated news")
+        chat.send(create("private", Conversation.Kind.GROUP), "Private group remark")
+        // Nothing leaves until somebody asks.
+        s.workspaceBriefs.refresh(); s.outbox.drain()
         assertTrue(requests.isEmpty())
-        val reply = say(id, "Decision: ship Friday", b, root)
-        say(id, "I will notify the team", b)
-        for (other in listOf(create(Conversation.Kind.GROUP, "internal"), create(Conversation.Kind.DM, ""))) {
-            say(other, "private discussion"); say(other, "private decision")
-        }
-        refresh(); refresh()
-        val first = requests.single()
-        assertEquals("https://api.openai.com/v1/responses", first.uri().toString())
-        assertTrue(first.headers().firstValue("Authorization").get() == "Bearer ${update.apiKey}")
-        val input = body(first)
-        assertTrue("\"store\":false" in input && "test-model" in input && "Release date?" in input && "ship Friday" in input)
-        assertTrue(listOf("opt-in", "private", "tools", update.apiKey).none { it in input })
-        val state = read()
-        assertTrue(state.externalSummaries)
-        val recap = state.recapsList.single { it.conversationId == id }
-        assertEquals("Friday launch agreed.", recap.summary)
-        assertEquals(root, recap.highlightsList.single { it.seq == reply }.threadRootSeq)
-        assertTrue(state.recapsList.filterNot { it.conversationId == id }.all { it.summary.isEmpty() })
-        assertEquals(0, read(t["outsider"].token).recapsCount)
-        assertTrue(rest(Get, path, admin).parse(ServerLlm.newBuilder()).lastSucceeded)
-        val enableAnswers = update.toBuilder().setRevision(1).clearApiKey().setAnswersEnabled(true)
-        val both = rest(Put, path, admin, enableAnswers.build()).parse(ServerLlm.newBuilder())
-        assertTrue(both.lastSucceeded && both.enabled && both.answersEnabled)
-        assertEquals(recap, read().recapsList.single { it.conversationId == id })
-        val blob = s.db.tx { it.select(R.LLM_SUMMARY).from(R).where(R.CONVERSATION_ID.eq(id)).fetchSingle().value1() }
-        assertFalse(recap.summary in blob.decodeToString())
-        val block = "/v1/me/blocks/${t["alice"].user.id}"
-        rest(Put, block, bob).parse(BlockedUsers.newBuilder())
-        val filtered = read().recapsList.single { it.conversationId == id }
-        assertTrue(filtered.summary.isEmpty() && filtered.highlightsCount == 2 && filtered.highlightsList.any { it.seq == reply })
-        rest(Delete, block, bob).parse(BlockedUsers.newBuilder())
-        assertEquals(recap, read().recapsList.single { it.conversationId == id })
-        assertTrue(a.request(ClientFrame.newBuilder().setSend(Send.newBuilder().setConversationId(id).setClientMsgId(++clientId)
-            .setPlain(Plain.newBuilder().setDelete(MessageDeleted.newBuilder().setTargetSeq(root))))).hasSendResult())
-        assertTrue(read().recapsList.none { it.summary.isNotBlank() })
-        say(id, "Reconsider the schedule")
-        refresh()
-        assertEquals(1, requests.size) // per-channel cooldown
-        val budget = create(Conversation.Kind.CHANNEL, "finance", second)
-        val compatible = update.toBuilder().setRevision(2).setModel("other/model").setBaseUrl("https://second.example/v1").setApiKey("other-fixture")
-        assertFalse(rest(Put, path, admin, compatible.build()).parse(ServerLlm.newBuilder()).answersEnabled)
-        say(budget, "Budget review"); say(budget, "Decision: approved")
-        refresh()
-        assertEquals(2, requests.size)
-        val last = requests.last()
-        assertEquals("https://second.example/v1/chat/completions", last.uri().toString())
-        assertTrue(last.headers().firstValue("Authorization").get() == "Bearer ${compatible.apiKey}")
-        assertTrue("Budget review" in body(last) && "other/model" in body(last) && "ship Friday" !in body(last))
-        assertEquals("Budget approved.", read(admin, second).recapsList.single().summary)
-        assertEquals(3, rest(Put, path, admin, compatible.clearApiKey().setRevision(3).build()).parse(ServerLlm.newBuilder()).revision)
-        assertEquals("Budget approved.", read(admin, second).recapsList.single().summary)
-        assertEquals(404, rest(Get, "/v1/workspaces/$second/workspace-agent", bob).status.value)
-        rest(Put, policy, admin, local.toBuilder().setWorkspaceAgentEnabled(false).build()).parse(ServerPolicy.newBuilder())
-        assertEquals(0, s.db.tx { it.fetchCount(R, R.LLM_SUMMARY.isNotNull) })
-        val fresh = create(Conversation.Kind.CHANNEL, "fresh")
-        say(fresh, "before reactivation"); say(fresh, "still disabled")
-        refresh()
-        rest(Put, policy, admin, local).parse(ServerPolicy.newBuilder())
-        s.db.tx { it.update(S).set(S.LLM_LAST_AT, 0L).execute() }
-        say(fresh, "Should we move?"); say(fresh, "Decision: wait")
-        refresh(); refresh()
-        assertEquals(3, requests.size)
-        assertFalse("before reactivation" in body(requests.last()))
-        val fallback = read().recapsList.single()
-        assertTrue(fallback.summary.isEmpty() && fallback.highlightsCount == 2)
-        assertFalse(rest(Get, path, admin).parse(ServerLlm.newBuilder()).lastSucceeded)
-        a.close(); b.close()
+
+        call = read("#Launch", 24)
+        final = "Ship on Friday. [1]\nMinji edits app.tsx on Monday. [2]"
+        val summary = chat.ask("Summarize launch today")
+        assertTrue(summary.startsWith(final) && "?c=$launch&seq=$first" in summary, summary)
+        val sent = requests.last().substringAfter("function_call_output")
+        assertTrue(sent.indexOf("We ship on Friday") in 0..<sent.indexOf("app.tsx on Monday"))
+        assertTrue(listOf("Mnday", "Deleted remark", "Unrelated news", "Private group remark", "truncated").none { it in sent })
+        assertEquals(true, s.db.tx { it.select(S.LLM_LAST_OK).from(S).fetchSingle().value1() })
+
+        // Without a channel: every joined public channel, and a summary needs no citation.
+        call = read("", 24)
+        final = "Friday launch and some news."
+        assertEquals(final, chat.ask("What happened today?"))
+        assertTrue("Unrelated news" in requests.last() && "We ship on Friday" in requests.last() && "Private group remark" !in requests.last())
+    }
+
+    @Test fun `an unclear channel name offers the joined ones and an invented link is dropped`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        val requests = mutableListOf<String>()
+        var call = read("marketing", 24)
+        var final = "Did you mean news?"
+        val chat = chat(ServerModel(s.db, key) { request -> requests += body(request); if (requests.size % 2 == 1) call else response(final) })
+        s.conversations.create(chat.owner, CreateConversation.newBuilder().setWorkspaceId(chat.ws).setKind(Conversation.Kind.GROUP).setName("hidden").build())
+        chat.send(chat.channel, "We met at 3")
+        assertEquals(final, chat.ask("Summarize marketing"))
+        val offered = requests.last().substringAfter("function_call_output")
+        assertTrue("news" in offered && "hidden" !in offered && "We met" !in offered)
+        call = read("news", 24)
+        final = "See evil.com for details."
+        assertFalse("evil" in chat.ask("Summarize news"))
+    }
+
+    @Test fun `a long channel gives the latest 50 posts within the period and says so`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        val requests = mutableListOf<String>()
+        var final = "Busy day."
+        val chat = chat(ServerModel(s.db, key) { request -> requests += body(request); if (requests.size % 2 == 1) read("news", 2) else response(final) })
+        for (i in 1..55) chat.send(chat.channel, "Update number $i.")
+        assertEquals("Busy day.", chat.ask("Summarize news"))
+        val sent = requests.last().substringAfter("function_call_output")
+        assertTrue("truncated" in sent && "Update number 55." in sent && "Update number 6." in sent && "Update number 5." !in sent)
+        final = "All done. [51]"
+        assertFalse(final in chat.ask("Summarize news again"))
+    }
+
+    @Test fun `the old summary switch is ignored and highlights stay on the server`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val admin = signup("owner").token
+        val saved = rest(Put, path, admin, update.toBuilder().setEnabled(true).setAnswersEnabled(false).build()).parse(ServerLlm.newBuilder())
+        assertFalse(saved.enabled || saved.answersEnabled)
+        assertTrue(saved.keyStored)
     }
 }

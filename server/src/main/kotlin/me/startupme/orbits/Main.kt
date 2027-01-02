@@ -217,7 +217,7 @@ class Services(val db: Db, storage: Storage, val settings: Settings, dispatcher:
     val ephemeral = Ephemeral(db, hub)
     val agents = AgentService(db, hub, conversations)
     internal val serverModel = ServerModel(db, settings.llmEncryptionKey)
-    val workspaceBriefs = WorkspaceBriefs(db, outbox, serverModel)
+    val workspaceBriefs = WorkspaceBriefs(db)
     init { WorkspaceChat(db, hub, outbox, timeline, serverModel, settings) }
     val streams = Streams(db, hub, timeline, conversations)
     val mls = Mls(db, hub)
@@ -313,7 +313,7 @@ fun Application.orbits(s: Services) {
         while (true) {
             delay(1.hours)
             // Separately: one failure must not stop the others from meeting their retention periods.
-            listOf<suspend () -> Any?>(s.auth::cleanup, s.mls::cleanup, s.apps::cleanup, s.notifications::cleanup, s.mail::cleanup, s.webhooks::cleanup, s.reports::cleanup, s.deletions::cleanup, s.workspaceBriefs::cleanup)
+            listOf<suspend () -> Any?>(s.auth::cleanup, s.mls::cleanup, s.apps::cleanup, s.notifications::cleanup, s.mail::cleanup, s.webhooks::cleanup, s.reports::cleanup, s.deletions::cleanup)
                 .forEach { runCatching { it() }.onFailure { e -> log.warn("cleanup failed", e) } }
         }
     }

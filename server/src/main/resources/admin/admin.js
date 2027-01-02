@@ -429,42 +429,38 @@ function serverLlm(config, workspaceAgentEnabled) {
   const model = h('input', { value: config.model || '', maxLength: 256, 'aria-label': t('Model ID') });
   const key = h('input', { type: 'password', autocomplete: 'new-password', maxLength: 2048, 'aria-label': t('API key') });
   const clear = h('input', { type: 'checkbox' });
-  const enabled = h('input', { type: 'checkbox', checked: config.enabled });
   const answers = h('input', { type: 'checkbox', checked: config.answersEnabled });
   const setup = !config.encryptionReady ? t('Set ORBITS_LLM_ENCRYPTION_KEY on the server before saving an API key.') :
     !window.isSecureContext ? t('Open the console over HTTPS to enter an API key.') : null;
   const validate = () => {
-    if (clear.checked) { key.value = ''; enabled.checked = answers.checked = false; }
+    if (clear.checked) { key.value = ''; answers.checked = false; }
     key.disabled = clear.checked || !!setup;
-    for (const box of [enabled, answers]) box.disabled = clear.checked || (!box.checked && !!setup);
-    model.required = enabled.checked || answers.checked;
+    answers.disabled = clear.checked || (!answers.checked && !!setup);
+    model.required = answers.checked;
     key.required = model.required && (!config.keyStored || config.keyUnreadable);
   };
-  enabled.onchange = answers.onchange = clear.onchange = validate;
+  answers.onchange = clear.onchange = validate;
   validate();
   const save = act(async () => {
     const baseUrl = base.value.trim().replace(/\/+$/, '');
     if (config.keyStored && baseUrl !== config.baseUrl && !clear.checked && !key.value.trim())
       throw new Error(t('Replace or clear the API key when changing providers.'));
     await api('PUT', '/v1/admin/llm', { revision: config.revision || '0', baseUrl, model: model.value.trim(),
-      enabled: enabled.checked, answersEnabled: answers.checked, apiKey: key.value.trim(), clearKey: clear.checked });
+      answersEnabled: answers.checked, apiKey: key.value.trim(), clearKey: clear.checked });
     key.value = '';
   }, t('Saved'));
-  const active = (config.enabled || config.answersEnabled) && !config.keyUnreadable;
+  const active = config.answersEnabled && !config.keyUnreadable;
   const status = !active ? badge(t('Local search and highlights')) : !workspaceAgentEnabled ? badge(t('Workspace agent is off')) :
-    h('span', { class: 'badges' }, config.enabled && badge(t('External summaries enabled'), 'accent'),
-      config.answersEnabled && badge(t('External answers enabled'), 'accent'));
-  return section(t('Server LLM'), t('One model for workspace questions and summaries. Runner-backed agents keep their own settings.'), status,
+    badge(t('External answers enabled'), 'accent');
+  return section(t('Server LLM'), t('One model for workspace questions. Runner-backed agents keep their own settings.'), status,
     h('form', { class: 'panel tool-panel', onsubmit: save, autocomplete: 'off' },
       field(t('Model base URL'), base, t('OpenAI uses Responses. Other public HTTPS endpoints must support Chat Completions. Include /v1, not the method path.')),
       h('div', { class: 'row agent-endpoint' }, field(t('Model ID'), model), field(t('API key'), key,
         setup || (config.keyUnreadable ? t('Replace the unreadable API key.') : config.keyStored ? t('Key saved. Leave blank to keep it.') : null))),
-      config.keyStored && h('div', { class: 'field' }, h('label', {}, clear, ' ', t('Delete saved API key and disable external answers and summaries'))),
+      config.keyStored && h('div', { class: 'field' }, h('label', {}, clear, ' ', t('Delete saved API key and disable external answers'))),
       h('label', {}, answers, ' ', t('Send workspace questions to the external model')),
-      h('p', { class: 'muted' }, t('The provider receives each question and up to two earlier questions. If the model calls the search tool, a second request can include selected public channel messages, member counts, names, handles and titles. No other DMs, groups or encrypted chats. Inform members first. Both requests may incur charges and be retained.')),
-      h('label', {}, enabled, ' ', t('Use the external model for workspace summaries')),
-      h('p', { class: 'muted' }, t('When the workspace agent is on, selected new public channel excerpts go to this provider automatically. No groups, DMs or encrypted chats. Charges and provider retention may apply.')),
-      date(config.lastAttemptAt) && h('p', { class: 'muted' }, config.lastSucceeded ? t('Last attempt: summary generated') : t('Last attempt: no summary yet'), ' · ', ago(config.lastAttemptAt)),
+      h('p', { class: 'muted' }, t('Only people who agreed are included. The provider receives each question and up to two earlier questions. To answer or summarize, a second request can include up to 50 public channel messages, channel names, member counts, names, handles and titles. No other DMs, groups or encrypted chats. Nothing is sent without a question. Both requests may incur charges and be retained.')),
+      date(config.lastAttemptAt) && h('p', { class: 'muted' }, config.lastSucceeded ? t('Last question: answered') : t('Last question: no usable answer from the model'), ' · ', ago(config.lastAttemptAt)),
       h('button', { type: 'submit', class: 'btn primary' }, t('Save model settings'))));
 }
 
@@ -527,7 +523,7 @@ const SERVER = {
           h('p', { class: 'muted' }, t('Turning this off disconnects runner-backed agents, including personal agents.')),
           h('label', {}, workspaceAgent, ' ', t('Workspace agent')),
           h('p', { class: 'muted' }, t('Lets each workspace turn on an agent that answers from public channels and member profiles and picks highlights. Off in every workspace until its administrator turns it on. Needs no runner.'),
-            llm.answersEnabled && [' ', t('External answers enabled')], llm.enabled && [' ', t('External summaries enabled')]),
+            llm.answersEnabled && [' ', t('External answers enabled')]),
           field(t('Blocked words'), blocked, t('One per line. Refuses new messages, names, channel and workspace descriptions that contain them. Words in the Latin alphabet match whole words; others match anywhere. Encrypted messages and files cannot be checked. Existing messages stay.')),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       serverLlm(llm, policy.workspaceAgentEnabled),

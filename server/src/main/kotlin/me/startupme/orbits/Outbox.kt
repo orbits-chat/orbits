@@ -37,7 +37,6 @@ class Outbox(val db: Db) : AutoCloseable {
         TRIGGER(5, 5),  // decide pushes for retract, read elsewhere, app installed, scopes changed, new device
         REPORT(7, 8), // receipt number only, to the configured local channel
         FEEDBACK(6, 8), // relay one feedback to ORBITS_FEEDBACK_URL (Feedback.kt)
-        RECAP(8, 1), // conversation ID and revisions only; never retry paid inference
         QUESTION(9, 1), // workspace assistant DM and trigger sequence only
     }
 

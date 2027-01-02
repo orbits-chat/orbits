@@ -5,7 +5,6 @@ import me.startupme.orbits.db.Tables.MEMBERS
 import me.startupme.orbits.db.Tables.SERVER_POLICY
 import me.startupme.orbits.db.Tables.USER_BLOCKS
 import me.startupme.orbits.db.Tables.USERS
-import me.startupme.orbits.db.Tables.WORKSPACE_RECAPS as R
 import me.startupme.orbits.db.tables.records.ConversationsRecord
 import me.startupme.orbits.proto.v1.BlockedUsers
 import me.startupme.orbits.proto.v1.Conversation
@@ -24,9 +23,6 @@ class UserBlocks(private val db: Db, private val hub: Hub) {
                     else set(since, 0L)
                 }
             }.execute()
-            if (update.hasWorkspaceAgentEnabled() && !update.workspaceAgentEnabled) {
-                dsl.update(R).setNull(R.LLM_SUMMARY).where(R.LLM_SUMMARY.isNotNull).execute()
-            }
             if (update.hasBlockedWords()) db.words.update(dsl, update.blockedWords)
             if (update.agentsDisabled) {
                 dsl.deleteFrom(AGENT_ACTIVITY).where(AGENT_ACTIVITY.KIND.eq(PERSONAL_START)).execute()
