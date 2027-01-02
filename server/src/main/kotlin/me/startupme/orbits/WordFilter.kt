@@ -31,7 +31,7 @@ class WordFilter {
         val current = loaded
         if (current != null && now() - current.at < 5_000) return current.pattern
         val words = dsl.select(SERVER_POLICY.BLOCKED_WORDS).from(SERVER_POLICY).fetchSingle().value1()
-        val pattern = if (words == current?.words) current.pattern else compile(words)
+        val pattern = if (current != null && words == current.words) current.pattern else compile(words)
         loaded = Loaded(now(), words, pattern)
         return pattern
     }
