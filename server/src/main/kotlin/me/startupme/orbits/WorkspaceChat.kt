@@ -20,7 +20,9 @@ import me.startupme.orbits.proto.v1.Event
 import me.startupme.orbits.proto.v1.ServerFrame
 import me.startupme.orbits.proto.v1.StreamCancel
 import me.startupme.orbits.proto.v1.StreamStart
+import org.jooq.Condition
 import org.jooq.DSLContext
+import org.jooq.Row2
 import org.jooq.impl.DSL
 
 internal fun workspaceAssistant(dsl: DSLContext, c: ConversationsRecord): Principal? =
@@ -45,6 +47,7 @@ internal class WorkspaceChat(
     private val citation = Regex("""\[(\d+)]""")
     private val directory = Regex("\\b(members?|people|team|directory)\\b|멤버|회원|구성원|몇\\s*명|팀원|メンバー|何人|mitglied|mitarbeiter", RegexOption.IGNORE_CASE)
     private val link = Regex("""(?i)(?:[a-z]{2,12}://|mailto:|\b[a-z0-9-]+\.[a-z]{2,}\b)\S*""")
+    private val domain = Regex("""(?i)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}""")
     private val whitespace = Regex("\\s+")
     private val recent = Regex("recent|latest|recap|summary|today|yesterday|happened|최근|요약|오늘|어제|주요|근황|이번 주|最近|今日|要約|heute|neueste|zusammenfass", RegexOption.IGNORE_CASE)
     private val words = Regex("""[\p{L}\p{N}_.-]{2,64}""")
@@ -65,9 +68,11 @@ internal class WorkspaceChat(
         }
     }
 
-    private data class Evidence(val search: WorkspaceSearch?, val count: Int?, val people: List<String>, val sources: List<Source> = emptyList()) {
+    private data class Evidence(val search: WorkspaceSearch?, val count: Int?, val people: List<String>, val sources: List<Source> = emptyList(),
+                                val channels: List<String>? = null, val truncated: Boolean = false) {
         fun output() = toJson(mapOf("activeMemberCount" to count, "members" to people.takeIf { count != null },
-            "messages" to sources.takeIf { search?.messages == true }?.mapIndexed { index, source ->
+            "channels" to channels, "truncated" to truncated.takeIf { it },
+            "messages" to sources.takeIf { search?.messages == true && channels == null }?.mapIndexed { index, source ->
                 mapOf("number" to index + 1, "channel" to source.channel, "author" to source.author,
                     "time" to Instant.ofEpochMilli(source.event.createdAt).toString(), "text" to source.text)
             }))
@@ -131,6 +136,7 @@ internal class WorkspaceChat(
     }
 
     private fun evidence(dsl: DSLContext, turn: Turn, search: WorkspaceSearch? = null): Evidence {
+        if (search?.channel != null) return posts(dsl, turn, search, search.channel)
         val ws = turn.agent.agentWorkspace
         val trigger = turn.trigger
         val from = turn.from
@@ -161,35 +167,19 @@ internal class WorkspaceChat(
         if (search?.messages == false) return result
 
         // Combine indexed matches with the live tail so questions work before indexing and with search disabled.
-        val readable = C.WORKSPACE_ID.eq(ws).and(C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort())).and(C.DM_KEY.isNull)
-            .and(C.E2EE.isFalse).and(C.ARCHIVED.isFalse).and(M.USER_ID.eq(trigger.senderId))
-        val channels = C.join(M).on(M.CONVERSATION_ID.eq(C.ID))
+        val readable = readable(ws, turn.viewer)
         val query = SearchText.query("$current $last", matchAny = true)
         val hits = if (settings.search && query != null) dsl.select(D.CONVERSATION_ID, D.SEQ).from(D).join(channels).on(C.ID.eq(D.CONVERSATION_ID))
             .join(members).on(U.ID.eq(D.SENDER_ID))
             .where(readable, humans, D.WORKSPACE_ID.eq(ws), D.CREATED_AT.between(from, trigger.createdAt), matchesSearch(query))
             .orderBy(D.CREATED_AT.desc(), D.CONVERSATION_ID, D.SEQ.desc()).limit(48).fetch().map { DSL.row(it.value1(), it.value2()) } else emptyList()
-        val eligible = readable.and(humans).and(E.CREATED_AT.between(from, trigger.createdAt)).and(E.TARGET_SEQ.isNull)
-            .and(E.MESSAGE.isTrue.or(E.THREAD_ROOT_SEQ.isNotNull))
-        val table = E.join(channels).on(C.ID.eq(E.CONVERSATION_ID)).join(members).on(U.ID.eq(E.SENDER_ID))
+        val eligible = eligible(turn, from)
         val active = dsl.select(C.ID).from(channels).where(readable, C.LAST_ACTIVITY_AT.ge(from))
             .orderBy(C.LAST_ACTIVITY_AT.desc(), C.ID).limit(12)
-        val tail = dsl.select(E.CONVERSATION_ID, E.SEQ).from(table).where(eligible, E.CONVERSATION_ID.`in`(active), E.SEQ.gt(C.LAST_SEQ.minus(64L)))
+        val tail = dsl.select(E.CONVERSATION_ID, E.SEQ).from(posts).where(eligible, E.CONVERSATION_ID.`in`(active), E.SEQ.gt(C.LAST_SEQ.minus(64L)))
             .orderBy(E.CREATED_AT.desc(), E.CONVERSATION_ID, E.SEQ.desc()).limit(64).fetch().map { DSL.row(it.value1(), it.value2()) }
         val keys = (hits + tail).distinct()
-        // A partial edit history could resurrect superseded text. Omit messages rather than guessing.
-        val changes = dsl.select(E.PAYLOAD).from(E).where(DSL.row(E.CONVERSATION_ID, E.TARGET_SEQ).`in`(keys))
-            .orderBy(E.SEQ).limit(513).fetch(E.PAYLOAD)
-        if (changes.size > 512) return result
-        val edits = changes.map(Event::parseFrom).filter { it.plain.hasEdit() }.associateBy { it.conversationId to it.plain.edit.targetSeq }
-        val rows = dsl.select(E.PAYLOAD, C.NAME, U.HANDLE).from(table).where(eligible, DSL.row(E.CONVERSATION_ID, E.SEQ).`in`(keys))
-            .orderBy(E.CREATED_AT.desc(), E.CONVERSATION_ID, E.SEQ.desc()).fetch().mapNotNull { (bytes, channel, handle) ->
-                val event = Event.parseFrom(bytes)
-                if (!event.plain.hasMessage()) return@mapNotNull null
-                val edit = edits[event.conversationId to event.seq]
-                val text = (edit?.plain?.edit?.content ?: event.plain.message.content).text.clip(360)
-                if (text.isEmpty()) null else Source(channel, "@$handle", text, event)
-            }
+        val rows = sources(dsl, eligible, keys, 360) ?: return result
         val ranked = rows.map { source ->
             val author = people[source.event.senderId] ?: source.author
             score("${source.channel} $author ${source.text}") to source
@@ -202,9 +192,58 @@ internal class WorkspaceChat(
         return result.copy(sources = sources)
     }
 
-    private fun generated(answer: String, sources: List<Source>): String? {
+    private val channels = C.join(M).on(M.CONVERSATION_ID.eq(C.ID))
+    private val posts = E.join(channels).on(C.ID.eq(E.CONVERSATION_ID)).join(W.join(U).on(U.ID.eq(W.USER_ID))).on(U.ID.eq(E.SENDER_ID))
+
+    private fun readable(ws: Long, viewer: Long) = C.WORKSPACE_ID.eq(ws).and(C.KIND.eq(Conversation.Kind.CHANNEL_VALUE.toShort())).and(C.DM_KEY.isNull)
+        .and(C.E2EE.isFalse).and(C.ARCHIVED.isFalse).and(M.USER_ID.eq(viewer))
+
+    private fun eligible(turn: Turn, from: Long) = readable(turn.agent.agentWorkspace, turn.viewer).and(humans(turn.agent.agentWorkspace, turn.viewer))
+        .and(E.CREATED_AT.between(from, turn.trigger.createdAt)).and(E.TARGET_SEQ.isNull).and(E.MESSAGE.isTrue.or(E.THREAD_ROOT_SEQ.isNotNull))
+
+    /** The latest text of these posts, newest first. Null when their edit history is too long to apply completely. */
+    private fun sources(dsl: DSLContext, eligible: Condition, keys: List<Row2<Long, Long>>, clip: Int): List<Source>? {
+        // A partial edit history could resurrect superseded text. Omit messages rather than guessing.
+        val changes = dsl.select(E.PAYLOAD).from(E).where(DSL.row(E.CONVERSATION_ID, E.TARGET_SEQ).`in`(keys))
+            .orderBy(E.SEQ).limit(513).fetch(E.PAYLOAD)
+        if (changes.size > 512) return null
+        val edits = changes.map(Event::parseFrom).filter { it.plain.hasEdit() }.associateBy { it.conversationId to it.plain.edit.targetSeq }
+        return dsl.select(E.PAYLOAD, C.NAME, U.HANDLE).from(posts).where(eligible, DSL.row(E.CONVERSATION_ID, E.SEQ).`in`(keys))
+            .orderBy(E.CREATED_AT.desc(), E.CONVERSATION_ID, E.SEQ.desc()).fetch().mapNotNull { (bytes, channel, handle) ->
+                val event = Event.parseFrom(bytes)
+                if (!event.plain.hasMessage()) return@mapNotNull null
+                val edit = edits[event.conversationId to event.seq]
+                val text = (edit?.plain?.edit?.content ?: event.plain.message.content).text.clip(clip)
+                if (text.isEmpty()) null else Source(channel, "@$handle", text, event)
+            }
+    }
+
+    /** The latest posts in order, from one channel this person joined or from their most recently active ones. */
+    private fun posts(dsl: DSLContext, turn: Turn, search: WorkspaceSearch, name: String): Evidence {
+        val joined = dsl.select(C.ID, C.NAME).from(channels).where(readable(turn.agent.agentWorkspace, turn.viewer))
+            .orderBy(C.LAST_ACTIVITY_AT.desc(), C.ID).limit(200).fetch { it.value1() to it.value2() }
+        val chosen = if (name.isEmpty()) joined.take(12) else joined.filter { it.second.equals(name, true) }
+            .ifEmpty { joined.filter { it.second.contains(name, true) || name.contains(it.second, true) } }
+        if (name.isNotEmpty() && chosen.size != 1) return Evidence(search, null, emptyList(), channels = chosen.ifEmpty { joined }.take(30).map { it.second })
+        val eligible = eligible(turn, maxOf(turn.from, turn.trigger.createdAt - search.hours * 3_600_000L))
+        val keys = dsl.select(E.CONVERSATION_ID, E.SEQ).from(posts).where(eligible, E.CONVERSATION_ID.`in`(chosen.map { it.first }),
+            E.SEQ.gt(C.LAST_SEQ.minus(if (chosen.size == 1) 512L else 128L)))
+            .orderBy(E.CREATED_AT.desc(), E.CONVERSATION_ID, E.SEQ.desc()).limit(51).fetch().map { DSL.row(it.value1(), it.value2()) }
+        val rows = sources(dsl, eligible, keys.take(50), 300).orEmpty()
+        return Evidence(search, null, emptyList(), rows.asReversed(), truncated = keys.size > 50)
+    }
+
+    private fun generated(answer: String, used: Evidence?): String? {
+        val sources = used?.sources.orEmpty()
+        val reading = used?.search?.channel != null
         val refs = citation.findAll(answer).map { it.groupValues[1].toIntOrNull() ?: 0 }.distinct().toList()
-        if (link.containsMatchIn(answer) || refs.any { it !in 1..sources.size } || (refs.isEmpty() && sources.isNotEmpty())) return null
+        // Clients turn bare domains into links. A summary may repeat one that a colleague wrote (app.tsx, example.com), never invent one.
+        val invented = link.findAll(answer).any { found ->
+            val name = domain.find(found.value)?.value
+            !reading || name == null || "mailto:" in found.value.lowercase() || sources.none { it.text.contains(name, true) }
+        }
+        if (invented || refs.any { it !in 1..sources.size } ||
+            (refs.isEmpty() && sources.isNotEmpty() && !reading)) return null
         return (listOf(answer) + refs.map { "[$it] ${sources[it - 1].link(settings.publicUrl)}" }).joinToString("\n")
     }
 
@@ -243,7 +282,9 @@ internal class WorkspaceChat(
                             result.output()
                         }
                     }
-                } finally { capacity.release() }
+                } finally { capacity.release() }.also { text ->
+                    db.tx { it.update(S).set(S.LLM_LAST_AT, now()).set(S.LLM_LAST_OK, text != null).execute() }
+                }
             } else null
             finished = db.tx { dsl ->
                 if (!finishQuestion(dsl, dm, stream)) return@tx true // Stop has already notified the requester.
@@ -251,7 +292,7 @@ internal class WorkspaceChat(
                 if (!current.sameChat(turn)) return@tx false
                 val snapshot = used
                 val safe = answer?.takeIf { current.canAnswer(turn) && (snapshot == null || evidence(dsl, current, snapshot.search) == snapshot) }
-                    ?.let { generated(it, snapshot?.sources.orEmpty()) }
+                    ?.let { generated(it, snapshot) }
                 timeline.agentPost(dsl, current.agent, dm, current.root, safe ?: local(dsl, current), stream)
                 true
             }

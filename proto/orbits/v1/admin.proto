@@ -53,11 +53,11 @@ message ServerLlm {
   int64 revision = 1;
   string base_url = 2;
   string model = 3;
-  bool enabled = 4; // external summaries; the workspace agent must also be enabled
+  bool enabled = 4; // unused since V53: always false
   bool key_stored = 5;
   bool encryption_ready = 6;
   bool key_unreadable = 7;
-  int64 last_attempt_at = 8;
+  int64 last_attempt_at = 8; // the latest question sent to the provider
   optional bool last_succeeded = 9;
   bool answers_enabled = 10; // separate permission for workspace questions, public excerpts and member profiles
 }
@@ -65,7 +65,7 @@ message SetServerLlm {
   int64 revision = 1;
   string base_url = 2;
   string model = 3;
-  bool enabled = 4;
+  bool enabled = 4; // ignored since V53
   string api_key = 5; // write only, blank preserves the credential for the same base URL
   bool clear_key = 6;
   optional bool answers_enabled = 7; // omission cannot enable answers or move them to a new provider
