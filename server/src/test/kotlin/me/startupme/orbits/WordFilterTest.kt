@@ -30,7 +30,7 @@ class WordFilterTest {
         fun message(text: String) = Plain.newBuilder().setMessage(MessagePosted.newBuilder().setContent(Content.newBuilder().setText(text)))
         fun edit(seq: Long, text: String) = Plain.newBuilder().setEdit(MessageEdited.newBuilder().setTargetSeq(seq).setContent(Content.newBuilder().setText(text)))
         val policy = "/v1/admin/server-policy"
-        suspend fun block(words: String, token: String = alice) = rest(Put, policy, token, ServerPolicy.newBuilder().setPublicServer(true).setBlockedWords(words).build())
+        suspend fun block(words: String, token: String = alice) = rest(Put, policy, token, ServerPolicy.newBuilder().setPublicServer(false).setBlockedWords(words).build())
 
         val id = create("general").conversations.conversationsList.single().id
         val old = plain(id, message("darn, before the list")).sendResult.seq
@@ -38,7 +38,7 @@ class WordFilterTest {
         assertEquals(400, block("a").status.value)
         assertEquals("darn\n나쁜말", block(" darn \n\n나쁜말\ndarn").parse(ServerPolicy.newBuilder()).blockedWords)
         // Leaving the field out keeps the list, and the public policy does not reveal it.
-        assertEquals("darn\n나쁜말", rest(Put, policy, alice, ServerPolicy.newBuilder().setPublicServer(true).build()).parse(ServerPolicy.newBuilder()).blockedWords)
+        assertEquals("darn\n나쁜말", rest(Put, policy, alice, ServerPolicy.newBuilder().setPublicServer(false).build()).parse(ServerPolicy.newBuilder()).blockedWords)
         assertFalse("darn" in rest(Get, "/v1/auth/policy").bodyAsText())
 
         rest(Put, "/v1/me", alice, UpdateMe.newBuilder().setLocale("ko").build())
