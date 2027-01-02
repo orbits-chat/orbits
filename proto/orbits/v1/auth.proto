@@ -231,7 +231,10 @@ message Members {
   bool personal_agent_allowed = 2;
   bool workspace_agent_enabled = 3;
   int64 workspace_agent_id = 4; // the server-owned agent in members, if available
-  int64 workspace_answers_since = 5; // nonzero: disclose external processing before composing a question
+  // Nonzero: external answers are available. Name the provider and ask the person first; put this value in
+  // MessagePosted.workspace_answers_since only after they agreed to it. Without it this server answers by itself.
+  int64 workspace_answers_since = 5;
+  string workspace_answers_provider = 6; // "OpenAI", or the host that receives the question
 }
 
 message PasswordResetRequest {

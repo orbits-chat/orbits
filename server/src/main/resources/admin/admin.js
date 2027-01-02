@@ -510,6 +510,7 @@ const SERVER = {
     const publicServer = h('input', { type: 'checkbox', checked: !!policy.publicServer });
     const agents = h('input', { type: 'checkbox', checked: !policy.agentsDisabled });
     const workspaceAgent = h('input', { type: 'checkbox', checked: policy.workspaceAgentEnabled });
+    const blocked = h('textarea', { rows: 6, maxLength: 20000, value: policy.blockedWords || '' });
     const stat = (iconName, value, label) => h('div', { class: 'stat' }, icon(iconName), h('div', {}, h('b', {}, value), h('span', {}, label)));
     return h('div', {},
       pageHead(t('Overview'), t('How this server is used right now.'), s.version && badge(/^\d/.test(s.version) ? 'v' + s.version : s.version, 'mono')),
@@ -519,7 +520,7 @@ const SERVER = {
         stat('plug', count(s.connections), t('connections (this node)')), stat('file', bytes(s.uploadBytes), t('stored files')), stat('bell', count(s.pushRegistrations), t('push registrations'))),
       section(t('Public server'), null, null,
         h('form', { onsubmit: act(() => api('PUT', '/v1/admin/server-policy', { publicServer: publicServer.checked,
-          agentsDisabled: !agents.checked, workspaceAgentEnabled: workspaceAgent.checked }), t('Saved')) },
+          agentsDisabled: !agents.checked, workspaceAgentEnabled: workspaceAgent.checked, blockedWords: blocked.value }), t('Saved')) },
           h('label', {}, publicServer, ' ', t('Public server')),
           h('p', { class: 'muted' }, t('Allows personal blocking. Existing blocks stay in effect when this is off. This does not change who can sign up.')),
           h('label', {}, agents, ' ', t('Allow external agent runners')),
@@ -527,6 +528,7 @@ const SERVER = {
           h('label', {}, workspaceAgent, ' ', t('Workspace agent')),
           h('p', { class: 'muted' }, t('Lets each workspace turn on an agent that answers from public channels and member profiles and picks highlights. Off in every workspace until its administrator turns it on. Needs no runner.'),
             llm.answersEnabled && [' ', t('External answers enabled')], llm.enabled && [' ', t('External summaries enabled')]),
+          field(t('Blocked words'), blocked, t('One per line. Refuses new messages, names, channel and workspace descriptions that contain them. Words in the Latin alphabet match whole words; others match anywhere. Encrypted messages and files cannot be checked. Existing messages stay.')),
           h('button', { type: 'submit', class: 'btn primary' }, t('Save')))),
       serverLlm(llm, policy.workspaceAgentEnabled),
       section(t('Server notices'), null, null,

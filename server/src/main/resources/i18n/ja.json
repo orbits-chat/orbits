@@ -1,4 +1,7 @@
 {
+ "This contains a word that is not allowed on this server.": "このサーバーでは使用できない言葉が含まれています。",
+ "Blocked words": "禁止ワード",
+ "One per line. Refuses new messages, names, channel and workspace descriptions that contain them. Words in the Latin alphabet match whole words; others match anywhere. Encrypted messages and files cannot be checked. Existing messages stay.": "1行に1つずつ入力します。禁止ワードを含む新しいメッセージ、名前、チャンネルやワークスペースの説明を拒否します。ラテン文字は単語全体が一致した場合のみ、それ以外の文字は一部でも含まれれば拒否します。暗号化されたメッセージとファイルは確認できません。既存のメッセージは残ります。",
  "Turned on": "オン",
  "Turned off": "オフ",
  "Answers questions in a private agent chat and picks highlights, using public channels and member profiles.": "公開チャンネルとメンバーのプロフィールをもとに、エージェントチャットで質問に答え、主な会話を選びます。",

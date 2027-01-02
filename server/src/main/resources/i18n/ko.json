@@ -1,4 +1,7 @@
 {
+ "This contains a word that is not allowed on this server.": "이 서버에서 사용할 수 없는 단어가 포함되어 있습니다.",
+ "Blocked words": "금칙어",
+ "One per line. Refuses new messages, names, channel and workspace descriptions that contain them. Words in the Latin alphabet match whole words; others match anywhere. Encrypted messages and files cannot be checked. Existing messages stay.": "한 줄에 하나씩 입력하세요. 금칙어가 들어간 새 메시지, 이름, 채널과 워크스페이스 설명을 막습니다. 영문은 단어 전체가 같을 때만, 그 밖의 글자는 일부만 포함되어도 막습니다. 암호화된 메시지와 파일은 검사할 수 없습니다. 기존 메시지는 그대로 남습니다.",
  "Turned on": "켜짐",
  "Turned off": "꺼짐",
  "Answers questions in a private agent chat and picks highlights, using public channels and member profiles.": "공개 채널과 구성원 프로필을 바탕으로 에이전트 채팅에서 질문에 답하고 주요 대화를 골라 줍니다.",

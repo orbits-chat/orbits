@@ -152,7 +152,7 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
     suspend fun chats(p: Principal, workspace: Long): Members = db.tx { dsl ->
         requireWorkspaceMember(dsl, workspace, p.userId)
         val since = workspaceAgentSince(dsl, workspace)
-        val answers = dsl.select(SERVER_POLICY.LLM_ANSWERS_SINCE).from(SERVER_POLICY).fetchSingle().value1()
+        val (answers, url) = dsl.select(SERVER_POLICY.LLM_ANSWERS_SINCE, SERVER_POLICY.LLM_BASE_URL).from(SERVER_POLICY).fetchSingle()
         val directory = Members.newBuilder().setWorkspaceAgentEnabled(!p.user.isBot && since > 0)
         if (directory.workspaceAgentEnabled) {
             val id = assistant(dsl, workspace)
@@ -160,7 +160,10 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
                 .andNotExists(dsl.selectOne().from(B).where(blockedPair(p.userId, USERS.ID)))
             memberRows(dsl, workspace, false, active, 0, 1).singleOrNull()?.let {
                 directory.addMembers(it).setWorkspaceAgentId(id)
-                if (answers > 0) directory.workspaceAnswersSince = maxOf(since, answers)
+                if (answers > 0) {
+                    val host = java.net.URI(url).host
+                    directory.setWorkspaceAnswersSince(maxOf(since, answers)).workspaceAnswersProvider = if (host == "api.openai.com") "OpenAI" else host
+                }
             }
         }
         if (agentsDisabled(dsl)) return@tx directory.build()

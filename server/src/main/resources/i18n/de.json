@@ -1,4 +1,7 @@
 {
+ "This contains a word that is not allowed on this server.": "Das enthält ein Wort, das auf diesem Server nicht erlaubt ist.",
+ "Blocked words": "Gesperrte Wörter",
+ "One per line. Refuses new messages, names, channel and workspace descriptions that contain them. Words in the Latin alphabet match whole words; others match anywhere. Encrypted messages and files cannot be checked. Existing messages stay.": "Eines pro Zeile. Lehnt neue Nachrichten, Namen sowie Kanal- und Workspace-Beschreibungen ab, die sie enthalten. Wörter in lateinischer Schrift müssen ganz übereinstimmen, andere gelten auch als Teil eines Wortes. Verschlüsselte Nachrichten und Dateien können nicht geprüft werden. Bestehende Nachrichten bleiben.",
  "Turned on": "Eingeschaltet",
  "Turned off": "Ausgeschaltet",
  "Answers questions in a private agent chat and picks highlights, using public channels and member profiles.": "Beantwortet Fragen in einem privaten Agenten-Chat und wählt Highlights aus, auf Basis öffentlicher Kanäle und Mitgliederprofile.",

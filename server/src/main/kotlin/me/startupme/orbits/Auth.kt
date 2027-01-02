@@ -62,6 +62,7 @@ class Auth(private val db: Db, private val settings: Settings, private val hub: 
                 val displayName = if (publicServer) r.displayName.trim() else r.displayName
                 if (publicServer && displayName.isEmpty()) throw invalid("display_name is required")
                 if (!publicServer && requestedHandle.isEmpty()) throw invalid("handle is required")
+                db.words.check(dsl, 0, displayName, requestedHandle, locale = I18n.localeOf(r.locale))
                 val first = dsl.fetchCount(USERS) == 0
                 val workspaceId = r.inviteCode.takeIf { it.isNotEmpty() }?.let { consumeInvite(dsl, it) }
                 if (!first && !settings.openSignup && workspaceId == null) throw forbidden("signup requires an invite")

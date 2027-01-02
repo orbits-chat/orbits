@@ -12,6 +12,7 @@ import org.jooq.impl.DSL
 
 class Db private constructor(private val ds: HikariDataSource) : AutoCloseable {
     private val dsl = DSL.using(ds, SQLDialect.POSTGRES)
+    val words = WordFilter()
 
     // JDBC blocks; cap parallelism at the pool size so coroutines queue instead of threads (D1).
     private val dispatcher = Dispatchers.IO.limitedParallelism(ds.maximumPoolSize)

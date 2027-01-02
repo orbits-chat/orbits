@@ -16,6 +16,15 @@ protection.
 The console speaks English, Korean, Japanese and German: it follows the browser, and the picker in the sidebar
 switches it ([i18n.md](i18n.md)). The developer guide in the API reference stays English.
 
+## Blocked words
+
+**Server → Overview → Blocked words** takes one word or phrase per line; empty turns it off. The server then refuses
+new and edited unencrypted messages, display names, titles, handles at signup, and workspace, channel and topic text that
+contain one. Case, full-width letters and invisible characters do not matter. Words in the Latin alphabet match whole
+words; Korean and Japanese entries match anywhere, so avoid short ones that occur inside ordinary words (`시발` also
+refuses `시발점`). Encrypted messages, files, agent replies and existing text are not checked. Refused text is not stored,
+and nobody is suspended.
+
 ## Workspace agents
 
 **Workspace → Agents** manages native agent accounts. Orbits handles identity, access, configuration and messaging. For custom and personal agents, the organization runs [orbits-ai-runtime](https://github.com/orbits-chat/orbits-ai-runtime#pair-with-workspace-admin) on its own host. No inbound port, model execution, tool calls or customer-supplied scripts on the Orbits server.

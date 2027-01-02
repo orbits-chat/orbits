@@ -51,6 +51,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
         val name = r.name.trim()
         if (name.isEmpty() || name.length > 80) throw invalid("name must be 1 to 80 characters")
         val description = description(r.description)
+        db.words.check(dsl, p.userId, name, description)
         if (r.openJoin && !r.listed) throw invalid("open participation requires a listed workspace")
         val emails = inviteEmails(r.inviteEmailsList)
         val ws = dsl.insertInto(WORKSPACES)
@@ -263,6 +264,7 @@ class WorkspaceService(private val db: Db, private val hub: Hub, private val set
                 row.agentSince = if (r.workspaceAgentEnabled) now() else 0L
                 if (!r.workspaceAgentEnabled) forgetRecaps(dsl, workspaceId)
             }
+            db.words.check(dsl, p.userId, name.orEmpty(), r.description)
             if (name != null) row.name = name
             if (r.hasDescription()) row.description = description(r.description)
             if (r.hasListed()) row.listed = r.listed
