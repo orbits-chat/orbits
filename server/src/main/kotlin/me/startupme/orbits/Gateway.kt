@@ -98,6 +98,7 @@ class Gateway(
             ws.close(session.closeReason ?: CloseReason(CloseReason.Codes.NORMAL, ""))
         }
         var pendingRead: Job? = null
+        val connected = now()
         try {
             for (raw in ws.incoming) {
                 val request = try {
@@ -118,6 +119,9 @@ class Gateway(
                 val response = handle(session, request)
                 if (request.reqId != 0L) session.push(response) // req_id 0: fire and forget (D3)
             }
+        } catch (e: java.io.IOException) {
+            // A sleeping laptop or a changed network. The device says which one keeps losing its connection.
+            log.info("connection lost: device={} after={}s {}", principal.deviceId, (now() - connected) / 1000, e.message)
         } finally {
             hub.remove(session)
             streams.closed(session)
