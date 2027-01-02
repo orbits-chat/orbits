@@ -23,6 +23,7 @@ import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
 import me.startupme.orbits.db.tables.records.AgentRunnersRecord
 import me.startupme.orbits.db.tables.records.WorkspaceAgentsRecord
 import me.startupme.orbits.proto.v1.AgentRoster
+import me.startupme.orbits.proto.v1.AnswersConsent
 import me.startupme.orbits.proto.v1.PersonalAgent
 import me.startupme.orbits.proto.v1.PersonalAgentGrant
 import me.startupme.orbits.proto.v1.AgentRunner
@@ -161,8 +162,13 @@ class AgentService(private val db: Db, private val hub: Hub, private val convers
             memberRows(dsl, workspace, false, active, 0, 1).singleOrNull()?.let {
                 directory.addMembers(it).setWorkspaceAgentId(id)
                 if (answers > 0) {
-                    val host = java.net.URI(url).host
-                    directory.setWorkspaceAnswersSince(maxOf(since, answers)).workspaceAnswersProvider = if (host == "api.openai.com") "OpenAI" else host
+                    val provider = answersProvider(url)
+                    directory.setWorkspaceAnswersSince(maxOf(since, answers)).setWorkspaceAnswersProvider(provider).workspaceAnswersConsent =
+                        when (dsl.select(USERS.EXTERNAL_ANSWERS).from(USERS).where(USERS.ID.eq(p.userId)).fetchOne(USERS.EXTERNAL_ANSWERS)) {
+                            provider -> AnswersConsent.ANSWERS_CONSENT_AGREED
+                            "" -> AnswersConsent.ANSWERS_CONSENT_DECLINED
+                            else -> AnswersConsent.ANSWERS_CONSENT_UNASKED
+                        }
                 }
             }
         }

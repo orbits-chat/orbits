@@ -1,5 +1,6 @@
 package me.startupme.orbits
 
+import me.startupme.orbits.db.Tables.SERVER_POLICY
 import me.startupme.orbits.db.Tables.USERS
 import me.startupme.orbits.db.Tables.WORKSPACE_GRANTS
 import me.startupme.orbits.db.Tables.WORKSPACE_MEMBERS
@@ -35,6 +36,12 @@ class Profiles(private val db: Db, private val hub: Hub, private val auth: Auth,
         if (r.hasLocale()) {
             val locale = if (r.locale.isEmpty()) null else I18n.supported(r.locale) ?: throw invalid("locale must be one of ${I18n.SUPPORTED}")
             db.tx { dsl -> dsl.update(USERS).set(USERS.LOCALE, locale).where(USERS.ID.eq(p.userId)).execute() }
+        }
+        if (r.hasExternalAnswersProvider()) db.tx { dsl ->
+            val provider = r.externalAnswersProvider
+            if (provider.isNotEmpty() && provider != answersProvider(dsl.select(SERVER_POLICY.LLM_BASE_URL).from(SERVER_POLICY).fetchSingle().value1()))
+                throw invalid("the answer provider changed; refresh and try again")
+            dsl.update(USERS).set(USERS.EXTERNAL_ANSWERS, provider).where(USERS.ID.eq(p.userId)).execute()
         }
         return auth.me(p)
     }

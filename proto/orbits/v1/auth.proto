@@ -218,6 +218,8 @@ message UpdateProfile {
 message UpdateMe {
   optional string display_name = 1; // the global name, used where no workspace profile name is set
   optional string locale = 2;       // "en", "ko", "ja" or "de"; "" = the server's default
+  // Members.workspace_answers_provider as shown to the person who agreed; "" declines or withdraws. One answer per account.
+  optional string external_answers_provider = 3;
 }
 
 message ChangePassword {
@@ -231,10 +233,18 @@ message Members {
   bool personal_agent_allowed = 2;
   bool workspace_agent_enabled = 3;
   int64 workspace_agent_id = 4; // the server-owned agent in members, if available
-  // Nonzero: external answers are available. Name the provider and ask the person first; put this value in
-  // MessagePosted.workspace_answers_since only after they agreed to it. Without it this server answers by itself.
+  // Nonzero: external answers are available. While the consent is UNASKED, name the provider and what it receives, and
+  // save the answer with UpdateMe. Once AGREED, put this value in MessagePosted.workspace_answers_since. Otherwise this
+  // server answers by itself, whatever the client sends.
   int64 workspace_answers_since = 5;
   string workspace_answers_provider = 6; // "OpenAI", or the host that receives the question
+  AnswersConsent workspace_answers_consent = 7;
+}
+
+enum AnswersConsent {
+  ANSWERS_CONSENT_UNASKED = 0; // also after the provider changed
+  ANSWERS_CONSENT_AGREED = 1;
+  ANSWERS_CONSENT_DECLINED = 2;
 }
 
 message PasswordResetRequest {

@@ -98,6 +98,11 @@ suspend fun ApplicationTestBuilder.signup(handle: String, invite: String = ""): 
 /** Every workspace has chosen the workspace agent long ago, so only the server switch matters. */
 suspend fun optInWorkspaceAgent() { currentServices!!.db.tx { it.execute("update workspaces set agent_since = 1") } }
 
+/** Everyone agreed to the current external answer provider. */
+suspend fun agreeToExternalAnswers() { currentServices!!.db.tx { dsl ->
+    dsl.execute("update users set external_answers = ?", answersProvider(dsl.fetchSingle("select llm_base_url from server_policy").get(0, String::class.java)))
+} }
+
 const val PASSWORD = "password123"
 
 class Team(val workspace: Workspace, val users: Map<String, AuthResult>) {

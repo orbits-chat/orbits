@@ -102,7 +102,7 @@ class AccountService(private val db: Db, private val hub: Hub, private val timel
             val keys = dsl.deleteFrom(UPLOADS).where(UPLOADS.OWNER_ID.eq(userId), UPLOADS.CONVERSATION_ID.isNull).returning(UPLOADS.OBJECT_KEY).fetch(UPLOADS.OBJECT_KEY)
             dsl.update(USERS)
                 .set(USERS.HANDLE, "deleted-$userId").set(USERS.EMAIL, null as String?).set(USERS.EMAIL_VERIFIED, false)
-                .set(USERS.SIGNUP_AGREEMENT, null as String?)
+                .set(USERS.SIGNUP_AGREEMENT, null as String?).set(USERS.EXTERNAL_ANSWERS, null as String?)
                 .set(USERS.DISPLAY_NAME, "Deleted user").set(USERS.PASSWORD_HASH, null as String?).set(USERS.DELETED_AT, now())
                 .where(USERS.ID.eq(userId)).execute()
             Erased.ACCOUNT.log(dsl, userId)

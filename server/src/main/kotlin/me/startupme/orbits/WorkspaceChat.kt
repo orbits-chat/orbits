@@ -82,7 +82,7 @@ internal class WorkspaceChat(
 
         fun sameChat(other: Turn) = agent == other.agent && trigger == other.trigger && policy.workspaceAgentSince == other.policy.workspaceAgentSince
 
-        fun canAnswer(other: Turn) = sameChat(other) && external && previous == other.previous &&
+        fun canAnswer(other: Turn) = sameChat(other) && external && other.external && previous == other.previous &&
             policy.llmAnswersSince == other.policy.llmAnswersSince && policy.llmBaseUrl == other.policy.llmBaseUrl &&
             policy.llmModel == other.policy.llmModel && policy.llmKey.contentEquals(other.policy.llmKey)
     }
@@ -105,12 +105,13 @@ internal class WorkspaceChat(
         val viewer = trigger.senderId
         val ws = c.workspaceId
         val members = W.join(U).on(U.ID.eq(W.USER_ID))
-        val user = dsl.select(U.LOCALE).from(members).join(M).on(M.USER_ID.eq(U.ID), M.CONVERSATION_ID.eq(dm))
+        val user = dsl.select(U.LOCALE, U.EXTERNAL_ANSWERS).from(members).join(M).on(M.USER_ID.eq(U.ID), M.CONVERSATION_ID.eq(dm))
             .where(humans(ws, viewer), U.ID.eq(viewer)).fetchOne() ?: return null
         if (blocks(dsl, viewer, agent.userId) || blocks(dsl, agent.userId, viewer)) return null
         val msg = trigger.plain.message
         val window = maxOf(policy.workspaceAgentSince, policy.llmAnswersSince)
-        val external = policy.llmAnswersSince > 0 && msg.workspaceAnswersSince == window && trigger.createdAt >= window
+        val external = policy.llmAnswersSince > 0 && msg.workspaceAnswersSince == window && trigger.createdAt >= window &&
+            user.value2() == answersProvider(policy.llmBaseUrl)
         val from = if (external) window else policy.workspaceAgentSince
         val root = msg.threadRootSeq
         // Never replay generated answers (their sources may no longer be visible), local-only or edited questions.
