@@ -27,7 +27,10 @@ class Profiles(private val db: Db, private val hub: Hub, private val auth: Auth,
         if (r.hasDisplayName()) {
             val name = r.displayName.trim()
             if (name.isEmpty() || name.length > 64) throw invalid("display_name must be 1 to 64 characters")
-            db.tx { dsl -> dsl.update(USERS).set(USERS.DISPLAY_NAME, name).where(USERS.ID.eq(p.userId)).execute() }
+            db.tx { dsl ->
+                db.words.check(dsl, p.userId, name)
+                dsl.update(USERS).set(USERS.DISPLAY_NAME, name).where(USERS.ID.eq(p.userId)).execute()
+            }
         }
         if (r.hasLocale()) {
             val locale = if (r.locale.isEmpty()) null else I18n.supported(r.locale) ?: throw invalid("locale must be one of ${I18n.SUPPORTED}")
@@ -43,6 +46,7 @@ class Profiles(private val db: Db, private val hub: Hub, private val auth: Auth,
         if (r.hasAvatarUploadId() && r.avatarUploadId != 0L) uploads.makeAvatar(p, r.avatarUploadId)
         val (member, everyone) = db.tx { dsl ->
             requireWorkspaceMember(dsl, workspaceId, p.userId)
+            db.words.check(dsl, p.userId, r.displayName, r.title)
             val profile = dsl.selectFrom(WORKSPACE_PROFILES)
                 .where(WORKSPACE_PROFILES.WORKSPACE_ID.eq(workspaceId), WORKSPACE_PROFILES.USER_ID.eq(p.userId)).fetchOne()
                 ?: dsl.newRecord(WORKSPACE_PROFILES).apply { this.workspaceId = workspaceId; userId = p.userId; displayName = ""; title = "" }

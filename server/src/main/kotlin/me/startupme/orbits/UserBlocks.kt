@@ -27,13 +27,15 @@ class UserBlocks(private val db: Db, private val hub: Hub) {
             if (update.hasWorkspaceAgentEnabled() && !update.workspaceAgentEnabled) {
                 dsl.update(R).setNull(R.LLM_SUMMARY).where(R.LLM_SUMMARY.isNotNull).execute()
             }
+            if (update.hasBlockedWords()) db.words.update(dsl, update.blockedWords)
             if (update.agentsDisabled) {
                 dsl.deleteFrom(AGENT_ACTIVITY).where(AGENT_ACTIVITY.KIND.eq(PERSONAL_START)).execute()
                 afterCommit { hub.disconnectAgents() }
             }
         }
         ServerPolicy.newBuilder().setPublicServer(isPublicServer(dsl)).setAgentsDisabled(agentsDisabled(dsl))
-            .setWorkspaceAgentEnabled(serverAgentSince(dsl) > 0).build()
+            .setWorkspaceAgentEnabled(serverAgentSince(dsl) > 0)
+            .setBlockedWords(dsl.select(SERVER_POLICY.BLOCKED_WORDS).from(SERVER_POLICY).fetchSingle().value1()).build()
     }
 
     suspend fun list(p: Principal): BlockedUsers = db.tx { list(it, p.userId) }

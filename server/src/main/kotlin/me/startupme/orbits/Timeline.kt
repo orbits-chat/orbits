@@ -57,6 +57,7 @@ class Timeline(
                     if (!body.hasDelete()) requireDmAllowed(dsl, c, p.userId)
                     val thread = if (body.hasMessage() && body.message.threadRootSeq != 0L) body.message.threadRootSeq else null
                     val target = validate(dsl, p, c, body)
+                    db.words.check(dsl, p.userId, body.message.content.text, body.edit.content.text)
                     // Mentions to index: all of a message's; only those an edit adds (A7).
                     val mentioned = when {
                         body.hasMessage() -> mentionedUsers(body.message.content)

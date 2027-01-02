@@ -76,6 +76,7 @@ class Conversations(
                     return@tx load(dsl, listOf(it), p.userId).single()
                 }
             }
+            db.words.check(dsl, p.userId, r.name, r.topic)
             val id = insertConversation(dsl, r, members, dmKey)
             load(dsl, listOf(id), p.userId).single()
         } }
@@ -109,6 +110,7 @@ class Conversations(
         val channels = names.map { it.trim().removePrefix("#").trim() }
         if (channels.any { it.isEmpty() || it.length > 80 || it.contains('\n') || it.contains('\r') || it.contains('\u0000') } ||
             channels.distinctBy { it.lowercase() }.size != channels.size) throw invalid("choose unique channel names of 1 to 80 characters")
+        db.words.check(dsl, ownerId, *channels.toTypedArray())
         val members = listOf(ownerId)
         val ids = channels.map { name ->
             val r = CreateConversation.newBuilder().setWorkspaceId(workspaceId).setKind(Conversation.Kind.CHANNEL).setName(name).build()
@@ -302,6 +304,7 @@ class Conversations(
         if (r.hasName()) validateName(r.name)
         db.tx { dsl ->
             val c = requireMember(dsl, r.conversationId, p.userId)
+            db.words.check(dsl, p.userId, r.name, r.topic)
             val kind = c.kind.toInt()
             if ((r.hasName() || r.hasArchived()) && (kind == Conversation.Kind.DM_VALUE || c.isSelfChat())) {
                 throw invalid("a DM or your own chat has no name and cannot be archived")
