@@ -41,6 +41,9 @@ internal data class WorkspaceSearch(val query: String, val messages: Boolean, va
 
 private const val SEARCH = "search_workspace"
 private val scopes = listOf("messages", "members", "both")
+/** The name people see and agree to. */
+internal fun answersProvider(baseUrl: String): String = java.net.URI(baseUrl).host.let { if (it == "api.openai.com") "OpenAI" else it }
+
 private val searchFunction = mapOf(
     "name" to SEARCH,
     "description" to "Search accessible public channel messages, active member profiles and count, or both in one read-only lookup.",

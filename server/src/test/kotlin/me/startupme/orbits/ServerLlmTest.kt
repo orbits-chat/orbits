@@ -113,10 +113,33 @@ class ServerLlmTest {
         optInWorkspaceAgent()
         rest(Put, "/v1/admin/server-policy", token, ServerPolicy.newBuilder().setWorkspaceAgentEnabled(true).build()).parse(ServerPolicy.newBuilder())
         model.settings(p, update.toBuilder().setEnabled(false).setAnswersEnabled(true).setBaseUrl(base).build())
+        agreeToExternalAnswers()
         val agents = s.agents.chats(p, ws)
         val dm = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.DM).addMemberIds(agents.workspaceAgentId).build()).id
         val channel = s.conversations.create(p, CreateConversation.newBuilder().setWorkspaceId(ws).setKind(Conversation.Kind.CHANNEL).setName("news").build()).id
         return Chat(p, ws, agents, dm, channel)
+    }
+
+    @Test fun `questions leave only while this person agrees to this provider`() = orbitsTest(Settings(llmEncryptionKey = key)) {
+        val s = currentServices!!
+        var calls = 0
+        val chat = chat(ServerModel(s.db, key) { calls++; response("Hello!") })
+        suspend fun choose(provider: String) = s.profiles.updateMe(chat.owner, UpdateMe.newBuilder().setExternalAnswersProvider(provider).build())
+        suspend fun consent() = s.agents.chats(chat.owner, chat.ws).workspaceAnswersConsent
+        val provider = s.agents.chats(chat.owner, chat.ws).workspaceAnswersProvider
+        assertEquals(AnswersConsent.ANSWERS_CONSENT_AGREED, consent())
+        choose("")
+        assertEquals(AnswersConsent.ANSWERS_CONSENT_DECLINED, consent())
+        chat.ask("Hi") // the client still sends the window
+        assertEquals(0, calls)
+        assertFailsWith<ApiError> { choose("someone else") }
+        choose(provider)
+        assertEquals("Hello!", chat.ask("Hi again"))
+        assertEquals(1, calls)
+        s.db.tx { it.execute("update users set external_answers = 'old.example'") }
+        assertEquals(AnswersConsent.ANSWERS_CONSENT_UNASKED, consent())
+        chat.ask("Still there?")
+        assertEquals(1, calls)
     }
 
     @Test fun `conversation starts without workspace evidence and an empty search can clarify`() = orbitsTest(Settings(llmEncryptionKey = key)) {
@@ -277,6 +300,8 @@ class ServerLlmTest {
         assertTrue(modelState.answersEnabled && !modelState.enabled)
         val version = directory().workspaceAnswersSince
         assertTrue(version > 0)
+        assertEquals(AnswersConsent.ANSWERS_CONSENT_UNASKED, directory().workspaceAnswersConsent)
+        agreeToExternalAnswers()
         rest(Put, "$base/profile", admin, UpdateProfile.newBuilder().setTitle("Phoenix engineer").setDisplayName("Phoenix lead").build()).parse(Member.newBuilder())
         val root = say(a, channel, "Launch date?")
         val seq = say(a, channel, "Phoenix old proposal", root = root)
